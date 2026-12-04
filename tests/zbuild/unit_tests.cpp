@@ -110,10 +110,15 @@ int main(int argc, char** argv) {
             const auto argumentProcess = zbuild::runProcess(
                 {zbuild::pathToUtf8(std::filesystem::absolute(argv[0])),
                  "--print-arguments", "", "alpha", "two words"},
-                temporary);
+                std::filesystem::temp_directory_path());
             require(argumentProcess.exitCode == 0,
                 "argument-preservation child process should exit successfully");
-            require(argumentProcess.output == "0:\n5:alpha\n9:two words\n",
+#ifdef _WIN32
+            const std::string expectedArguments = "0:\r\n5:alpha\r\n9:two words\r\n";
+#else
+            const std::string expectedArguments = "0:\n5:alpha\n9:two words\n";
+#endif
+            require(argumentProcess.output == expectedArguments,
                 "Windows process launching should preserve empty and spaced arguments");
 
             const std::vector<std::pair<std::string, std::optional<std::string>>> savedEnvironment{
