@@ -1,0 +1,6 @@
+use zp.string
+
+start {
+    let builder = StringBuilder([])
+    builder.insertPart(0.5, "x")
+} stop

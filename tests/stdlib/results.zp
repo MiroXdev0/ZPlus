@@ -1,0 +1,12 @@
+use zp.result
+
+start {
+    let good = Result<number>([42], [])
+    say(good.isSuccess() and not good.isFailure() ? "result-success-state-ok" : "result-success-state-fail")
+    say(good.unwrap() == 42 ? "result-unwrap-ok" : "result-unwrap-fail")
+
+    let bad = Result<number>([], ["missing value"])
+    say(bad.isFailure() and not bad.isSuccess() ? "result-failure-state-ok" : "result-failure-state-fail")
+    say(bad.errorMessage())
+    say(bad.unwrapOr(7) == 7 ? "result-fallback-ok" : "result-fallback-fail")
+} stop

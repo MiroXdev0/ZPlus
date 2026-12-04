@@ -9,6 +9,7 @@ use zp.time as time
 use zp.args as args
 use zp.log as log
 use zp.memory.management as memory
+use zp.result
 
 start {
 
@@ -19,6 +20,10 @@ start {
     say(math.sqrt(144) == 12 ? "sqrt-ok" : "sqrt-fail")
     say(math.pow(3, 2) == 9 ? "pow-ok" : "pow-fail")
     say(math.abs(-3) == 3 ? "abs-ok" : "abs-fail")
+    say(math.clamp(-1, 0, 10) == 0 and math.clamp(4, 0, 10) == 4 and math.clamp(11, 0, 10) == 10 ? "clamp-ok" : "clamp-fail")
+    say(math.lerp(10, 20, 0.5) == 15 and math.lerp(10, 20, 2) == 30 ? "lerp-ok" : "lerp-fail")
+    say(math.inverseLerp(10, 20, 15) == 0.5 and math.mapRange(5, 0, 10, 0, 100) == 50 ? "range-map-ok" : "range-map-fail")
+    say(math.abs(math.radians(180) - math.pi()) < 0.000000000001 and math.abs(math.degrees(math.pi()) - 180) < 0.000000000001 ? "angle-conversion-ok" : "angle-conversion-fail")
     say(math.min(1, 2) == 1 and math.max(1, 2) == 2 ? "min-max-ok" : "min-max-fail")
     say(math.round(3) == 3 and math.floor(3) == 3 and math.ceil(3) == 3 ? "rounding-ok" : "rounding-fail")
     say(math.sin(0) == 0 and math.cos(0) == 1 and math.tan(0) == 0 ? "trig-ok" : "trig-fail")
@@ -33,6 +38,8 @@ start {
     say(text.startsWith("alpha", "al") and text.endsWith("alpha", "ha") ? "prefix-suffix-ok" : "prefix-suffix-fail")
     say(text.contains(text.reverse("abc"), "cba") ? "string-reverse-ok" : "string-reverse-fail")
     say(text.length("abc") == 3 ? "string-length-ok" : "string-length-fail")
+    let searchableText: string = "éЖ🙂Ж"
+    say(text.indexOf(searchableText, "Ж") == 1 and text.lastIndexOf(searchableText, "Ж") == 3 and text.indexOf(searchableText, "missing") == -1 and text.indexOf(searchableText, "") == 0 and text.lastIndexOf(searchableText, "") == 4 ? "string-search-index-ok" : "string-search-index-fail")
     say(text.length(text.repeat("x", 0)) == 0 ? "repeat-zero-ok" : "repeat-zero-fail")
     say(text.length(text.substring("abc", 3, 0)) == 0 ? "substring-end-ok" : "substring-end-fail")
     let unicodeText: string = "éЖ🙂"
@@ -94,6 +101,13 @@ start {
 
     let timestamp: number = time.parse("2000-01-02", "%Y-%m-%d")
     say(text.contains(time.format(timestamp, "%Y-%m-%d"), "2000-01-02") ? "time-ok" : "time-fail")
+    let monotonicStart: number = time.monotonic()
+    let monotonicNext: number = time.monotonic()
+    say(monotonicNext >= monotonicStart and time.elapsedSince(monotonicStart) >= 0 ? "monotonic-time-ok" : "monotonic-time-fail")
+    let successResult = Result<number>([42], [])
+    say(successResult.isSuccess() and successResult.unwrap() == 42 ? "result-success-ok" : "result-success-fail")
+    let failureResult = Result<number>([], ["fallback used"])
+    say(failureResult.isFailure() and failureResult.errorMessage() == "fallback used" and failureResult.unwrapOr(9) == 9 ? "result-failure-ok" : "result-failure-fail")
     say(time.year(timestamp) == 2000 and time.month(timestamp) == 1 and time.day(timestamp) == 2 ? "date-parts-ok" : "date-parts-fail")
     say(time.hour(timestamp) >= 0 and time.minute(timestamp) >= 0 and time.second(timestamp) >= 0 ? "clock-parts-ok" : "clock-parts-fail")
     time.sleep(0)

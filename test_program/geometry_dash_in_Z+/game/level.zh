@@ -1,0 +1,46 @@
+use zp.graphics
+
+start {
+pub fn drawBackground(window: number, scroll: number, frame: number) {
+    graphics.rectangle(window, 0, 0, 960, 540, "#080D1C", true, 1)
+
+    graphics.circle(window, 790, 105, 54, "#14284A", true, 1)
+    graphics.circle(window, 790, 105, 38, "#192F55", true, 1)
+
+    graphics.rectangle(window, 0, 300, 960, 140, "#101B34", true, 1)
+    graphics.rectangle(window, 0, 350, 960, 90, "#14213D", true, 1)
+
+    graphics.line(window, 0, 440, 960, 440, "#35D7FF", 3)
+    graphics.rectangle(window, 0, 443, 960, 97, "#0B1428", true, 1)
+    graphics.line(window, 0, 444, 960, 444, "#1B5470", 2)
+
+    for tile in 0..14 {
+        graphics.line(window, tile * 80 - scroll, 448, tile * 80 - scroll + 34, 448, "#24708A", 2)
+    } end for
+
+    for tower in 0..12 {
+        let towerX: number = tower * 92
+        let towerHeight: number = 35 + (tower * 17) % 70
+        graphics.rectangle(window, towerX, 440 - towerHeight, 42, towerHeight, "#111F3A", true, 1)
+        graphics.line(window, towerX + 8, 440 - towerHeight + 12, towerX + 30, 440 - towerHeight + 12, "#1C385A", 2)
+    } end for
+
+    for star in 0..18 {
+        let starX: number = (star * 137) % 940
+        let starY: number = 35 + (star * 47) % 220
+        graphics.circle(window, starX, starY, 2, "#6D91C7", true, 1)
+    } end for
+} end fn
+
+pub fn drawSpike(window: number, x: number, groundY: number) {
+    graphics.line(window, x, groundY, x + 19, groundY - 38, "#FF4F8B", 6)
+    graphics.line(window, x + 19, groundY - 38, x + 38, groundY, "#FF4F8B", 6)
+    graphics.line(window, x, groundY, x + 38, groundY, "#FFC0D6", 3)
+} end fn
+
+pub fn drawBlock(window: number, x: number, groundY: number) {
+    graphics.rectangle(window, x, groundY - 46, 40, 46, "#A66BFF", true, 1)
+    graphics.rectangle(window, x, groundY - 46, 40, 46, "#E8D8FF", false, 3)
+    graphics.line(window, x + 7, groundY - 35, x + 33, groundY - 35, "#D7BCFF", 2)
+} end fn
+} stop

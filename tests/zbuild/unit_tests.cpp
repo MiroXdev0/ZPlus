@@ -1,7 +1,9 @@
 #include "Config.hpp"
 #include "BuildGraph.hpp"
+#include "Filesystem.hpp"
 #include "Hash.hpp"
 #include "Packages.hpp"
+#include "Process.hpp"
 #include "RegistryClient.hpp"
 #include "Template.hpp"
 
@@ -83,7 +85,14 @@ void setEnvironment(const char* name, const std::optional<std::string>& value) {
 
 } // namespace
 
-int main(int, char** argv) {
+int main(int argc, char** argv) {
+    if (argc >= 2 && std::string(argv[1]) == "--print-arguments") {
+        for (int index = 2; index < argc; ++index) {
+            const std::string argument(argv[index]);
+            std::cout << argument.size() << ":" << argument << '\n';
+        }
+        return 0;
+    }
     try {
         require(
             zbuild::sha256("") ==
@@ -98,6 +107,15 @@ int main(int, char** argv) {
             ("zbuild-unit-" + std::to_string(
                 std::chrono::steady_clock::now().time_since_epoch().count()));
         try {
+            const auto argumentProcess = zbuild::runProcess(
+                {zbuild::pathToUtf8(std::filesystem::absolute(argv[0])),
+                 "--print-arguments", "", "alpha", "two words"},
+                temporary);
+            require(argumentProcess.exitCode == 0,
+                "argument-preservation child process should exit successfully");
+            require(argumentProcess.output == "0:\n5:alpha\n9:two words\n",
+                "Windows process launching should preserve empty and spaced arguments");
+
             const std::vector<std::pair<std::string, std::optional<std::string>>> savedEnvironment{
                 {"ZPM_REGISTRY_URL", environmentValue("ZPM_REGISTRY_URL")},
 #ifdef _WIN32

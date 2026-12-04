@@ -9,18 +9,12 @@
 
 namespace zplus::lexer {
 
-// ============================================================
-// Constructor
-// ============================================================
 
 Lexer::Lexer(const std::string& source, std::string sourceFile)
     : source_(source),
       sourceFile_(std::move(sourceFile)) {
 }
 
-// ============================================================
-// Character helpers
-// ============================================================
 
 bool Lexer::isAtEnd() const {
     return position_ >= source_.size();
@@ -70,9 +64,6 @@ bool Lexer::match(char expected) {
     return true;
 }
 
-// ============================================================
-// Token creation
-// ============================================================
 
 zplus::Token Lexer::makeToken(
     zplus::TokenType type,
@@ -89,9 +80,6 @@ zplus::Token Lexer::makeToken(
     };
 }
 
-// ============================================================
-// Keyword lookup
-// ============================================================
 
 zplus::TokenType Lexer::keywordType(
     const std::string& word
@@ -102,15 +90,12 @@ zplus::TokenType Lexer::keywordType(
         zplus::TokenType
     > keywords = {
 
-        // Program
         {"start", zplus::TokenType::Start},
         {"stop", zplus::TokenType::Stop},
 
-        // Variables
         {"let", zplus::TokenType::Let},
         {"const", zplus::TokenType::Const},
 
-        // Types
         {"number", zplus::TokenType::NumberType},
         {"string", zplus::TokenType::StringType},
         {"char", zplus::TokenType::CharacterType},
@@ -119,7 +104,6 @@ zplus::TokenType Lexer::keywordType(
         {"bool", zplus::TokenType::BooleanType},
         {"void", zplus::TokenType::VoidType},
 
-        // Functions
         {"fn", zplus::TokenType::Fn},
         {"return", zplus::TokenType::Return},
         {"try", zplus::TokenType::Try},
@@ -127,12 +111,10 @@ zplus::TokenType Lexer::keywordType(
         {"throw", zplus::TokenType::Throw},
         {"defer", zplus::TokenType::Defer},
 
-        // Control flow
         {"if", zplus::TokenType::If},
         {"else", zplus::TokenType::Else},
         {"end", zplus::TokenType::End},
 
-        // Loops
         {"repeat", zplus::TokenType::Repeat},
         {"while", zplus::TokenType::While},
         {"for", zplus::TokenType::For},
@@ -140,12 +122,10 @@ zplus::TokenType Lexer::keywordType(
         {"break", zplus::TokenType::Break},
         {"continue", zplus::TokenType::Continue},
 
-        // Switch
         {"switch", zplus::TokenType::Switch},
         {"case", zplus::TokenType::Case},
         {"default", zplus::TokenType::Default},
 
-        // Structures
         {"struct", zplus::TokenType::Struct},
         {"class", zplus::TokenType::Class},
         {"enum", zplus::TokenType::Enum},
@@ -156,28 +136,23 @@ zplus::TokenType Lexer::keywordType(
         {"protected", zplus::TokenType::Protected},
         {"this", zplus::TokenType::This},
 
-        // Modules
         {"namespace", zplus::TokenType::Namespace},
         {"import", zplus::TokenType::Import},
         {"use", zplus::TokenType::Use},
         {"export", zplus::TokenType::Export},
 
-        // Built-ins
         {"say", zplus::TokenType::Say},
         {"printz", zplus::TokenType::Printz},
 
-        // Constants
         {"true", zplus::TokenType::True},
         {"false", zplus::TokenType::False},
         {"null", zplus::TokenType::Null},
         {"nullptr", zplus::TokenType::Null},
 
-        // Logical keywords
         {"and", zplus::TokenType::And},
         {"or", zplus::TokenType::Or},
         {"not", zplus::TokenType::Not},
 
-        // Type operations
         {"as", zplus::TokenType::As},
         {"is", zplus::TokenType::Is}
     };
@@ -191,9 +166,6 @@ zplus::TokenType Lexer::keywordType(
     return zplus::TokenType::Identifier;
 }
 
-// ============================================================
-// Whitespace and comments
-// ============================================================
 
 void Lexer::skipWhitespace() {
 
@@ -210,7 +182,6 @@ void Lexer::skipWhitespace() {
             continue;
         }
 
-        // Single-line comment
         if (
             c == '/' &&
             peek() == '/'
@@ -228,7 +199,6 @@ void Lexer::skipWhitespace() {
             continue;
         }
 
-        // Block comment
         if (
             c == '/' &&
             peek() == '*'
@@ -272,9 +242,6 @@ void Lexer::skipWhitespace() {
     }
 }
 
-// ============================================================
-// Character classification
-// ============================================================
 
 bool Lexer::isIdentifierStart(char c) {
 
@@ -308,9 +275,6 @@ bool Lexer::isHexDigit(char c) {
     );
 }
 
-// ============================================================
-// Identifier / keyword
-// ============================================================
 
 void Lexer::lexIdentifierOrKeyword(
     std::vector<zplus::Token>& tokens
@@ -344,9 +308,6 @@ void Lexer::lexIdentifierOrKeyword(
     );
 }
 
-// ============================================================
-// Number
-// ============================================================
 
 void Lexer::lexNumber(
     std::vector<zplus::Token>& tokens
@@ -373,7 +334,6 @@ void Lexer::lexNumber(
         ));
     };
 
-    // Hexadecimal
     if (
         current() == '0' &&
         (peek() == 'x' || peek() == 'X')
@@ -411,7 +371,6 @@ void Lexer::lexNumber(
         return;
     }
 
-    // Binary
     if (
         current() == '0' &&
         (peek() == 'b' || peek() == 'B')
@@ -452,7 +411,6 @@ void Lexer::lexNumber(
         return;
     }
 
-    // Decimal
     while (
         !isAtEnd() &&
         isDigit(current())
@@ -460,7 +418,6 @@ void Lexer::lexNumber(
         advance();
     }
 
-    // Fraction
     if (
         current() == '.' &&
         isDigit(peek())
@@ -476,7 +433,6 @@ void Lexer::lexNumber(
         }
     }
 
-    // Scientific notation
     if (
         current() == 'e' ||
         current() == 'E'
@@ -520,9 +476,6 @@ void Lexer::lexNumber(
     emitNumber();
 }
 
-// ============================================================
-// String
-// ============================================================
 
 void Lexer::lexString(
     std::vector<zplus::Token>& tokens
@@ -630,9 +583,6 @@ void Lexer::lexString(
     );
 }
 
-// ============================================================
-// Character
-// ============================================================
 
 void Lexer::lexCharacter(
     std::vector<zplus::Token>& tokens
@@ -820,9 +770,6 @@ void Lexer::lexCharacter(
     );
 }
 
-// ============================================================
-// Operators / punctuation
-// ============================================================
 
 void Lexer::lexOperatorOrPunctuation(
     std::vector<zplus::Token>& tokens
@@ -1484,26 +1431,22 @@ void Lexer::lexOperatorOrPunctuation(
     }
 }
 
-// ============================================================
-// Error handling
-// ============================================================
 
 void Lexer::error(
     const std::string& message,
     int line,
     int column
 ) {
-
-    errors_.push_back({
+    errors_.emplace_back(
         message,
-        line,
-        column
-    });
+        sourceFile_,
+        static_cast<std::size_t>(line),
+        static_cast<std::size_t>(column),
+        "E1000",
+        zplus::DiagnosticCategory::Lexical
+    );
 }
 
-// ============================================================
-// Tokenize
-// ============================================================
 
 std::vector<zplus::Token> Lexer::tokenize() {
 
@@ -1517,7 +1460,6 @@ std::vector<zplus::Token> Lexer::tokenize() {
             break;
         }
 
-        // Newline
         if (current() == '\n') {
 
             const int line = line_;
@@ -1537,35 +1479,30 @@ std::vector<zplus::Token> Lexer::tokenize() {
             continue;
         }
 
-        // Identifier / keyword
         if (isIdentifierStart(current())) {
 
             lexIdentifierOrKeyword(tokens);
             continue;
         }
 
-        // Number
         if (isDigit(current())) {
 
             lexNumber(tokens);
             continue;
         }
 
-        // String
         if (current() == '"') {
 
             lexString(tokens);
             continue;
         }
 
-        // Character
         if (current() == '\'') {
 
             lexCharacter(tokens);
             continue;
         }
 
-        // Operators / punctuation
         lexOperatorOrPunctuation(tokens);
     }
 
@@ -1581,11 +1518,8 @@ std::vector<zplus::Token> Lexer::tokenize() {
     return tokens;
 }
 
-// ============================================================
-// Errors
-// ============================================================
 
-const std::vector<Lexer::Error>&
+const std::vector<zplus::Diagnostic>&
 Lexer::errors() const {
     return errors_;
 }

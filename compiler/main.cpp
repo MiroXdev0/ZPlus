@@ -1,4 +1,5 @@
 
+#include "Diagnostic.hpp"
 #include "lexer/Lexer.hpp"
 #include "parser/Parser.hpp"
 #include "ModuleLoader.hpp"
@@ -6,6 +7,7 @@
 #include "ir/IR.hpp"
 #include "ir/IRVerifier.hpp"
 #include "backend/native/NativeCodeGenerator.hpp"
+#include "backend/native/Linker.hpp"
 #include "../runtime/Runtime.hpp"
 
 #include <algorithm>
@@ -24,10 +26,6 @@
 #endif
 
 
-// ============================================================
-// Z+ Compiler
-// ============================================================
-
 namespace zplus {
 
 #ifndef ZPLUS_VERSION
@@ -40,10 +38,6 @@ constexpr const char* EXECUTABLE_NAME = "zp";
 
 }
 
-
-// ============================================================
-// Helpers
-// ============================================================
 
 namespace {
 
@@ -186,9 +180,6 @@ std::string diagnosticSuggestion(
     return {};
 }
 
-// ============================================================
-// Console
-// ============================================================
 
 void setupConsole() {
 
@@ -199,10 +190,6 @@ void setupConsole() {
 
 }
 
-
-// ============================================================
-// Usage
-// ============================================================
 
 void usage() {
 
@@ -217,11 +204,14 @@ void usage() {
         << "  run      Compile and run a Z+ source file\n"
         << "  check    Check a Z+ source file\n"
         << "  dependencies  List resolved source and module files as JSON\n"
+        << "  link     Link existing Z+ COFF/ELF objects\n"
         << "  version  Show compiler version\n"
         << "  help     Show this help message\n\n"
 
         << "Options:\n"
         << "  -o <file>    Set native executable output path (build only)\n"
+        << "  --emit-obj   Write a relocatable object instead of an executable\n"
+        << "  --target <windows-x86-64|linux-x86-64>  Select the native target\n"
         << "  --windows-gui  Use the Windows GUI subsystem (Windows builds only)\n"
         << "  --source-stdin  Read check source from standard input\n"
         << "  -h, --help   Show this help message\n\n"
@@ -233,10 +223,6 @@ void usage() {
         << "  zp build hello.zp\n";
 }
 
-
-// ============================================================
-// Error reporting
-// ============================================================
 
 void printError(
     const std::string& message,
@@ -319,6 +305,18 @@ void printError(
     }
 }
 
+void printError(const zplus::Diagnostic& diagnostic) {
+    printError(
+        diagnostic.message,
+        static_cast<int>(diagnostic.line),
+        static_cast<int>(diagnostic.column),
+        diagnostic.sourceFile,
+        diagnostic.code,
+        diagnostic.category,
+        diagnostic.relatedInformation
+    );
+}
+
 void printWarning(
     const std::string& message,
     int line = 0,
@@ -339,10 +337,15 @@ void printWarning(
     std::cerr << '\n';
 }
 
+void printWarning(const zplus::Diagnostic& diagnostic) {
+    printWarning(
+        diagnostic.message,
+        static_cast<int>(diagnostic.line),
+        static_cast<int>(diagnostic.column),
+        diagnostic.sourceFile
+    );
+}
 
-// ============================================================
-// Validate input
-// ============================================================
 
 bool validateInputFile(
     const std::string& filename
@@ -378,51 +381,26 @@ bool validateInputFile(
 }
 
 
-// ============================================================
-// Compilation pipeline
-// ============================================================
-
 bool compile(
     const zplus::ast::Program& program,
     zplus::ir::Module& module
 ) {
-    // ========================================================
-    // Semantic analysis
-    // ========================================================
 
     zplus::semantic::Analyzer analyzer;
 
     const bool analyzed = analyzer.analyze(program);
     for (const auto& warning : analyzer.warnings()) {
-        printWarning(
-            warning.message,
-            static_cast<int>(warning.line),
-            static_cast<int>(warning.column),
-            warning.sourceFile
-        );
+        printWarning(warning);
     }
 
     if (!analyzed) {
         for (const auto& error : analyzer.errors()) {
-
-            printError(
-                error.message,
-                static_cast<int>(error.line),
-                static_cast<int>(error.column),
-                error.sourceFile,
-                error.code,
-                error.category,
-                error.relatedInformation
-            );
+            printError(error);
         }
 
         return false;
     }
 
-
-    // ========================================================
-    // IR generation
-    // ========================================================
 
     try {
 
@@ -444,15 +422,7 @@ bool compile(
     const auto irDiagnostics = zplus::ir::verifyModule(module);
     if (!irDiagnostics.empty()) {
         for (const auto& diagnostic : irDiagnostics) {
-            printError(
-                diagnostic.message,
-                static_cast<int>(diagnostic.line),
-                static_cast<int>(diagnostic.column),
-                diagnostic.sourceFile,
-                diagnostic.code,
-                diagnostic.category,
-                diagnostic.relatedInformation
-            );
+            printError(diagnostic);
         }
         return false;
     }
@@ -464,10 +434,6 @@ bool compile(
 } // namespace
 
 
-// ============================================================
-// Main
-// ============================================================
-
 int runCli(
     int argc,
     char** argv
@@ -475,10 +441,6 @@ int runCli(
 
     setupConsole();
 
-
-    // ========================================================
-    // No arguments
-    // ========================================================
 
     if (argc < 2) {
 
@@ -491,10 +453,6 @@ int runCli(
     const std::string command = argv[1];
 
 
-    // ========================================================
-    // Help
-    // ========================================================
-
     if (
         command == "help" ||
         command == "--help" ||
@@ -506,10 +464,6 @@ int runCli(
         return 0;
     }
 
-
-    // ========================================================
-    // Version
-    // ========================================================
 
     if (
         command == "version" ||
@@ -527,15 +481,12 @@ int runCli(
     }
 
 
-    // ========================================================
-    // Validate command
-    // ========================================================
-
     if (
         command != "build" &&
         command != "run" &&
         command != "check" &&
         command != "dependencies" &&
+        command != "link" &&
         command != "deps"
     ) {
 
@@ -550,11 +501,6 @@ int runCli(
         return 1;
     }
 
-
-    // ========================================================
-    // ========================================================
-    // Input file
-    // ========================================================
 
     if (argc < 3) {
 
@@ -574,12 +520,12 @@ int runCli(
     std::filesystem::path outputPath;
     bool outputPathSet = false;
     bool windowsGui = false;
+    bool emitObject = false;
+    std::string targetName;
     bool sourceFromStdin = false;
     std::vector<std::string> programArguments;
+    std::vector<std::filesystem::path> linkObjects;
 
-    // ========================================================
-    // Options
-    // ========================================================
 
     for (int i = 3; i < argc; ++i) {
 
@@ -602,13 +548,35 @@ int runCli(
             return 0;
         }
 
-        if (command == "build" && (argument == "-o" || argument == "--output")) {
+        if ((command == "build" || command == "link") &&
+            (argument == "-o" || argument == "--output")) {
             if (outputPathSet || i + 1 >= argc || std::string(argv[i + 1]).empty()) {
                 printError("option '" + argument + "' requires exactly one output path");
                 return 1;
             }
             outputPath = pathFromUtf8(argv[++i]);
             outputPathSet = true;
+            continue;
+        }
+
+        if (argument == "--emit-obj") {
+            if (command != "build") {
+                printError("option '--emit-obj' is valid only with the build command");
+                return 1;
+            }
+            emitObject = true;
+            continue;
+        }
+
+        if (argument == "--target") {
+            if ((command != "build" && command != "link") ||
+                !targetName.empty() ||
+                i + 1 >= argc ||
+                std::string(argv[i + 1]).empty()) {
+                printError("option '--target' requires exactly one target");
+                return 1;
+            }
+            targetName = argv[++i];
             continue;
         }
 
@@ -640,11 +608,58 @@ int runCli(
             continue;
         }
 
+        if (command == "link" && !argument.starts_with("-")) {
+            linkObjects.push_back(pathFromUtf8(argument));
+            continue;
+        }
+
         printError(
             "unknown option '" + argument + "'"
         );
 
         return 1;
+    }
+
+    if (command == "link") {
+        if (!outputPathSet) {
+            printError("link command requires -o <output>");
+            return 1;
+        }
+        linkObjects.insert(
+            linkObjects.begin(),
+            pathFromUtf8(filename));
+        zplus::backend::native::NativeTarget target =
+            zplus::backend::native::NativeTarget::forHost();
+        if (!targetName.empty()) {
+            if (targetName == "windows-x86-64") {
+                target = zplus::backend::native::NativeTarget::windowsX64();
+            } else if (targetName == "linux-x86-64") {
+                target = zplus::backend::native::NativeTarget::linuxX64();
+            } else {
+                printError("unknown native target '" + targetName + "'");
+                return 1;
+            }
+        }
+        zplus::backend::native::LinkRequest request;
+        request.target = target;
+        request.objects = std::move(linkObjects);
+        request.output = outputPath;
+        const zplus::backend::native::LinkResult result =
+            zplus::backend::native::linkNativeObjects(request);
+        if (result.exitCode != 0) {
+            printError(
+                "native linking failed" +
+                (result.diagnostics.empty()
+                     ? std::string{}
+                     : std::string(": ") + result.diagnostics),
+                0,
+                0,
+                {},
+                "E5002");
+            return result.exitCode;
+        }
+        std::cout << "linked: " << pathToUtf8(outputPath) << '\n';
+        return 0;
     }
 
     std::string sourceText;
@@ -661,30 +676,15 @@ int runCli(
     }
 
 
-    // ========================================================
-    // Load module graph
-    // ========================================================
-
     zplus::ModuleLoader moduleLoader;
     auto loaded = moduleLoader.load(
         pathFromUtf8(filename),
         sourceFromStdin ? &sourceText : nullptr);
     for (const auto& warning : loaded.warnings) {
-        printWarning(
-            warning.message,
-            warning.line,
-            warning.column,
-            warning.sourceFile
-        );
+        printWarning(warning);
     }
     for (const auto& diagnostic : loaded.diagnostics) {
-        printError(
-            diagnostic.message,
-            diagnostic.line,
-            diagnostic.column,
-            diagnostic.sourceFile,
-            diagnostic.code
-        );
+        printError(diagnostic);
     }
     if (!loaded.diagnostics.empty() || !loaded.program) {
         return 1;
@@ -702,10 +702,6 @@ int runCli(
     }
 
 
-    // ========================================================
-    // Compile
-    // ========================================================
-
     zplus::ir::Module module;
 
     if (!compile(*loaded.program, module)) {
@@ -714,11 +710,16 @@ int runCli(
 
     if (command == "build") {
         if (!outputPathSet) {
+            if (emitObject) {
+                outputPath = pathFromUtf8(filename).replace_extension(
+                    targetName == "linux-x86-64" ? ".o" : ".obj");
+            } else {
 #ifdef _WIN32
-            outputPath = pathFromUtf8(filename).replace_extension(".exe");
+                outputPath = pathFromUtf8(filename).replace_extension(".exe");
 #else
-            outputPath = pathFromUtf8(filename).replace_extension(".out");
+                outputPath = pathFromUtf8(filename).replace_extension(".out");
 #endif
+            }
         }
 
         std::error_code inputPathError;
@@ -733,7 +734,31 @@ int runCli(
 
         try {
             zplus::backend::native::NativeCodeGenerator generator;
-            generator.writeExecutable(module, outputPath, windowsGui);
+            zplus::backend::native::NativeTarget target =
+                zplus::backend::native::NativeTarget::forHost();
+            if (!targetName.empty()) {
+                if (targetName == "windows-x86-64") {
+                    target = zplus::backend::native::NativeTarget::windowsX64();
+                } else if (targetName == "linux-x86-64") {
+                    target = zplus::backend::native::NativeTarget::linuxX64();
+                } else {
+                    throw std::runtime_error(
+                        "unknown native target '" + targetName +
+                        "' (expected windows-x86-64 or linux-x86-64)");
+                }
+            }
+            if (emitObject) {
+                generator.writeObjectFile(module, outputPath, target);
+            } else {
+                const auto host =
+                    zplus::backend::native::NativeTarget::forHost();
+                if (target.name() != host.name()) {
+                    throw std::runtime_error(
+                        "cross-platform executable generation is not implemented; "
+                        "use --emit-obj for a selected object target");
+                }
+                generator.writeExecutable(module, outputPath, windowsGui);
+            }
         }
         catch (const std::exception& error) {
             printError(
@@ -750,9 +775,6 @@ int runCli(
         return 0;
     }
 
-    // ========================================================
-    // Check
-    // ========================================================
 
     if (command == "check") {
 
@@ -764,9 +786,6 @@ int runCli(
         return 0;
     }
 
-    // ========================================================
-    // Run
-    // ========================================================
 
     if (command == "run") {
 

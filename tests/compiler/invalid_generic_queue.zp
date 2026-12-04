@@ -1,0 +1,6 @@
+use zp.collections
+
+start {
+    let queue = Queue<number>([])
+    queue.dequeue()
+} stop

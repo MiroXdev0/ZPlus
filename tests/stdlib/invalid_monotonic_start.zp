@@ -1,0 +1,5 @@
+use zp.time as time
+
+start {
+    time.elapsedSince(1e300)
+} stop

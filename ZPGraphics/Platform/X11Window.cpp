@@ -17,7 +17,7 @@ namespace {
 
 struct PlatformApplication::Impl {
     struct Command {
-        enum class Type { Text, Line, Rectangle, Circle } type;
+        enum class Type { Text, Line, Rectangle, Circle, Ellipse } type;
         std::string text;
         int x1 = 0;
         int y1 = 0;
@@ -162,6 +162,20 @@ struct PlatformApplication::Impl {
                         XDrawArc(display, target, window.gc, command.x1 - command.x2,
                                  command.y1 - command.x2, static_cast<unsigned int>(diameter),
                                  static_cast<unsigned int>(diameter), 0, 360 * 64);
+                    }
+                    break;
+                }
+                case Command::Type::Ellipse: {
+                    const int width = command.x2 * 2;
+                    const int height = command.y2 * 2;
+                    if (command.filled) {
+                        XFillArc(display, target, window.gc, command.x1 - command.x2,
+                                 command.y1 - command.y2, static_cast<unsigned int>(width),
+                                 static_cast<unsigned int>(height), 0, 360 * 64);
+                    } else {
+                        XDrawArc(display, target, window.gc, command.x1 - command.x2,
+                                 command.y1 - command.y2, static_cast<unsigned int>(width),
+                                 static_cast<unsigned int>(height), 0, 360 * 64);
                     }
                     break;
                 }
@@ -487,6 +501,15 @@ void PlatformApplication::drawCircle(
 ) {
     auto& window = impl_->getOpen(id);
     window.commands.push_back({Impl::Command::Type::Circle, {}, x, y, radius, 0,
+                               thickness, filled, 16, color});
+    window.frameDirty = true;
+}
+
+void PlatformApplication::drawEllipse(
+    int id, int x, int y, int radiusX, int radiusY, Color color, bool filled, int thickness
+) {
+    auto& window = impl_->getOpen(id);
+    window.commands.push_back({Impl::Command::Type::Ellipse, {}, x, y, radiusX, radiusY,
                                thickness, filled, 16, color});
     window.frameDirty = true;
 }

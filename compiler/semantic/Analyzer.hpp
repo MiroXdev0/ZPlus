@@ -15,9 +15,6 @@
 
 namespace zplus::semantic {
 
-// ============================================================
-// Symbol
-// ============================================================
 
 struct Symbol {
 
@@ -42,45 +39,24 @@ struct Symbol {
 };
 
 
-// ============================================================
-// Semantic error
-// ============================================================
-
-using SemanticError = zplus::Diagnostic;
-
-// ============================================================
-// Analyzer
-// ============================================================
-
 class Analyzer {
 
 public:
 
-    // --------------------------------------------------------
-    // Constructor
-    // --------------------------------------------------------
 
     Analyzer();
 
-
-    // --------------------------------------------------------
-    // Main analysis
-    // --------------------------------------------------------
 
     bool analyze(
         const zplus::ast::Program& program
     );
 
 
-    // --------------------------------------------------------
-    // Error access
-    // --------------------------------------------------------
-
-    const std::vector<SemanticError>& errors() const {
+    const std::vector<zplus::Diagnostic>& errors() const {
         return errors_;
     }
 
-    const std::vector<SemanticError>& warnings() const {
+    const std::vector<zplus::Diagnostic>& warnings() const {
         return warnings_;
     }
 
@@ -95,9 +71,6 @@ public:
 
 private:
 
-    // ========================================================
-    // Scope management
-    // ========================================================
 
     void enterScope();
 
@@ -125,10 +98,6 @@ private:
     );
 
 
-    // ========================================================
-    // Errors
-    // ========================================================
-
     void error(
         const zplus::ast::Node& node,
         const std::string& message,
@@ -146,10 +115,6 @@ private:
         const std::string& message
     );
 
-
-    // ========================================================
-    // Type helpers
-    // ========================================================
 
     bool isUnknown(
         const Type& type
@@ -178,10 +143,6 @@ private:
     ) const;
 
 
-    // ========================================================
-    // AST type resolution
-    // ========================================================
-
     Type resolveType(
         const zplus::ast::Type& type
     );
@@ -198,10 +159,6 @@ private:
     const Type* findGenericTypeParameter(const std::string& name) const;
 
 
-    // ========================================================
-    // Program analysis
-    // ========================================================
-
     void predeclareTypes(
         const std::vector<zplus::ast::Stmt>& statements
     );
@@ -210,10 +167,6 @@ private:
         const std::vector<zplus::ast::Stmt>& statements
     );
 
-
-    // ========================================================
-    // Statement analysis
-    // ========================================================
 
     void analyzeStatement(
         const zplus::ast::Statement& statement
@@ -316,10 +269,6 @@ private:
     );
 
 
-    // ========================================================
-    // Expression analysis
-    // ========================================================
-
     Type expressionType(
         const zplus::ast::Expression& expression
     );
@@ -348,6 +297,10 @@ private:
         const zplus::ast::ConditionalExpression& expression
     );
 
+    Type typeOfLambda(
+        const zplus::ast::LambdaExpression& expression
+    );
+
     Type typeOfCall(
         const zplus::ast::CallExpression& expression
     );
@@ -365,10 +318,6 @@ private:
     );
 
 
-    // ========================================================
-    // Assignment helpers
-    // ========================================================
-
     bool isValidAssignmentTarget(
         const zplus::ast::Expression& target
     ) const;
@@ -377,10 +326,48 @@ private:
         const zplus::ast::Expression& target
     );
 
+    void markDefinitelyAssigned(
+        const zplus::ast::Identifier& identifier
+    );
 
-    // ========================================================
-    // Control-flow helpers
-    // ========================================================
+    bool isDefinitelyAssigned(
+        const Symbol& symbol
+    ) const;
+
+    void markDefinitelyAssigned(
+        const Symbol& symbol
+    );
+
+    using DefiniteAssignmentState =
+        std::unordered_map<std::string, bool>;
+
+    DefiniteAssignmentState snapshotDefiniteAssignment() const;
+
+    void restoreDefiniteAssignment(
+        const DefiniteAssignmentState& state
+    );
+
+    void mergeDefiniteAssignment(
+        const DefiniteAssignmentState& left,
+        const DefiniteAssignmentState& right
+    );
+
+    enum class ControlFlowOutcome {
+        Normal,
+        Returns,
+        Throws,
+        Breaks,
+        Continues
+    };
+
+    ControlFlowOutcome analyzeControlFlow(
+        const zplus::ast::Statement& statement
+    );
+
+    ControlFlowOutcome analyzeControlFlowBlock(
+        const std::vector<zplus::ast::Stmt>& statements
+    );
+
 
     bool insideLoop() const {
         return loopDepth_ > 0;
@@ -393,9 +380,6 @@ private:
 
 private:
 
-    // ========================================================
-    // Symbol scopes
-    // ========================================================
 
     using Scope =
         std::unordered_map<
@@ -407,10 +391,6 @@ private:
     std::vector<std::unordered_map<std::string, Type>> genericTypeScopes_;
     std::vector<std::vector<GenericTypeParameter>> genericParameterScopes_;
 
-
-    // ========================================================
-    // User-defined types
-    // ========================================================
 
     std::unordered_map<
         std::string,
@@ -434,27 +414,17 @@ private:
     std::unordered_set<std::string> ambiguousPublicTypeNames_;
 
 
-    // ========================================================
-    // Semantic errors
-    // ========================================================
-
-    std::vector<SemanticError> errors_;
-    std::vector<SemanticError> warnings_;
+    std::vector<zplus::Diagnostic> errors_;
+    std::vector<zplus::Diagnostic> warnings_;
     BuiltinRegistry builtinRegistry_;
 
-
-    // ========================================================
-    // Control-flow state
-    // ========================================================
 
     std::size_t loopDepth_ = 0;
 
     std::size_t functionDepth_ = 0;
 
+    DefiniteAssignmentState definiteAssignment_;
 
-    // ========================================================
-    // Function state
-    // ========================================================
 
     Type currentReturnType_ =
         Type::voidType();

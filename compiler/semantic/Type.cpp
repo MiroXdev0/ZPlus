@@ -93,8 +93,8 @@ bool unifyImpl(
     TypeSubstitution& substitutions,
     std::unordered_set<std::string>& resolving
 ) {
-    if (pattern.kind == TypeKind::Unknown) return true;
-    if (actual.kind == TypeKind::Unknown) return false;
+    if (pattern.kind == TypeKind::Unknown ||
+        actual.kind == TypeKind::Unknown) return false;
     if (pattern.kind == TypeKind::TypeParameter) {
         for (const TypeConstraint constraint : pattern.constraints) {
             if (!satisfiesConstraint(actual, constraint)) return false;
@@ -119,7 +119,8 @@ bool unifyImpl(
     }
     if (pattern.kind != actual.kind) return false;
 
-    if (pattern.kind == TypeKind::Array || pattern.kind == TypeKind::Pointer) {
+    if (pattern.kind == TypeKind::Array || pattern.kind == TypeKind::Pointer ||
+        pattern.kind == TypeKind::Optional) {
         return !pattern.elementType || !actual.elementType ||
             unifyImpl(*pattern.elementType, *actual.elementType,
                       substitutions, resolving);
@@ -190,6 +191,12 @@ Type Type::array(Type&& element) {
     return type;
 }
 
+Type Type::optional(const Type& element) {
+    Type type(TypeKind::Optional);
+    type.elementType = std::make_shared<Type>(element);
+    return type;
+}
+
 Type Type::pointer(const Type& element) {
     Type type(TypeKind::Pointer);
     type.elementType = std::make_shared<Type>(element);
@@ -253,6 +260,8 @@ std::string typeName(const Type& type) {
             return type.displayName.empty() ? type.name : type.displayName;
         case TypeKind::Array:
             return (type.elementType ? typeName(*type.elementType) : "unknown") + "[]";
+        case TypeKind::Optional:
+            return (type.elementType ? typeName(*type.elementType) : "unknown") + "?";
         case TypeKind::Pointer:
             return (type.elementType ? typeName(*type.elementType) : "unknown") + "*";
         case TypeKind::Function:
@@ -263,7 +272,7 @@ std::string typeName(const Type& type) {
 
 bool typesEqual(const Type& left, const Type& right) {
     if (left.kind == TypeKind::Unknown || right.kind == TypeKind::Unknown) {
-        return true;
+        return left.kind == right.kind;
     }
     if (left.kind != right.kind) return false;
 
@@ -276,7 +285,8 @@ bool typesEqual(const Type& left, const Type& right) {
         }
         return true;
     }
-    if (left.kind == TypeKind::Array || left.kind == TypeKind::Pointer) {
+    if (left.kind == TypeKind::Array || left.kind == TypeKind::Pointer ||
+        left.kind == TypeKind::Optional) {
         return !left.elementType || !right.elementType ||
             typesEqual(*left.elementType, *right.elementType);
     }
@@ -302,7 +312,13 @@ bool typesEqual(const Type& left, const Type& right) {
 }
 
 bool isAssignable(const Type& target, const Type& value) {
-    if (target.kind == TypeKind::Unknown) return true;
+    if (target.kind == TypeKind::Unknown) return false;
+    if (value.kind == TypeKind::Unknown) return false;
+    if (target.kind == TypeKind::Optional) {
+        if (value.kind == TypeKind::Null) return true;
+        return target.elementType &&
+            typesEqual(*target.elementType, value);
+    }
     if (containsUnknown(value)) return false;
     return typesEqual(target, value) ||
         (value.kind == TypeKind::Null && target.kind == TypeKind::Pointer);

@@ -29,21 +29,21 @@ void addUse(const Value& value, LiveValueSet& uses) {
 }
 
 bool isCallLike(const Instruction& instruction) {
-    const std::string& opcode = instruction.opcode;
-    return opcode == "call" || opcode == "scope_pop" ||
-        opcode == "mod" || opcode == "mod_assign" ||
-        opcode == "array" || opcode == "index" ||
-        opcode == "index_store" || opcode == "member" ||
-        opcode == "member_store" || opcode == "member_ptr" ||
-        opcode == "struct_new" || opcode == "is" ||
-        opcode == "throw";
+    const Opcode opcode = instruction.opcode();
+    return opcode == Opcode::Call || opcode == Opcode::ScopePop ||
+        opcode == Opcode::Mod || opcode == Opcode::ModAssign ||
+        opcode == Opcode::Array || opcode == Opcode::Index ||
+        opcode == Opcode::IndexStore || opcode == Opcode::Member ||
+        opcode == Opcode::MemberStore || opcode == Opcode::MemberPointer ||
+        opcode == Opcode::StructNew || opcode == Opcode::Is ||
+        opcode == Opcode::Throw;
 }
 
 bool mayThrow(const Instruction& instruction) {
-    const std::string& opcode = instruction.opcode;
-    return isCallLike(instruction) || opcode == "div" ||
-        opcode == "div_assign" || opcode == "load" ||
-        opcode == "add" || opcode.starts_with("cmp_");
+    const Opcode opcode = instruction.opcode();
+    return isCallLike(instruction) || opcode == Opcode::Div ||
+        opcode == Opcode::DivAssign || opcode == Opcode::Load ||
+        opcode == Opcode::Add || isComparisonOpcode(opcode);
 }
 
 InstructionLiveness instructionLiveness(const Instruction& instruction) {
@@ -67,50 +67,50 @@ InstructionLiveness instructionLiveness(const Instruction& instruction) {
         }
     };
 
-    const std::string& opcode = instruction.opcode;
-    if (opcode == "store") {
+    const Opcode opcode = instruction.opcode();
+    if (opcode == Opcode::Store) {
         if (!instruction.operands.empty() &&
             isReference(instruction.operands.front())) {
             result.definitions.insert(instruction.operands.front().name);
         }
         use(1);
-    } else if (opcode.ends_with("_assign")) {
+    } else if (isCompoundAssignmentOpcode(opcode)) {
         use(0);
         use(1);
         if (!instruction.operands.empty() &&
             isReference(instruction.operands.front())) {
             result.definitions.insert(instruction.operands.front().name);
         }
-    } else if (opcode == "pre_inc" || opcode == "post_inc" ||
-               opcode == "pre_dec" || opcode == "post_dec" ||
-               opcode == "dec") {
+    } else if (opcode == Opcode::PreInc || opcode == Opcode::PostInc ||
+               opcode == Opcode::PreDec || opcode == Opcode::PostDec ||
+               opcode == Opcode::Dec) {
         use(0);
         if (!instruction.operands.empty() &&
             isReference(instruction.operands.front())) {
             result.definitions.insert(instruction.operands.front().name);
         }
-    } else if (opcode == "alloc" || opcode == "freeze" ||
-               opcode == "param" || opcode == "scope_push" ||
-               opcode == "scope_pop" || opcode == "try_push" ||
-               opcode == "try_pop" || opcode == "br") {
+    } else if (opcode == Opcode::Alloc || opcode == Opcode::Freeze ||
+               opcode == Opcode::Param || opcode == Opcode::ScopePush ||
+               opcode == Opcode::ScopePop || opcode == Opcode::TryPush ||
+               opcode == Opcode::TryPop || opcode == Opcode::Branch) {
         // These operands are storage names, labels, or runtime metadata.
-    } else if (opcode == "condbr") {
+    } else if (opcode == Opcode::ConditionalBranch) {
         use(0);
-    } else if (opcode == "switch") {
+    } else if (opcode == Opcode::Switch) {
         use(0);
         for (std::size_t index = 1;
              index + 1 < instruction.operands.size();
              index += 2) {
             use(index);
         }
-    } else if (opcode == "call" || opcode == "defer_push") {
+    } else if (opcode == Opcode::Call || opcode == Opcode::DeferPush) {
         useAll(1);
-    } else if (opcode == "struct_new") {
+    } else if (opcode == Opcode::StructNew) {
         useAll(1);
-    } else if (opcode == "member" || opcode == "member_ptr" ||
-               opcode == "is") {
+    } else if (opcode == Opcode::Member || opcode == Opcode::MemberPointer ||
+               opcode == Opcode::Is) {
         use(0);
-    } else if (opcode == "member_store") {
+    } else if (opcode == Opcode::MemberStore) {
         use(0);
         use(2);
     } else {
@@ -141,7 +141,7 @@ FunctionLiveness analyzeLiveness(const Function& function) {
     std::vector<std::size_t> handlerBlocks;
     for (const BasicBlock& block : function.blocks) {
         for (const Instruction& instruction : block.instructions) {
-            if (instruction.opcode != "try_push" ||
+            if (instruction.opcode() != Opcode::TryPush ||
                 instruction.operands.size() != 2) {
                 continue;
             }
@@ -171,13 +171,13 @@ FunctionLiveness analyzeLiveness(const Function& function) {
                 blockInfo.successors.push_back(found->second);
             }
         };
-        if (last && last->opcode == "br" && last->operands.size() == 1) {
+        if (last && last->opcode() == Opcode::Branch && last->operands.size() == 1) {
             addSuccessor(last->operands.front());
-        } else if (last && last->opcode == "condbr" &&
+        } else if (last && last->opcode() == Opcode::ConditionalBranch &&
                    last->operands.size() == 3) {
             addSuccessor(last->operands[1]);
             addSuccessor(last->operands[2]);
-        } else if (last && last->opcode == "switch" &&
+        } else if (last && last->opcode() == Opcode::Switch &&
                    last->operands.size() >= 2 &&
                    last->operands.size() % 2 == 0) {
             for (std::size_t index = 2; index < last->operands.size(); index += 2) {
@@ -185,8 +185,7 @@ FunctionLiveness analyzeLiveness(const Function& function) {
             }
             addSuccessor(last->operands.back());
         } else if (blockIndex + 1 < function.blocks.size() &&
-                   (!last || (last->opcode != "ret" &&
-                              last->opcode != "throw"))) {
+                   (!last || !isTerminatorOpcode(last->opcode()))) {
             blockInfo.successors.push_back(blockIndex + 1);
         }
         std::sort(blockInfo.successors.begin(), blockInfo.successors.end());

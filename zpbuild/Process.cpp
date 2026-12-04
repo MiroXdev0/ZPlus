@@ -40,7 +40,10 @@ std::wstring widen(const std::string& value) {
 }
 
 std::wstring quoteWindowsArgument(const std::wstring& argument) {
-    if (argument.find_first_of(L" \t\n\v\"") == std::wstring::npos) return argument;
+    if (!argument.empty() &&
+        argument.find_first_of(L" \t\n\v\"") == std::wstring::npos) {
+        return argument;
+    }
     std::wstring result = L"\"";
     std::size_t backslashes = 0;
     for (const wchar_t character : argument) {
@@ -66,7 +69,8 @@ std::wstring quoteWindowsArgument(const std::wstring& argument) {
 
 ProcessResult runProcess(
     const std::vector<std::string>& arguments,
-    const std::filesystem::path& workingDirectory
+    const std::filesystem::path& workingDirectory,
+    bool mergeStandardError
 ) {
     if (arguments.empty()) throw std::invalid_argument("process arguments cannot be empty");
 #ifdef _WIN32
@@ -97,7 +101,9 @@ ProcessResult runProcess(
     startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESTDHANDLES;
     startup.hStdOutput = outputWrite;
-    startup.hStdError = outputWrite;
+    startup.hStdError = mergeStandardError
+        ? outputWrite
+        : GetStdHandle(STD_ERROR_HANDLE);
     startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     PROCESS_INFORMATION process{};
     const std::wstring directory = workingDirectory.empty()
@@ -195,7 +201,8 @@ ProcessResult runProcess(
     if (child == 0) {
         close(outputPipe[0]);
         if (dup2(outputPipe[1], STDOUT_FILENO) < 0 ||
-            dup2(outputPipe[1], STDERR_FILENO) < 0) {
+            (mergeStandardError &&
+             dup2(outputPipe[1], STDERR_FILENO) < 0)) {
             _exit(126);
         }
         close(outputPipe[1]);

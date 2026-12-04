@@ -1,15 +1,22 @@
 #include "ZGraphics.hpp"
+#include "KeyCodes.hpp"
 
 #include <stdexcept>
+#include <string>
+#include <iostream>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #endif
 
-static void require(bool condition) {
-    if (!condition) throw std::runtime_error("ZGraphics core test failed");
+static void requireAt(bool condition, int line) {
+    if (!condition) {
+        throw std::runtime_error("ZGraphics core test failed at line " +
+                                 std::to_string(line));
+    }
 }
+#define require(condition) requireAt((condition), __LINE__)
 
 #ifdef _WIN32
 static COLORREF pixelAt(HWND window, int x, int y) {
@@ -20,16 +27,38 @@ static COLORREF pixelAt(HWND window, int x, int y) {
     require(pixel != CLR_INVALID);
     return pixel;
 }
+
+static void requireNear(int actual, int expected, int tolerance = 3) {
+    if (actual < expected - tolerance || actual > expected + tolerance) {
+        throw std::runtime_error("ZGraphics alpha blend expected " +
+            std::to_string(expected) + ", got " + std::to_string(actual));
+    }
+}
 #endif
 
 int main() {
+    try {
     using zplus::graphics::Color;
     using zplus::graphics::parseColor;
+
+    require(zplus::graphics::portableKeyCode(0xff1b) == 27);
+    require(zplus::graphics::portableKeyCode(0xff51) == 37);
+    require(zplus::graphics::portableKeyCode(0xff52) == 38);
+    require(zplus::graphics::portableKeyCode(0xff53) == 39);
+    require(zplus::graphics::portableKeyCode(0xff54) == 40);
+    require(zplus::graphics::portableKeyCode(0xff0d) == 13);
+    require(zplus::graphics::portableKeyCode('r') == 'R');
+    require(zplus::graphics::portableKeyCode('R') == 'R');
+    require(zplus::graphics::portableKeyCode(32) == 32);
 
     const Color color = parseColor("#15aBef");
     require(color.red == 0x15);
     require(color.green == 0xab);
     require(color.blue == 0xef);
+    const Color translucent = parseColor("#FF800040");
+    require(translucent.red == 255 && translucent.green == 128 &&
+            translucent.blue == 0 && translucent.alpha == 64);
+    require(parseColor("#123456").alpha == 255);
 
     bool invalidColorRejected = false;
     try {
@@ -38,6 +67,14 @@ int main() {
         invalidColorRejected = true;
     }
     require(invalidColorRejected);
+
+    bool invalidAlphaColorRejected = false;
+    try {
+        (void)parseColor("#1234567G");
+    } catch (const std::invalid_argument&) {
+        invalidAlphaColorRejected = true;
+    }
+    require(invalidAlphaColorRejected);
 
 #ifdef _WIN32
     zplus::graphics::Application app;
@@ -67,6 +104,10 @@ int main() {
     const HWND nativeWindow = FindWindowW(
         L"ZPlusGraphicsWindow", L"ZGraphics core state test");
     require(nativeWindow != nullptr);
+    RECT clientBounds{};
+    require(GetClientRect(nativeWindow, &clientBounds));
+    require(clientBounds.right - clientBounds.left == 320);
+    require(clientBounds.bottom - clientBounds.top == 240);
     require(PostMessageW(nativeWindow, WM_KEYDOWN, 'A', 0));
     app.update(window);
     require(app.keyDown(window, 'A'));
@@ -117,9 +158,19 @@ int main() {
     app.clear(window);
     app.setBackground(window, {16, 32, 48, 255});
     app.drawRectangle(window, 10, 10, 40, 30, {220, 30, 40, 255}, true, 1);
+    app.drawEllipse(window, 80, 80, 15, 8, {30, 200, 220, 255}, true, 1);
     app.show(window);
     require(pixelAt(nativeWindow, 5, 5) == RGB(16, 32, 48));
     require(pixelAt(nativeWindow, 20, 20) == RGB(220, 30, 40));
+    require(pixelAt(nativeWindow, 80, 80) == RGB(30, 200, 220));
+
+    bool invalidEllipseRejected = false;
+    try {
+        app.drawEllipse(window, 80, 80, 0, 8, color, true, 1);
+    } catch (const std::invalid_argument&) {
+        invalidEllipseRejected = true;
+    }
+    require(invalidEllipseRejected);
 
     app.clear(window);
     app.setBackground(window, {24, 48, 72, 255});
@@ -128,11 +179,16 @@ int main() {
     UpdateWindow(nativeWindow);
     require(pixelAt(nativeWindow, 5, 5) == RGB(16, 32, 48));
     require(pixelAt(nativeWindow, 20, 20) == RGB(220, 30, 40));
+    require(pixelAt(nativeWindow, 80, 80) == RGB(30, 200, 220));
     app.update(window);
     require(pixelAt(nativeWindow, 5, 5) == RGB(24, 48, 72));
     require(pixelAt(nativeWindow, 20, 20) == RGB(40, 200, 80));
+    require(pixelAt(nativeWindow, 80, 80) == RGB(24, 48, 72));
 
     app.resize(window, 360, 280);
+    require(GetClientRect(nativeWindow, &clientBounds));
+    require(clientBounds.right - clientBounds.left == 360);
+    require(clientBounds.bottom - clientBounds.top == 280);
     UpdateWindow(nativeWindow);
     app.update(window);
     require(pixelAt(nativeWindow, 5, 5) == RGB(24, 48, 72));
@@ -145,6 +201,20 @@ int main() {
     require(pixelAt(nativeWindow, 5, 5) == RGB(24, 48, 72));
     require(pixelAt(nativeWindow, 20, 20) == RGB(40, 200, 80));
 
+    app.clear(window);
+    app.setBackground(window, {0, 0, 255, 255});
+    app.drawRectangle(window, 10, 10, 40, 30, {255, 0, 0, 128}, true, 1);
+    app.drawRectangle(window, 20, 10, 20, 30, {0, 255, 0, 128}, true, 1);
+    app.update(window);
+    const COLORREF firstBlend = pixelAt(nativeWindow, 15, 20);
+    requireNear(GetRValue(firstBlend), 128);
+    requireNear(GetGValue(firstBlend), 0);
+    requireNear(GetBValue(firstBlend), 127);
+    const COLORREF overlapBlend = pixelAt(nativeWindow, 25, 20);
+    requireNear(GetRValue(overlapBlend), 64);
+    requireNear(GetGValue(overlapBlend), 128);
+    requireNear(GetBValue(overlapBlend), 63);
+
     app.setBackground(window, color);
     app.drawText(window, "Z+ test", 8, 8, {0, 0, 0, 255}, 16);
     app.drawLine(window, 0, 0, 20, 20, {0, 0, 0, 255}, 1);
@@ -153,6 +223,18 @@ int main() {
     app.clear(window);
     app.close(window);
     require(!app.isOpen(window));
+    bool closeEventObserved = false;
+    for (zplus::graphics::Event event = app.pollEvent(window);
+         event.type != zplus::graphics::Event::Type::None;
+         event = app.pollEvent(window)) {
+        closeEventObserved = closeEventObserved ||
+            event.type == zplus::graphics::Event::Type::Closed;
+    }
+    require(closeEventObserved);
 #endif
     return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
 }

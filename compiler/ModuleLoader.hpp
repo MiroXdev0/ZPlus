@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Diagnostic.hpp"
 #include "parser/AST.hpp"
 
 #include <filesystem>
@@ -11,18 +12,10 @@
 
 namespace zplus {
 
-struct ModuleDiagnostic {
-    std::string message;
-    std::string sourceFile;
-    int line = 0;
-    int column = 0;
-    std::string code = "E3001";
-};
-
 struct LoadedProgram {
     std::unique_ptr<ast::Program> program;
-    std::vector<ModuleDiagnostic> diagnostics;
-    std::vector<ModuleDiagnostic> warnings;
+    std::vector<Diagnostic> diagnostics;
+    std::vector<Diagnostic> warnings;
     std::vector<std::filesystem::path> sourceFiles;
 };
 

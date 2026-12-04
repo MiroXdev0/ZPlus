@@ -484,10 +484,9 @@ run_interpreter_case(
     "string equality passed\nstring inequality passed\ndynamic string equality passed\ndynamic string inequality passed\ndynamic conjunction passed\n"
 )
 run_native_build_error(unsupported_say_type "unsupported_say_type.zp:3:8")
-run_native_build_error(
+run_check_failure(
     unknown_dynamic_operation
-    "native backend: operations on unknown values are unsupported")
-run_interpreter_case(unknown_dynamic_operation "text1\n")
+    "operator operands have unresolved type 'unknown'")
 run_interpreter_case(
     arrays
     "empty array passed\ninitialized array read and write passed\narray argument mutation passed\nnested array mutation passed\narrays\nboolean array passed\narray references survived collection\nnative \nunreachable arrays reclaimed\nmanaged array collection passed\n"
@@ -580,8 +579,9 @@ if(HOST_WINDOWS)
     run_case(
         memory_management
         0
-        "native managed string allocated\nmanaged!?\nglobal string\nnative managed string reclaimed\nglobal string!\nnative collection completed\n"
+        "native managed string allocated\nmanaged!?\nglobal string\nnative managed string reclaimed\nglobal string!\nnative collection completed\n1501\np:p\nnative cycle reclaimed\n"
     )
+    run_native_interpreter_parity(gc_cycles "2\n0\n")
     set(memory_invalid_executable "${WORK_DIR}/memory_invalid_threshold.native")
     execute_process(
         COMMAND "${ZP}" build "${SOURCE_DIR}/tests/native/memory_invalid_threshold.zp"

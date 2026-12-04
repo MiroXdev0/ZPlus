@@ -11,6 +11,10 @@
 #include "../Http.hpp"
 #include "../Web.hpp"
 #include "../SQLite.hpp"
+#include "../DataFormats.hpp"
+#include "../Xml.hpp"
+#include "../Compression.hpp"
+#include "../Archive.hpp"
 #include "../NumericFormat.hpp"
 #include "../installer/Platform.hpp"
 
@@ -66,9 +70,17 @@ struct ManagedNativeStruct {
     bool marked = false;
 };
 
+struct ManagedNativeClosure {
+    std::size_t functionIndex = 0;
+    std::vector<std::uintptr_t> captures;
+    std::size_t managedBytes = 0;
+    bool marked = false;
+};
+
 struct RootRange {
     const std::uintptr_t* slots;
     std::size_t count;
+    const std::uint8_t* mask = nullptr;
 };
 
 std::unordered_map<ManagedNativeString*, std::unique_ptr<ManagedNativeString>>
@@ -77,6 +89,8 @@ std::unordered_map<ManagedNativeArray*, std::unique_ptr<ManagedNativeArray>>
     managedArrays;
 std::unordered_map<ManagedNativeStruct*, std::unique_ptr<ManagedNativeStruct>>
     managedStructs;
+std::unordered_map<ManagedNativeClosure*, std::unique_ptr<ManagedNativeClosure>>
+    managedClosures;
 std::vector<RootRange> managedRoots;
 std::size_t managedBytes = 0;
 std::size_t collectionCount = 0;
@@ -87,14 +101,36 @@ std::string nativeExceptionMessage;
 constexpr std::uintptr_t managedStringTag = 1;
 constexpr std::uintptr_t managedArrayTag = 2;
 constexpr std::uintptr_t managedStructTag = 3;
+constexpr std::uintptr_t managedClosureTag = 4;
 constexpr std::uintptr_t managedTagMask = 7;
 constexpr std::size_t minimumThreshold = 1024;
 constexpr std::size_t maximumThreshold = 1ULL << 40;
 
+std::size_t checkedManagedAdd(std::size_t left, std::size_t right) {
+    if (right > std::numeric_limits<std::size_t>::max() - left) {
+        throw std::overflow_error("managed heap size overflow");
+    }
+    return left + right;
+}
+
+std::size_t checkedManagedStorage(
+    std::size_t headerSize,
+    std::size_t capacity,
+    std::size_t elementSize
+) {
+    if (elementSize != 0 &&
+        capacity > (std::numeric_limits<std::size_t>::max() - headerSize) /
+            elementSize) {
+        throw std::overflow_error("managed heap object size overflow");
+    }
+    return headerSize + capacity * elementSize;
+}
+
 void markManagedValue(
     std::uintptr_t value,
     std::vector<ManagedNativeArray*>& pendingArrays,
-    std::vector<ManagedNativeStruct*>& pendingStructs
+    std::vector<ManagedNativeStruct*>& pendingStructs,
+    std::vector<ManagedNativeClosure*>& pendingClosures
 ) {
     const std::uintptr_t tag = value & managedTagMask;
     auto* address = reinterpret_cast<void*>(value & ~managedTagMask);
@@ -116,31 +152,62 @@ void markManagedValue(
             found->second->marked = true;
             pendingStructs.push_back(found->first);
         }
+    } else if (tag == managedClosureTag) {
+        const auto found = managedClosures.find(
+            static_cast<ManagedNativeClosure*>(address));
+        if (found != managedClosures.end() && !found->second->marked) {
+            found->second->marked = true;
+            pendingClosures.push_back(found->first);
+        }
     }
 }
 
 std::size_t collectManagedObjects() {
     std::vector<ManagedNativeArray*> pendingArrays;
     std::vector<ManagedNativeStruct*> pendingStructs;
-    for (const RootRange& range : managedRoots) {
-        for (std::size_t i = 0; i < range.count; ++i) {
-            markManagedValue(range.slots[i], pendingArrays, pendingStructs);
-        }
-    }
-    while (!pendingArrays.empty() || !pendingStructs.empty()) {
-        if (!pendingArrays.empty()) {
-            ManagedNativeArray* array = pendingArrays.back();
-            pendingArrays.pop_back();
-            for (const std::uintptr_t element : array->elements) {
-                markManagedValue(element, pendingArrays, pendingStructs);
-            }
-        } else {
-            ManagedNativeStruct* structure = pendingStructs.back();
-            pendingStructs.pop_back();
-            for (const std::uintptr_t field : structure->fields) {
-                markManagedValue(field, pendingArrays, pendingStructs);
+    std::vector<ManagedNativeClosure*> pendingClosures;
+    const auto resetMarks = []() noexcept {
+        for (auto& [_, object] : managedArrays) object->marked = false;
+        for (auto& [_, object] : managedStructs) object->marked = false;
+        for (auto& [_, object] : managedClosures) object->marked = false;
+        for (auto& [_, object] : managedStrings) object->marked = false;
+    };
+    try {
+        for (const RootRange& range : managedRoots) {
+            for (std::size_t i = 0; i < range.count; ++i) {
+                if (range.mask && range.mask[i] == 0) continue;
+                markManagedValue(
+                    range.slots[i], pendingArrays, pendingStructs, pendingClosures);
             }
         }
+        while (!pendingArrays.empty() || !pendingStructs.empty() ||
+               !pendingClosures.empty()) {
+            if (!pendingArrays.empty()) {
+                ManagedNativeArray* array = pendingArrays.back();
+                pendingArrays.pop_back();
+                for (const std::uintptr_t element : array->elements) {
+                    markManagedValue(
+                        element, pendingArrays, pendingStructs, pendingClosures);
+                }
+            } else if (!pendingStructs.empty()) {
+                ManagedNativeStruct* structure = pendingStructs.back();
+                pendingStructs.pop_back();
+                for (const std::uintptr_t field : structure->fields) {
+                    markManagedValue(
+                        field, pendingArrays, pendingStructs, pendingClosures);
+                }
+            } else {
+                ManagedNativeClosure* closure = pendingClosures.back();
+                pendingClosures.pop_back();
+                for (const std::uintptr_t capture : closure->captures) {
+                    markManagedValue(
+                        capture, pendingArrays, pendingStructs, pendingClosures);
+                }
+            }
+        }
+    } catch (...) {
+        resetMarks();
+        throw;
     }
 
     std::size_t reclaimed = 0;
@@ -160,6 +227,7 @@ std::size_t collectManagedObjects() {
     };
     sweep(managedArrays);
     sweep(managedStructs);
+    sweep(managedClosures);
     sweep(managedStrings);
     ++collectionCount;
     const std::size_t growth = managedBytes > maximumThreshold / 2
@@ -189,10 +257,17 @@ const char* allocateManagedString(T&& value) {
     }
     auto object = std::make_unique<ManagedNativeString>();
     object->value = std::forward<T>(value);
-    object->managedBytes = sizeof(ManagedNativeString) + object->value.capacity();
+    object->managedBytes = checkedManagedStorage(
+        sizeof(ManagedNativeString), object->value.capacity(), 1);
+    const std::size_t allocatedBytes = object->managedBytes;
+    const std::size_t updatedManagedBytes =
+        checkedManagedAdd(managedBytes, allocatedBytes);
     ManagedNativeString* address = object.get();
-    managedBytes += object->managedBytes;
-    managedStrings.emplace(address, std::move(object));
+    const auto [_, inserted] = managedStrings.emplace(address, std::move(object));
+    if (!inserted) {
+        throw std::logic_error("duplicate managed string allocation");
+    }
+    managedBytes = updatedManagedBytes;
     const std::uintptr_t tagged =
         reinterpret_cast<std::uintptr_t>(address) | managedStringTag;
     return reinterpret_cast<const char*>(tagged);
@@ -231,20 +306,56 @@ std::uintptr_t allocateManagedArray(
     if (count != 0) {
         object->elements.assign(elements, elements + count);
     }
-    if (object->elements.capacity() >
-        (std::numeric_limits<std::size_t>::max() - sizeof(ManagedNativeArray)) /
-            sizeof(std::uintptr_t)) {
-        throw std::overflow_error("array allocation size overflow");
-    }
-    object->managedBytes = sizeof(ManagedNativeArray) +
-        object->elements.capacity() * sizeof(std::uintptr_t);
-    if (object->managedBytes > std::numeric_limits<std::size_t>::max() - managedBytes) {
-        throw std::overflow_error("managed heap byte count overflow");
-    }
+    object->managedBytes = checkedManagedStorage(
+        sizeof(ManagedNativeArray), object->elements.capacity(),
+        sizeof(std::uintptr_t));
+    const std::size_t allocatedBytes = object->managedBytes;
+    const std::size_t updatedManagedBytes =
+        checkedManagedAdd(managedBytes, allocatedBytes);
     ManagedNativeArray* address = object.get();
-    managedBytes += object->managedBytes;
-    managedArrays.emplace(address, std::move(object));
+    const auto [_, inserted] = managedArrays.emplace(address, std::move(object));
+    if (!inserted) {
+        throw std::logic_error("duplicate managed array allocation");
+    }
+    managedBytes = updatedManagedBytes;
     return reinterpret_cast<std::uintptr_t>(address) | managedArrayTag;
+}
+
+std::uintptr_t allocateManagedClosure(
+    std::size_t functionIndex,
+    const std::uintptr_t* captures,
+    std::size_t count
+) {
+    if (count != 0 && !captures) {
+        throw std::invalid_argument("closure captures must not be null");
+    }
+    TemporaryRootScope roots(captures, count);
+    if (managedBytes >= nextCollectionThreshold) {
+        collectManagedObjects();
+    }
+
+    auto object = std::make_unique<ManagedNativeClosure>();
+    object->functionIndex = functionIndex;
+    if (count > object->captures.max_size()) {
+        throw std::length_error("closure capture list is too large");
+    }
+    if (count != 0) {
+        object->captures.assign(captures, captures + count);
+    }
+    object->managedBytes = checkedManagedStorage(
+        sizeof(ManagedNativeClosure), object->captures.capacity(),
+        sizeof(std::uintptr_t));
+    const std::size_t allocatedBytes = object->managedBytes;
+    const std::size_t updatedManagedBytes =
+        checkedManagedAdd(managedBytes, allocatedBytes);
+    ManagedNativeClosure* address = object.get();
+    const auto [_, inserted] =
+        managedClosures.emplace(address, std::move(object));
+    if (!inserted) {
+        throw std::logic_error("duplicate managed closure allocation");
+    }
+    managedBytes = updatedManagedBytes;
+    return reinterpret_cast<std::uintptr_t>(address) | managedClosureTag;
 }
 
 ManagedNativeArray& checkedArray(std::uintptr_t value) {
@@ -256,6 +367,19 @@ ManagedNativeArray& checkedArray(std::uintptr_t value) {
     const auto found = managedArrays.find(address);
     if (found == managedArrays.end()) {
         throw std::runtime_error("native array handle is no longer valid");
+    }
+    return *found->second;
+}
+
+ManagedNativeClosure& checkedClosure(std::uintptr_t value) {
+    if ((value & managedTagMask) != managedClosureTag) {
+        throw std::invalid_argument("function call requires a closure value");
+    }
+    auto* address = reinterpret_cast<ManagedNativeClosure*>(
+        value & ~managedTagMask);
+    const auto found = managedClosures.find(address);
+    if (found == managedClosures.end()) {
+        throw std::runtime_error("native closure handle is no longer valid");
     }
     return *found->second;
 }
@@ -301,20 +425,17 @@ void ensureArrayCapacity(ManagedNativeArray& array, std::size_t required) {
             ? array.elements.max_size()
             : current * 2;
     const std::size_t newCapacity = std::max(required, grown);
-    if (newCapacity >
-        (std::numeric_limits<std::size_t>::max() - sizeof(ManagedNativeArray)) /
-            sizeof(std::uintptr_t)) {
-        throw std::overflow_error("array allocation size overflow");
-    }
-    array.elements.reserve(newCapacity);
-
-    const std::size_t newBytes = sizeof(ManagedNativeArray) +
-        array.elements.capacity() * sizeof(std::uintptr_t);
+    std::vector<std::uintptr_t> expanded;
+    expanded.reserve(newCapacity);
+    const std::size_t newBytes = checkedManagedStorage(
+        sizeof(ManagedNativeArray), expanded.capacity(), sizeof(std::uintptr_t));
     if (newBytes > array.managedBytes &&
         newBytes - array.managedBytes >
             std::numeric_limits<std::size_t>::max() - managedBytes) {
         throw std::overflow_error("managed heap byte count overflow");
     }
+    expanded.insert(expanded.end(), array.elements.begin(), array.elements.end());
+    array.elements.swap(expanded);
     managedBytes += newBytes - array.managedBytes;
     array.managedBytes = newBytes;
 }
@@ -744,6 +865,19 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_drawCircle(
     });
 }
 
+ZPLUS_GRAPHICS_API std::int64_t zpg_drawEllipse(
+    std::int64_t window, std::int64_t x, std::int64_t y,
+    std::int64_t radiusX, std::int64_t radiusY, const char* value,
+    std::int64_t filled, std::int64_t thickness
+) noexcept {
+    return guardVoid([&] {
+        graphics().drawEllipse(checkedInt(window, "window"), checkedInt(x, "x"),
+                               checkedInt(y, "y"), checkedInt(radiusX, "radiusX"),
+                               checkedInt(radiusY, "radiusY"), color(value), filled != 0,
+                               checkedInt(thickness, "thickness"));
+    });
+}
+
 ZPLUS_GRAPHICS_API std::int64_t zpg_clear(std::int64_t window) noexcept {
     return guardVoid([&] { graphics().clear(checkedInt(window, "window")); });
 }
@@ -912,6 +1046,172 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_json_valid(const char* source) noexcept {
         return zplus::json::valid(checkedText(source, "source")) ? 1 : 0;
     });
 }
+
+ZPLUS_GRAPHICS_API const char* zpg_data_csv_parse(const char* source, const char* delimiter) noexcept {
+    return guard<const char*>([&] {
+        const std::string value = checkedText(delimiter, "delimiter");
+        if (value.size() != 1) throw std::invalid_argument("CSV delimiter must be one byte");
+        return allocateManagedResult(zplus::data::csvParse(checkedText(source, "source"), value[0]));
+    });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_data_csv_serialize(const char* rows, const char* delimiter) noexcept {
+    return guard<const char*>([&] {
+        const std::string value = checkedText(delimiter, "delimiter");
+        if (value.size() != 1) throw std::invalid_argument("CSV delimiter must be one byte");
+        return allocateManagedResult(zplus::data::csvSerialize(checkedText(rows, "rows"), value[0]));
+    });
+}
+ZPLUS_GRAPHICS_API const char* zpg_data_csv_parseWithHeaders(const char* source,const char* delimiter) noexcept { return guard<const char*>([&]{const auto d=checkedText(delimiter,"delimiter");if(d.size()!=1)throw std::invalid_argument("CSV delimiter must be one byte");return allocateManagedResult(zplus::data::csvParseWithHeaders(checkedText(source,"source"),d[0]));}); }
+ZPLUS_GRAPHICS_API const char* zpg_data_csv_field(const char* record,const char* name) noexcept { return guard<const char*>([&]{return allocateManagedResult(zplus::data::csvField(checkedText(record,"record"),checkedText(name,"name")));}); }
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_data_binary_length(const char* hex) noexcept {
+    return guard<std::int64_t>([&] {
+        return encodeNativeNumber(static_cast<double>(zplus::data::binaryLength(checkedText(hex, "hex"))));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_data_binary_readInteger(
+    const char* hex, std::int64_t offset, std::int64_t width,
+    std::int64_t littleEndian, std::int64_t signedValue) noexcept {
+    return guard<std::int64_t>([&] {
+        return encodeNativeNumber(static_cast<double>(zplus::data::binaryReadInteger(
+            checkedText(hex, "hex"), checkedNativeInteger(decodeNativeNumber(offset), "binary offset"),
+            checkedNativeInteger(decodeNativeNumber(width), "binary width"),
+            decodeNativeNumber(littleEndian) != 0.0, decodeNativeNumber(signedValue) != 0.0)));
+    });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_data_binary_writeInteger(
+    const char* hex, std::int64_t offset, std::int64_t width,
+    std::int64_t value, std::int64_t littleEndian) noexcept {
+    return guard<const char*>([&] {
+        return allocateManagedResult(zplus::data::binaryWriteInteger(
+            checkedText(hex, "hex"), checkedNativeInteger(decodeNativeNumber(offset), "binary offset"),
+            checkedNativeInteger(decodeNativeNumber(width), "binary width"),
+            checkedNativeInteger(decodeNativeNumber(value), "binary integer"),
+            decodeNativeNumber(littleEndian) != 0.0));
+    });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_data_binary_slice(
+    const char* hex, std::int64_t offset, std::int64_t length) noexcept {
+    return guard<const char*>([&] {
+        return allocateManagedResult(zplus::data::binarySlice(
+            checkedText(hex, "hex"), checkedNativeInteger(decodeNativeNumber(offset), "binary offset"),
+            checkedNativeInteger(decodeNativeNumber(length), "binary length")));
+    });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_data_binary_append(const char* left, const char* right) noexcept {
+    return guard<const char*>([&] {
+        return allocateManagedResult(zplus::data::binaryAppend(
+            checkedText(left, "left"), checkedText(right, "right")));
+    });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_data_binary_insert(
+    const char* hex, std::int64_t offset, const char* inserted) noexcept {
+    return guard<const char*>([&] {
+        return allocateManagedResult(zplus::data::binaryInsert(
+            checkedText(hex, "hex"),
+            checkedNativeInteger(decodeNativeNumber(offset), "binary offset"),
+            checkedText(inserted, "inserted")));
+    });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_data_binary_remove(
+    const char* hex, std::int64_t offset, std::int64_t length) noexcept {
+    return guard<const char*>([&] {
+        return allocateManagedResult(zplus::data::binaryRemove(
+            checkedText(hex, "hex"),
+            checkedNativeInteger(decodeNativeNumber(offset), "binary offset"),
+            checkedNativeInteger(decodeNativeNumber(length), "binary length")));
+    });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_data_binary_copy(const char* hex) noexcept {
+    return guard<const char*>([&] {
+        return allocateManagedResult(zplus::data::binaryCopy(checkedText(hex, "hex")));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_data_binary_compare(
+    const char* left, const char* right) noexcept {
+    return guard<std::int64_t>([&] {
+        return encodeNativeNumber(static_cast<double>(
+            zplus::data::binaryCompare(checkedText(left, "left"), checkedText(right, "right"))));
+    });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_data_binary_toHex(const char* hex) noexcept {
+    return guard<const char*>([&] {
+        return allocateManagedResult(zplus::data::binaryToHex(checkedText(hex, "hex")));
+    });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_data_binary_fromHex(const char* text) noexcept {
+    return guard<const char*>([&] {
+        return allocateManagedResult(zplus::data::binaryFromHex(checkedText(text, "text")));
+    });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_data_binary_toBase64(const char* hex) noexcept {
+    return guard<const char*>([&] {
+        return allocateManagedResult(zplus::data::binaryToBase64(checkedText(hex, "hex")));
+    });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_data_binary_fromBase64(const char* text) noexcept {
+    return guard<const char*>([&] {
+        return allocateManagedResult(zplus::data::binaryFromBase64(checkedText(text, "text")));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_data_binary_readFloat(
+    const char* hex, std::int64_t offset, std::int64_t width,
+    std::int64_t littleEndian) noexcept {
+    return guard<std::int64_t>([&] {
+        return encodeNativeNumber(zplus::data::binaryReadFloat(
+            checkedText(hex, "hex"),
+            checkedNativeInteger(decodeNativeNumber(offset), "binary offset"),
+            checkedNativeInteger(decodeNativeNumber(width), "binary width"),
+            decodeNativeNumber(littleEndian) != 0.0));
+    });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_data_binary_writeFloat(
+    const char* hex, std::int64_t offset, std::int64_t width,
+    std::int64_t value, std::int64_t littleEndian) noexcept {
+    return guard<const char*>([&] {
+        return allocateManagedResult(zplus::data::binaryWriteFloat(
+            checkedText(hex, "hex"),
+            checkedNativeInteger(decodeNativeNumber(offset), "binary offset"),
+            checkedNativeInteger(decodeNativeNumber(width), "binary width"),
+            decodeNativeNumber(value),
+            decodeNativeNumber(littleEndian) != 0.0));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_data_xml_valid(const char* source) noexcept { return guard<std::int64_t>([&]{return zplus::xml::valid(checkedText(source,"source"))?1:0;}); }
+ZPLUS_GRAPHICS_API const char* zpg_data_xml_rootName(const char* source) noexcept { return guard<const char*>([&]{return allocateManagedResult(zplus::xml::rootName(checkedText(source,"source")));}); }
+ZPLUS_GRAPHICS_API const char* zpg_data_xml_children(const char* source,const char* path) noexcept { return guard<const char*>([&]{return allocateManagedResult(zplus::xml::children(checkedText(source,"source"),checkedText(path,"path")));}); }
+ZPLUS_GRAPHICS_API const char* zpg_data_xml_findAll(const char* source,const char* name) noexcept { return guard<const char*>([&]{return allocateManagedResult(zplus::xml::findAll(checkedText(source,"source"),checkedText(name,"name")));}); }
+ZPLUS_GRAPHICS_API const char* zpg_data_xml_text(const char* source,const char* path) noexcept { return guard<const char*>([&]{return allocateManagedResult(zplus::xml::text(checkedText(source,"source"),checkedText(path,"path")));}); }
+ZPLUS_GRAPHICS_API const char* zpg_data_xml_attribute(const char* source,const char* path,const char* name) noexcept { return guard<const char*>([&]{return allocateManagedResult(zplus::xml::attribute(checkedText(source,"source"),checkedText(path,"path"),checkedText(name,"name")));}); }
+ZPLUS_GRAPHICS_API const char* zpg_data_xml_create(const char* root) noexcept { return guard<const char*>([&]{return allocateManagedResult(zplus::xml::create(checkedText(root,"root")));}); }
+ZPLUS_GRAPHICS_API const char* zpg_data_xml_setAttribute(const char* source,const char* path,const char* name,const char* value) noexcept { return guard<const char*>([&]{return allocateManagedResult(zplus::xml::setAttribute(checkedText(source,"source"),checkedText(path,"path"),checkedText(name,"name"),checkedText(value,"value")));}); }
+ZPLUS_GRAPHICS_API const char* zpg_data_xml_appendElement(const char* source,const char* parent,const char* name,const char* value) noexcept { return guard<const char*>([&]{return allocateManagedResult(zplus::xml::appendElement(checkedText(source,"source"),checkedText(parent,"parent"),checkedText(name,"name"),checkedText(value,"value")));}); }
+ZPLUS_GRAPHICS_API const char* zpg_data_xml_removeAttribute(const char* source,const char* path,const char* name) noexcept { return guard<const char*>([&]{return allocateManagedResult(zplus::xml::removeAttribute(checkedText(source,"source"),checkedText(path,"path"),checkedText(name,"name")));}); }
+ZPLUS_GRAPHICS_API const char* zpg_data_xml_serialize(const char* source) noexcept { return guard<const char*>([&]{return allocateManagedResult(zplus::xml::serialize(checkedText(source,"source")));}); }
+
+ZPLUS_GRAPHICS_API const char* zpg_data_compression_compress(const char* hex,const char* format,std::int64_t level) noexcept { return guard<const char*>([&]{return allocateManagedResult(zplus::compression::compressHex(checkedText(hex,"hex"),checkedText(format,"format"),checkedNativeInteger(decodeNativeNumber(level),"compression level")));}); }
+ZPLUS_GRAPHICS_API const char* zpg_data_compression_decompress(const char* hex,const char* format,std::int64_t limit) noexcept { return guard<const char*>([&]{return allocateManagedResult(zplus::compression::decompressHex(checkedText(hex,"hex"),checkedText(format,"format"),checkedNativeInteger(decodeNativeNumber(limit),"decompression limit")));}); }
+ZPLUS_GRAPHICS_API const char* zpg_data_archive_list(const char* path) noexcept { return guard<const char*>([&]{return allocateManagedResult(zplus::archive::list(checkedText(path,"path")));}); }
+ZPLUS_GRAPHICS_API const char* zpg_data_archive_read(const char* path,const char* name,std::int64_t limit) noexcept { return guard<const char*>([&]{return allocateManagedResult(zplus::archive::read(checkedText(path,"path"),checkedText(name,"name"),checkedNativeInteger(decodeNativeNumber(limit),"archive entry limit")));}); }
+ZPLUS_GRAPHICS_API std::int64_t zpg_data_archive_add(const char* path,const char* name,const char* hex,std::int64_t overwrite) noexcept { return guard<std::int64_t>([&]{zplus::archive::add(checkedText(path,"path"),checkedText(name,"name"),checkedText(hex,"hex"),overwrite!=0);return std::int64_t{1};}); }
+ZPLUS_GRAPHICS_API std::int64_t zpg_data_archive_remove(const char* path,const char* name) noexcept { return guard<std::int64_t>([&]{return zplus::archive::remove(checkedText(path,"path"),checkedText(name,"name"))?1:0;}); }
+ZPLUS_GRAPHICS_API std::int64_t zpg_data_archive_extract(const char* path,const char* destination,const char* name,std::int64_t overwrite,std::int64_t limit) noexcept { return guard<std::int64_t>([&]{zplus::archive::extract(checkedText(path,"path"),checkedText(destination,"destination"),checkedText(name,"name"),overwrite!=0,checkedNativeInteger(decodeNativeNumber(limit),"archive entry limit"));return std::int64_t{1};}); }
 
 ZPLUS_GRAPHICS_API const char* zpg_json_compact(const char* source) noexcept {
     return guard<const char*>([&] {
@@ -1651,7 +1951,20 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_pushRoots(
         if (count != 0 && !slots) {
             throw std::invalid_argument("root slots must not be null");
         }
-        managedRoots.push_back({slots, count});
+        managedRoots.push_back({slots, count, nullptr});
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_pushRootsMasked(
+    const std::uintptr_t* slots,
+    const std::uint8_t* mask,
+    std::size_t count
+) noexcept {
+    return guardVoid([&] {
+        if (count != 0 && (!slots || !mask)) {
+            throw std::invalid_argument("masked root slots and mask must not be null");
+        }
+        managedRoots.push_back({slots, count, mask});
     });
 }
 
@@ -1670,6 +1983,58 @@ ZPLUS_GRAPHICS_API std::uintptr_t zpg_arrayCreate(
 ) noexcept {
     return guard<std::uintptr_t>([&] {
         return allocateManagedArray(elements, count);
+    });
+}
+
+ZPLUS_GRAPHICS_API std::uintptr_t zpg_closureCreate(
+    std::size_t functionIndex,
+    const std::uintptr_t* captures,
+    std::size_t count
+) noexcept {
+    return guard<std::uintptr_t>([&] {
+        return allocateManagedClosure(functionIndex, captures, count);
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_isClosure(
+    std::uintptr_t value
+) noexcept {
+    return guard<std::int64_t>([&] {
+        if ((value & managedTagMask) != managedClosureTag) return std::int64_t{0};
+        auto* address = reinterpret_cast<ManagedNativeClosure*>(
+            value & ~managedTagMask);
+        return managedClosures.contains(address) ? std::int64_t{1} : std::int64_t{0};
+    });
+}
+
+ZPLUS_GRAPHICS_API std::uintptr_t zpg_closureFunctionIndex(
+    std::uintptr_t value
+) noexcept {
+    return guard<std::uintptr_t>([&] {
+        return checkedClosure(value).functionIndex;
+    });
+}
+
+ZPLUS_GRAPHICS_API std::uintptr_t zpg_closureCapture(
+    std::uintptr_t value,
+    std::size_t index
+) noexcept {
+    return guard<std::uintptr_t>([&] {
+        const ManagedNativeClosure& closure = checkedClosure(value);
+        if (index >= closure.captures.size()) {
+            throw std::out_of_range("closure capture index is out of bounds");
+        }
+        return closure.captures[index];
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_invalidFunctionCall(
+    std::uintptr_t value
+) noexcept {
+    return guardVoid([&] {
+        (void)value;
+        fail(
+            "attempted to call an invalid, expired, or incompatible function value");
     });
 }
 
@@ -1696,15 +2061,19 @@ ZPLUS_GRAPHICS_API std::uintptr_t zpg_structCreate(
         auto object = std::make_unique<ManagedNativeStruct>();
         object->typeId = typeId;
         if (count != 0) object->fields.assign(fields, fields + count);
-        object->managedBytes = sizeof(ManagedNativeStruct) +
-            object->fields.capacity() * sizeof(std::uintptr_t);
-        if (object->managedBytes >
-            std::numeric_limits<std::size_t>::max() - managedBytes) {
-            throw std::overflow_error("managed heap byte count overflow");
-        }
+        object->managedBytes = checkedManagedStorage(
+            sizeof(ManagedNativeStruct), object->fields.capacity(),
+            sizeof(std::uintptr_t));
+        const std::size_t allocatedBytes = object->managedBytes;
+        const std::size_t updatedManagedBytes =
+            checkedManagedAdd(managedBytes, allocatedBytes);
         ManagedNativeStruct* address = object.get();
-        managedBytes += object->managedBytes;
-        managedStructs.emplace(address, std::move(object));
+        const auto [_, inserted] =
+            managedStructs.emplace(address, std::move(object));
+        if (!inserted) {
+            throw std::logic_error("duplicate managed struct allocation");
+        }
+        managedBytes = updatedManagedBytes;
         return reinterpret_cast<std::uintptr_t>(address) | managedStructTag;
     });
 }
@@ -1903,6 +2272,97 @@ ZPLUS_GRAPHICS_API const char* zpg_stdlib_string_##Name(const char* value) noexc
     }); \
 }
 
+#define ZPG_STRING_TEXT_UNARY(Name, Function) \
+ZPLUS_GRAPHICS_API const char* zpg_stdlib_string_##Name(const char* value) noexcept { \
+    return guard<const char*>([&] { return allocateManagedResult( \
+        zplus::stdlib::Function(checkedText(value, "value"))); }); \
+}
+
+#define ZPG_STRING_NUM_UNARY(Name, Function) \
+ZPLUS_GRAPHICS_API std::int64_t zpg_stdlib_string_##Name(const char* value) noexcept { \
+    return guard<std::int64_t>([&] { return encodeNativeNumber(static_cast<double>( \
+        zplus::stdlib::Function(checkedText(value, "value")))); }); \
+}
+
+#define ZPG_STRING_BOOL_UNARY(Name, Function) \
+ZPLUS_GRAPHICS_API std::int64_t zpg_stdlib_string_##Name(const char* value) noexcept { \
+    return guard<std::int64_t>([&] { return zplus::stdlib::Function( \
+        checkedText(value, "value")) ? std::int64_t{1} : std::int64_t{0}; }); \
+}
+
+#define ZPG_STRING_TEXT_BINARY(Name, Function) \
+ZPLUS_GRAPHICS_API const char* zpg_stdlib_string_##Name( \
+    const char* value, const char* other) noexcept { \
+    return guard<const char*>([&] { return allocateManagedResult( \
+        zplus::stdlib::Function(checkedText(value, "value"), checkedText(other, "other"))); }); \
+}
+
+#define ZPG_STRING_NUM_BINARY(Name, Function) \
+ZPLUS_GRAPHICS_API std::int64_t zpg_stdlib_string_##Name( \
+    const char* value, const char* other) noexcept { \
+    return guard<std::int64_t>([&] { return encodeNativeNumber(static_cast<double>( \
+        zplus::stdlib::Function(checkedText(value, "value"), checkedText(other, "other")))); }); \
+}
+
+#define ZPG_STRING_BOOL_BINARY(Name, Function) \
+ZPLUS_GRAPHICS_API std::int64_t zpg_stdlib_string_##Name( \
+    const char* value, const char* other) noexcept { \
+    return guard<std::int64_t>([&] { return zplus::stdlib::Function( \
+        checkedText(value, "value"), checkedText(other, "other")) \
+            ? std::int64_t{1} : std::int64_t{0}; }); \
+}
+
+#define ZPG_STRING_NUM_STRING(Name, Function) \
+ZPLUS_GRAPHICS_API const char* zpg_stdlib_string_##Name( \
+    const char* value, std::int64_t number, const char* text) noexcept { \
+    return guard<const char*>([&] { return allocateManagedResult( \
+        zplus::stdlib::Function(checkedText(value, "value"), \
+            checkedNativeInteger(decodeNativeNumber(number), "string length"), \
+            checkedText(text, "padding"), std::string(#Name) == "padStart")); }); \
+}
+
+#define ZPG_STRING_TEXT_NUM_NUM(Name, Function) \
+ZPLUS_GRAPHICS_API const char* zpg_stdlib_string_##Name( \
+    const char* value, std::int64_t first, std::int64_t second) noexcept { \
+    return guard<const char*>([&] { return allocateManagedResult( \
+        zplus::stdlib::Function(checkedText(value, "value"), \
+            checkedNativeInteger(decodeNativeNumber(first), "string start"), \
+            checkedNativeInteger(decodeNativeNumber(second), "string end"))); }); \
+}
+
+#define ZPG_STRING_TEXT_NUM_STRING(Name, Function) \
+ZPLUS_GRAPHICS_API const char* zpg_stdlib_string_##Name( \
+    const char* value, std::int64_t number, const char* text) noexcept { \
+    return guard<const char*>([&] { return allocateManagedResult( \
+        zplus::stdlib::Function(checkedText(value, "value"), \
+            checkedNativeInteger(decodeNativeNumber(number), "string index"), \
+            checkedText(text, "text"))); }); \
+}
+
+#define ZPG_STRING_TEXT_NUM_INT(Name, Function) \
+ZPLUS_GRAPHICS_API const char* zpg_stdlib_string_##Name( \
+    const char* value, std::int64_t first, std::int64_t second) noexcept { \
+    return guard<const char*>([&] { return allocateManagedResult( \
+        zplus::stdlib::Function(checkedText(value, "value"), \
+            checkedNativeInteger(decodeNativeNumber(first), "string index"), \
+            checkedNativeInteger(decodeNativeNumber(second), "string count"))); }); \
+}
+
+#define ZPG_STRING_CODEPOINT_STRING(Name, Function) \
+ZPLUS_GRAPHICS_API const char* zpg_stdlib_string_##Name( \
+    std::int64_t value) noexcept { \
+    return guard<const char*>([&] { return allocateManagedResult( \
+        zplus::stdlib::Function(checkedNativeInteger(decodeNativeNumber(value), "code point"))); }); \
+}
+
+#define ZPG_STRING_REGEX_REPLACE(Name, ReplaceAll) \
+ZPLUS_GRAPHICS_API const char* zpg_stdlib_string_##Name( \
+    const char* value, const char* pattern, const char* replacement) noexcept { \
+    return guard<const char*>([&] { return allocateManagedResult( \
+        zplus::stdlib::stringRegexReplace(checkedText(value, "value"), \
+            checkedText(pattern, "pattern"), checkedText(replacement, "replacement"), ReplaceAll)); }); \
+}
+
 #define ZPG_STDLIB_MATH_UNARY(Name, Operation) \
 ZPLUS_GRAPHICS_API std::int64_t zpg_stdlib_math_##Name(std::int64_t value) noexcept { \
     return guard<std::int64_t>([&] { \
@@ -1953,12 +2413,104 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_stdlib_math_e() noexcept {
 ZPG_STDLIB_STRING_UNARY(upper, "upper")
 ZPG_STDLIB_STRING_UNARY(lower, "lower")
 ZPG_STDLIB_STRING_UNARY(trim, "trim")
+ZPG_STDLIB_STRING_UNARY(trimStart, "trimStart")
+ZPG_STDLIB_STRING_UNARY(trimEnd, "trimEnd")
 ZPG_STDLIB_STRING_UNARY(reverse, "reverse")
+ZPG_STRING_NUM_UNARY(byteLength, stringByteLength)
+ZPG_STRING_BOOL_UNARY(isValidUtf8, stringIsValidUtf8)
+ZPG_STRING_NUM_BINARY(count, stringCount)
+ZPG_STRING_NUM_BINARY(compare, stringCompare)
+ZPG_STRING_BOOL_BINARY(equalsIgnoreCase, stringEqualsIgnoreCase)
+ZPG_STRING_BOOL_UNARY(isWhitespace, stringIsWhitespace)
+ZPG_STRING_BOOL_UNARY(isNumeric, stringIsNumeric)
+ZPG_STRING_BOOL_UNARY(isAlphabetic, stringIsAlphabetic)
+ZPG_STRING_TEXT_BINARY(normalize, stringNormalize)
+ZPG_STRING_BOOL_BINARY(regexMatches, stringRegexMatches)
+ZPG_STRING_TEXT_BINARY(regexFind, stringRegexFind)
+ZPG_STRING_REGEX_REPLACE(regexReplace, true)
+ZPG_STRING_REGEX_REPLACE(regexReplaceFirst, false)
+ZPG_STRING_TEXT_NUM_NUM(slice, stringSlice)
+ZPG_STRING_NUM_STRING(padStart, stringPad)
+ZPG_STRING_NUM_STRING(padEnd, stringPad)
+ZPG_STRING_TEXT_NUM_STRING(insert, stringInsert)
+ZPG_STRING_TEXT_NUM_INT(remove, stringRemove)
+ZPG_STRING_CODEPOINT_STRING(fromCodePoint, stringFromCodePoint)
+ZPG_STRING_BOOL_UNARY(isAscii, stringIsAscii)
+ZPG_STRING_TEXT_UNARY(toAscii, stringToAscii)
+ZPG_STRING_TEXT_UNARY(hexEncode, stringHexEncode)
+ZPG_STRING_TEXT_UNARY(hexDecode, stringHexDecode)
+ZPG_STRING_TEXT_UNARY(base64Encode, stringBase64Encode)
+ZPG_STRING_TEXT_UNARY(base64Decode, stringBase64Decode)
+ZPG_STRING_TEXT_UNARY(urlEncode, stringUrlEncode)
+ZPG_STRING_TEXT_UNARY(urlDecode, stringUrlDecode)
+ZPG_STRING_TEXT_UNARY(jsonEscape, stringJsonEscape)
+ZPG_STRING_TEXT_UNARY(jsonUnescape, stringJsonUnescape)
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_stdlib_string_byteOffsetOf(
+    const char* value, std::int64_t index) noexcept {
+    return guard<std::int64_t>([&] {
+        return encodeNativeNumber(static_cast<double>(zplus::stdlib::stringByteOffsetOf(
+            checkedText(value, "value"),
+            checkedNativeInteger(decodeNativeNumber(index), "code point index"))));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_stdlib_string_codePointAt(
+    const char* value, std::int64_t index) noexcept {
+    return guard<std::int64_t>([&] {
+        return encodeNativeNumber(static_cast<double>(zplus::stdlib::stringCodePointAt(
+            checkedText(value, "value"),
+            checkedNativeInteger(decodeNativeNumber(index), "code point index"))));
+    });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_stdlib_string_regexGroup(
+    const char* value, const char* pattern, std::int64_t groupIndex) noexcept {
+    return guard<const char*>([&] {
+        return allocateManagedResult(zplus::stdlib::stringRegexGroup(
+            checkedText(value, "value"), checkedText(pattern, "pattern"),
+            checkedNativeInteger(decodeNativeNumber(groupIndex), "regular expression group index")));
+    });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_stdlib_string_formatNumber(
+    std::int64_t value, std::int64_t precision) noexcept {
+    return guard<const char*>([&] {
+        return allocateManagedResult(zplus::stdlib::stringFormatNumber(
+            decodeNativeNumber(value),
+            checkedNativeInteger(decodeNativeNumber(precision), "number precision")));
+    });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_stdlib_string_formatInteger(
+    std::int64_t value, std::int64_t base) noexcept {
+    return guard<const char*>([&] {
+        return allocateManagedResult(zplus::stdlib::stringFormatInteger(
+            checkedNativeInteger(decodeNativeNumber(value), "integer value"),
+            checkedNativeInteger(decodeNativeNumber(base), "integer base")));
+    });
+}
 
 ZPLUS_GRAPHICS_API std::int64_t zpg_stdlib_string_length(const char* value) noexcept {
     return guard<std::int64_t>([&] {
         return encodeNativeNumber(static_cast<double>(
             zplus::stdlib::stringLength(checkedText(value, "value"))));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_stdlib_string_indexOf(
+    const char* value, const char* search) noexcept {
+    return guard<std::int64_t>([&] {
+        return encodeNativeNumber(static_cast<double>(zplus::stdlib::stringIndexOf(
+            checkedText(value, "value"), checkedText(search, "search"), false)));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_stdlib_string_lastIndexOf(
+    const char* value, const char* search) noexcept {
+    return guard<std::int64_t>([&] {
+        return encodeNativeNumber(static_cast<double>(zplus::stdlib::stringIndexOf(
+            checkedText(value, "value"), checkedText(search, "search"), true)));
     });
 }
 
@@ -2043,6 +2595,18 @@ ZPLUS_GRAPHICS_API const char* zpg_stdlib_string_join(
 }
 
 #undef ZPG_STDLIB_STRING_UNARY
+#undef ZPG_STRING_TEXT_UNARY
+#undef ZPG_STRING_NUM_UNARY
+#undef ZPG_STRING_BOOL_UNARY
+#undef ZPG_STRING_TEXT_BINARY
+#undef ZPG_STRING_NUM_BINARY
+#undef ZPG_STRING_BOOL_BINARY
+#undef ZPG_STRING_NUM_STRING
+#undef ZPG_STRING_TEXT_NUM_NUM
+#undef ZPG_STRING_TEXT_NUM_STRING
+#undef ZPG_STRING_TEXT_NUM_INT
+#undef ZPG_STRING_CODEPOINT_STRING
+#undef ZPG_STRING_REGEX_REPLACE
 #undef ZPG_STDLIB_MATH_UNARY
 #undef ZPG_STDLIB_MATH_BINARY
 
@@ -2386,6 +2950,20 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_stdlib_time_now() noexcept {
     });
 }
 
+ZPLUS_GRAPHICS_API std::int64_t zpg_stdlib_time_monotonic() noexcept {
+    return guard<std::int64_t>([] {
+        return encodeNativeNumber(zplus::stdlib::timeMonotonic());
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_stdlib_time_elapsedSince(
+    std::int64_t startTimestamp) noexcept {
+    return guard<std::int64_t>([&] {
+        return encodeNativeNumber(zplus::stdlib::timeElapsedSince(
+            decodeNativeNumber(startTimestamp)));
+    });
+}
+
 ZPLUS_GRAPHICS_API const char* zpg_stdlib_time_format(
     std::int64_t timestamp, const char* format) noexcept {
     return guard<const char*>([&] {
@@ -2495,7 +3073,8 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_memory_heapUsed() noexcept {
 ZPLUS_GRAPHICS_API std::int64_t zpg_memory_heapObjects() noexcept {
     return guard<std::int64_t>([] {
         const std::size_t count =
-            managedStrings.size() + managedArrays.size() + managedStructs.size();
+            managedStrings.size() + managedArrays.size() + managedStructs.size() +
+            managedClosures.size();
         if (count > static_cast<std::size_t>(
                 std::numeric_limits<std::int64_t>::max())) {
             throw std::overflow_error("managed heap object count exceeds the supported range");
@@ -2543,6 +3122,7 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_memory_shutdown() noexcept {
         managedRoots.clear();
         managedArrays.clear();
         managedStructs.clear();
+        managedClosures.clear();
         managedStrings.clear();
         managedBytes = 0;
         collectionCount = 0;

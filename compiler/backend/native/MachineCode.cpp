@@ -6,9 +6,6 @@
 
 namespace mpp::native {
 
-// ============================================================
-// Internal helpers
-// ============================================================
 
 namespace {
 
@@ -77,10 +74,6 @@ void patchLittleEndian(
 } // namespace
 
 
-// ============================================================
-// Basic byte emission
-// ============================================================
-
 void MachineCode::emit8(
     std::uint8_t value
 ) {
@@ -109,10 +102,6 @@ void MachineCode::emit64(
 }
 
 
-// ============================================================
-// Signed values
-// ============================================================
-
 void MachineCode::emitS8(
     std::int8_t value
 ) {
@@ -133,10 +122,6 @@ void MachineCode::emitS64(
     emitLittleEndian(bytes_, value);
 }
 
-
-// ============================================================
-// Raw bytes
-// ============================================================
 
 void MachineCode::emitBytes(
     const std::vector<std::uint8_t>& bytes
@@ -169,10 +154,6 @@ void MachineCode::emitBytes(
 }
 
 
-// ============================================================
-// Access
-// ============================================================
-
 const std::vector<std::uint8_t>&
 MachineCode::bytes() const {
     return bytes_;
@@ -195,10 +176,6 @@ bool MachineCode::empty() const {
 }
 
 
-// ============================================================
-// Modification
-// ============================================================
-
 void MachineCode::clear() {
     bytes_.clear();
 }
@@ -210,10 +187,6 @@ void MachineCode::reserve(
     bytes_.reserve(capacity);
 }
 
-
-// ============================================================
-// Patching
-// ============================================================
 
 void MachineCode::patch8(
     std::size_t offset,
@@ -253,10 +226,6 @@ void MachineCode::patch64(
 }
 
 
-// ============================================================
-// Data pointer
-// ============================================================
-
 const std::uint8_t*
 MachineCode::data() const {
 
@@ -278,10 +247,6 @@ MachineCode::data() {
     return bytes_.data();
 }
 
-
-// ============================================================
-// Debug hex dump
-// ============================================================
 
 std::string MachineCode::hex() const {
 

@@ -19,9 +19,6 @@ enum class MemberVisibility {
     Protected
 };
 
-// ============================================================
-// Source location
-// ============================================================
 
 struct Location {
     int line = 1;
@@ -37,10 +34,6 @@ struct Location {
     }
 };
 
-
-// ============================================================
-// Forward declarations
-// ============================================================
 
 struct Node;
 
@@ -97,16 +90,13 @@ struct UnaryExpression;
 struct BinaryExpression;
 struct AssignmentExpression;
 struct ConditionalExpression;
+struct LambdaExpression;
 
 struct CallExpression;
 struct MemberExpression;
 struct IndexExpression;
 struct ArrayExpression;
 
-
-// ============================================================
-// Smart pointer aliases
-// ============================================================
 
 using NodePtr = std::unique_ptr<Node>;
 
@@ -117,23 +107,16 @@ using TypePtr = std::unique_ptr<Type>;
 using ParameterPtr = std::unique_ptr<Parameter>;
 
 
-// ============================================================
-// AST node kinds
-// ============================================================
-
 enum class NodeKind {
 
     Unknown,
 
-    // Root / structural
     Program,
     Block,
 
-    // Types
     Type,
     Parameter,
 
-    // Statements
     StartStatement,
     ExpressionStatement,
     VariableDeclaration,
@@ -170,23 +153,19 @@ enum class NodeKind {
     UseDeclaration,
     ExportDeclaration,
 
-    // Expressions
     Literal,
     Identifier,
     UnaryExpression,
     BinaryExpression,
     AssignmentExpression,
     ConditionalExpression,
+    LambdaExpression,
     CallExpression,
     MemberExpression,
     IndexExpression,
     ArrayExpression
 };
 
-
-// ============================================================
-// Base AST node
-// ============================================================
 
 struct Node {
 
@@ -205,14 +184,10 @@ struct Node {
     NodeKind kind = NodeKind::Unknown;
     mutable std::optional<zplus::semantic::Type> resolvedType;
 
-    // Optional ID for tooling, debugging, AST dumps, etc.
+    // Optional identifier used by tooling.
     std::uint64_t id = 0;
 };
 
-
-// ============================================================
-// Type
-// ============================================================
 
 struct Type final : Node {
 
@@ -229,7 +204,9 @@ struct Type final : Node {
         Custom,
 
         Array,
-        Pointer
+        Pointer,
+        Function,
+        Optional
     };
 
     explicit Type(
@@ -261,9 +238,15 @@ struct Type final : Node {
 
     TypePtr elementType;
     std::vector<TypePtr> arguments;
+    std::vector<TypePtr> parameters;
+    TypePtr returnType;
 
     bool isArray() const {
         return kind == Kind::Array;
+    }
+
+    bool isFunction() const {
+        return kind == Kind::Function;
     }
 
     bool isPointer() const {
@@ -294,10 +277,6 @@ struct GenericParameter {
     Location location;
 };
 
-
-// ============================================================
-// Parameter
-// ============================================================
 
 struct Parameter final : Node {
 
@@ -332,10 +311,6 @@ struct Parameter final : Node {
 };
 
 
-// ============================================================
-// Expression base
-// ============================================================
-
 struct Expression : Node {
 
     explicit Expression(
@@ -352,10 +327,6 @@ struct Expression : Node {
 };
 
 
-// ============================================================
-// Statement base
-// ============================================================
-
 struct Statement : Node {
 
     explicit Statement(
@@ -371,10 +342,6 @@ struct Statement : Node {
     ~Statement() override = default;
 };
 
-
-// ============================================================
-// Program
-// ============================================================
 
 struct Program final : Node {
 
@@ -399,15 +366,7 @@ struct Program final : Node {
 };
 
 
-// ============================================================
-// Block
-// ============================================================
-//
-// Generic block container. The parser currently uses the
-// concrete statement vectors directly, but this node is useful
-// for future compiler features and AST tooling.
-// ============================================================
-
+// The parser stores block statements directly in their enclosing nodes.
 struct BlockStatement final : Statement {
 
     explicit BlockStatement(
@@ -427,10 +386,6 @@ struct BlockStatement final : Statement {
 };
 
 
-// ============================================================
-// start: ... stop
-// ============================================================
-
 struct StartStatement final : Statement {
 
     explicit StartStatement(
@@ -449,10 +404,6 @@ struct StartStatement final : Statement {
     }
 };
 
-
-// ============================================================
-// Literal
-// ============================================================
 
 struct Literal final : Expression {
 
@@ -505,10 +456,6 @@ struct Literal final : Expression {
 };
 
 
-// ============================================================
-// Identifier
-// ============================================================
-
 struct Identifier final : Expression {
 
     Identifier(
@@ -527,21 +474,6 @@ struct Identifier final : Expression {
     mutable std::string bindingName;
 };
 
-
-// ============================================================
-// Unary expression
-// ============================================================
-//
-// Examples:
-//   -x
-//   +x
-//   !x
-//   ~x
-//   &x
-//   *x
-//   ++x
-//   x++
-// ============================================================
 
 struct UnaryExpression final : Expression {
 
@@ -570,18 +502,6 @@ struct UnaryExpression final : Expression {
 };
 
 
-// ============================================================
-// Binary expression
-// ============================================================
-//
-// Examples:
-//   a + b
-//   a * b
-//   a == b
-//   a && b
-//   a << b
-// ============================================================
-
 struct BinaryExpression final : Expression {
 
     BinaryExpression(
@@ -608,16 +528,6 @@ struct BinaryExpression final : Expression {
     Expr right;
 };
 
-
-// ============================================================
-// Assignment expression
-// ============================================================
-//
-// Examples:
-//   x = 10
-//   x += 1
-//   x <<= 2
-// ============================================================
 
 struct AssignmentExpression final : Expression {
 
@@ -646,13 +556,6 @@ struct AssignmentExpression final : Expression {
 };
 
 
-// ============================================================
-// Conditional expression
-// ============================================================
-//
-// condition ? thenValue : elseValue
-// ============================================================
-
 struct ConditionalExpression final : Expression {
 
     Expr condition;
@@ -662,10 +565,19 @@ struct ConditionalExpression final : Expression {
     Expr elseExpression;
 };
 
+struct LambdaExpression final : Expression {
+    explicit LambdaExpression(Location sourceLocation = {})
+        : Expression(sourceLocation, NodeKind::LambdaExpression) {}
 
-// ============================================================
-// Function call
-// ============================================================
+    std::vector<ParameterPtr> parameters;
+    TypePtr returnType;
+    std::vector<Stmt> body;
+    mutable std::vector<std::string> captures;
+    mutable std::vector<std::string> captureNames;
+    mutable std::vector<std::string> captureBindings;
+    mutable std::vector<zplus::semantic::Type> captureTypes;
+};
+
 
 struct CallExpression final : Expression {
 
@@ -691,14 +603,6 @@ struct CallExpression final : Expression {
     }
 };
 
-
-// ============================================================
-// Member expression
-// ============================================================
-//
-// object.member
-// object->member
-// ============================================================
 
 struct MemberExpression final : Expression {
 
@@ -730,13 +634,6 @@ struct MemberExpression final : Expression {
 };
 
 
-// ============================================================
-// Index expression
-// ============================================================
-//
-// array[index]
-// ============================================================
-
 struct IndexExpression final : Expression {
 
     IndexExpression(
@@ -757,13 +654,6 @@ struct IndexExpression final : Expression {
     Expr index;
 };
 
-
-// ============================================================
-// Array expression
-// ============================================================
-//
-// [1, 2, 3]
-// ============================================================
 
 struct ArrayExpression final : Expression {
 
@@ -788,10 +678,6 @@ struct ArrayExpression final : Expression {
 };
 
 
-// ============================================================
-// Expression statement
-// ============================================================
-
 struct ExpressionStatement final : Statement {
 
     explicit ExpressionStatement(
@@ -809,14 +695,7 @@ struct ExpressionStatement final : Statement {
 };
 
 
-// ============================================================
-// Assignment statement
-// ============================================================
-//
-// Kept as a separate statement node so semantic analysis can
-// distinguish a standalone assignment from any other expression.
-// ============================================================
-
+// Kept distinct so semantic analysis can distinguish statement assignments.
 struct AssignmentStatement final : Statement {
 
     AssignmentStatement(
@@ -843,10 +722,6 @@ struct AssignmentStatement final : Statement {
         zplus::TokenType::Equal;
 };
 
-
-// ============================================================
-// Variable declaration
-// ============================================================
 
 struct VariableDeclaration final : Statement {
 
@@ -884,10 +759,6 @@ struct VariableDeclaration final : Statement {
     }
 };
 
-
-// ============================================================
-// Return
-// ============================================================
 
 struct ReturnStatement final : Statement {
 
@@ -939,10 +810,6 @@ struct DeferStatement final : Statement {
 };
 
 
-// ============================================================
-// If
-// ============================================================
-
 struct IfStatement final : Statement {
 
     explicit IfStatement(
@@ -966,10 +833,6 @@ struct IfStatement final : Statement {
 };
 
 
-// ============================================================
-// While
-// ============================================================
-
 struct WhileStatement final : Statement {
 
     explicit WhileStatement(
@@ -988,15 +851,6 @@ struct WhileStatement final : Statement {
     std::vector<Stmt> body;
 };
 
-
-// ============================================================
-// For
-// ============================================================
-//
-// for (initializer; condition; increment):
-//     ...
-// end
-// ============================================================
 
 struct ForStatement final : Statement {
 
@@ -1019,15 +873,6 @@ struct ForStatement final : Statement {
 };
 
 
-// ============================================================
-// Repeat
-// ============================================================
-//
-// repeat (count):
-//     ...
-// end
-// ============================================================
-
 struct RepeatStatement final : Statement {
 
     explicit RepeatStatement(
@@ -1047,10 +892,6 @@ struct RepeatStatement final : Statement {
 };
 
 
-// ============================================================
-// Break
-// ============================================================
-
 struct BreakStatement final : Statement {
 
     explicit BreakStatement(
@@ -1064,10 +905,6 @@ struct BreakStatement final : Statement {
 };
 
 
-// ============================================================
-// Continue
-// ============================================================
-
 struct ContinueStatement final : Statement {
 
     explicit ContinueStatement(
@@ -1080,10 +917,6 @@ struct ContinueStatement final : Statement {
     }
 };
 
-
-// ============================================================
-// Switch case
-// ============================================================
 
 struct CaseStatement final : Statement {
 
@@ -1103,10 +936,6 @@ struct CaseStatement final : Statement {
     std::vector<Stmt> body;
 };
 
-
-// ============================================================
-// Switch
-// ============================================================
 
 struct SwitchStatement final : Statement {
 
@@ -1132,15 +961,6 @@ struct SwitchStatement final : Statement {
     bool hasDefault = false;
 };
 
-
-// ============================================================
-// Function declaration
-// ============================================================
-//
-// fn add(a: number, b: number) -> number:
-//     return a + b
-// end
-// ============================================================
 
 struct FunctionDeclaration final : Statement {
 
@@ -1190,10 +1010,6 @@ struct FunctionDeclaration final : Statement {
 };
 
 
-// ============================================================
-// Struct field
-// ============================================================
-
 struct StructField final : Node {
 
     explicit StructField(
@@ -1214,10 +1030,6 @@ struct StructField final : Node {
     Expr defaultValue;
 };
 
-
-// ============================================================
-// Struct
-// ============================================================
 
 struct StructDeclaration final : Statement {
 
@@ -1245,10 +1057,6 @@ struct StructDeclaration final : Statement {
 };
 
 
-// ============================================================
-// Class field
-// ============================================================
-
 struct ClassField final : Node {
 
     explicit ClassField(
@@ -1271,10 +1079,6 @@ struct ClassField final : Node {
     MemberVisibility visibility = MemberVisibility::Public;
 };
 
-
-// ============================================================
-// Class
-// ============================================================
 
 struct ClassDeclaration final : Statement {
 
@@ -1308,10 +1112,6 @@ struct ClassDeclaration final : Statement {
 };
 
 
-// ============================================================
-// Enum value
-// ============================================================
-
 struct EnumValue final : Node {
 
     explicit EnumValue(
@@ -1332,10 +1132,6 @@ struct EnumValue final : Node {
     std::optional<std::int64_t> resolvedValue;
 };
 
-
-// ============================================================
-// Enum
-// ============================================================
 
 struct EnumDeclaration final : Statement {
 
@@ -1362,10 +1158,6 @@ struct EnumDeclaration final : Statement {
 };
 
 
-// ============================================================
-// Namespace
-// ============================================================
-
 struct NamespaceDeclaration final : Statement {
 
     explicit NamespaceDeclaration(
@@ -1384,10 +1176,6 @@ struct NamespaceDeclaration final : Statement {
     std::vector<Stmt> body;
 };
 
-
-// ============================================================
-// Import
-// ============================================================
 
 struct ImportDeclaration final : Statement {
 
@@ -1423,10 +1211,6 @@ struct UseDeclaration final : Statement {
 };
 
 
-// ============================================================
-// Export
-// ============================================================
-
 struct ExportDeclaration final : Statement {
 
     explicit ExportDeclaration(
@@ -1443,10 +1227,6 @@ struct ExportDeclaration final : Statement {
     Stmt declaration;
 };
 
-
-// ============================================================
-// Utility names
-// ============================================================
 
 inline const char* nodeKindName(
     NodeKind kind
@@ -1567,6 +1347,9 @@ inline const char* nodeKindName(
         case NodeKind::ConditionalExpression:
             return "ConditionalExpression";
 
+        case NodeKind::LambdaExpression:
+            return "LambdaExpression";
+
         case NodeKind::CallExpression:
             return "CallExpression";
 
@@ -1583,10 +1366,6 @@ inline const char* nodeKindName(
     return "Unknown";
 }
 
-
-// ============================================================
-// Type utility
-// ============================================================
 
 inline const char* typeKindName(
     Type::Kind kind
@@ -1620,15 +1399,17 @@ inline const char* typeKindName(
 
         case Type::Kind::Pointer:
             return "pointer";
+
+        case Type::Kind::Function:
+            return "function";
+
+        case Type::Kind::Optional:
+            return "optional";
     }
 
     return "unknown";
 }
 
-
-// ============================================================
-// Literal utility
-// ============================================================
 
 inline const char* literalKindName(
     Literal::Kind kind
@@ -1655,10 +1436,6 @@ inline const char* literalKindName(
     return "unknown";
 }
 
-
-// ============================================================
-// Expression helpers
-// ============================================================
 
 inline bool isIdentifier(
     const Expression* expression

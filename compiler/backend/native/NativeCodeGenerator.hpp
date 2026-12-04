@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../ir/IR.hpp"
+#include "NativeTarget.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -22,6 +23,17 @@ struct NativeImage {
         std::string library = "KERNEL32.dll";
     };
 
+    struct CallFixup {
+        std::size_t displacementOffset = 0;
+        std::string name;
+    };
+
+    struct FunctionSymbol {
+        std::string name;
+        std::size_t offset = 0;
+        std::size_t size = 0;
+    };
+
     struct UnwindFunction {
         std::size_t beginOffset = 0;
         std::size_t endOffset = 0;
@@ -36,6 +48,8 @@ struct NativeImage {
     bool writableData = false;
     std::vector<RelativeFixup> dataFixups;
     std::vector<ImportFixup> importFixups;
+    std::vector<CallFixup> callFixups;
+    std::vector<FunctionSymbol> functionSymbols;
     std::vector<UnwindFunction> unwindFunctions;
 };
 
@@ -49,6 +63,12 @@ public:
         const zplus::ir::Module& module,
         const std::filesystem::path& output,
         bool windowsGui = false
+    ) const;
+
+    void writeObjectFile(
+        const zplus::ir::Module& module,
+        const std::filesystem::path& output,
+        const NativeTarget& target
     ) const;
 };
 

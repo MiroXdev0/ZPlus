@@ -1,9 +1,14 @@
 #include "StandardLibrary.hpp"
 
+#include "Base64.hpp"
+#include "Json.hpp"
+#include "TextEncoding.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <cwctype>
@@ -16,6 +21,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
@@ -27,6 +33,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winnls.h>
 #else
 #include <locale.h>
 #include <wctype.h>
@@ -95,6 +102,72 @@ void validateUtf8(const std::string& value) {
         offset = decodeUtf8Character(value, offset).end;
     }
 }
+
+void appendUtf8(std::string& output, std::uint32_t codePoint) {
+    if (codePoint <= 0x7f) {
+        output.push_back(static_cast<char>(codePoint));
+    } else if (codePoint <= 0x7ff) {
+        output.push_back(static_cast<char>(0xc0 | (codePoint >> 6)));
+        output.push_back(static_cast<char>(0x80 | (codePoint & 0x3f)));
+    } else if (codePoint <= 0xffff &&
+               !(codePoint >= 0xd800 && codePoint <= 0xdfff)) {
+        output.push_back(static_cast<char>(0xe0 | (codePoint >> 12)));
+        output.push_back(static_cast<char>(0x80 | ((codePoint >> 6) & 0x3f)));
+        output.push_back(static_cast<char>(0x80 | (codePoint & 0x3f)));
+    } else if (codePoint <= 0x10ffff) {
+        output.push_back(static_cast<char>(0xf0 | (codePoint >> 18)));
+        output.push_back(static_cast<char>(0x80 | ((codePoint >> 12) & 0x3f)));
+        output.push_back(static_cast<char>(0x80 | ((codePoint >> 6) & 0x3f)));
+        output.push_back(static_cast<char>(0x80 | (codePoint & 0x3f)));
+    } else {
+        throw std::invalid_argument("code point must be a Unicode scalar value");
+    }
+}
+
+#ifdef _WIN32
+std::wstring utf8ToWide(const std::string& value) {
+    validateUtf8(value);
+    if (value.empty()) return {};
+    if (value.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::length_error("string exceeds the supported Unicode conversion size");
+    }
+    const int count = MultiByteToWideChar(
+        CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
+        static_cast<int>(value.size()), nullptr, 0);
+    if (count <= 0) {
+        throw std::system_error(static_cast<int>(GetLastError()),
+            std::system_category(), "cannot convert UTF-8 string to Unicode");
+    }
+    std::wstring result(static_cast<std::size_t>(count), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
+            static_cast<int>(value.size()), result.data(), count) != count) {
+        throw std::system_error(static_cast<int>(GetLastError()),
+            std::system_category(), "cannot convert UTF-8 string to Unicode");
+    }
+    return result;
+}
+
+std::string wideToUtf8(const std::wstring& value) {
+    if (value.empty()) return {};
+    if (value.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::length_error("Unicode string exceeds the supported conversion size");
+    }
+    const int count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+        value.data(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+    if (count <= 0) {
+        throw std::system_error(static_cast<int>(GetLastError()),
+            std::system_category(), "cannot convert Unicode string to UTF-8");
+    }
+    std::string result(static_cast<std::size_t>(count), '\0');
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(),
+            static_cast<int>(value.size()), result.data(), count,
+            nullptr, nullptr) != count) {
+        throw std::system_error(static_cast<int>(GetLastError()),
+            std::system_category(), "cannot convert Unicode string to UTF-8");
+    }
+    return result;
+}
+#endif
 
 bool isUnicodeWhitespace(std::uint32_t value) {
     return (value >= 0x0009 && value <= 0x000d) ||
@@ -375,11 +448,15 @@ std::string stringUnary(const std::string& operation, const std::string& value) 
     if (operation == "upper" || operation == "lower") {
         return changeUnicodeCase(value, operation == "upper");
     }
-    if (operation == "trim") {
+    if (operation == "trim" || operation == "trimStart" || operation == "trimEnd") {
         std::size_t first = 0;
         std::size_t last = characters.size();
-        while (first < last && isUnicodeWhitespace(characters[first].value)) ++first;
-        while (last > first && isUnicodeWhitespace(characters[last - 1].value)) --last;
+        if (operation != "trimEnd") {
+            while (first < last && isUnicodeWhitespace(characters[first].value)) ++first;
+        }
+        if (operation != "trimStart") {
+            while (last > first && isUnicodeWhitespace(characters[last - 1].value)) --last;
+        }
         if (first == last) return {};
         return value.substr(
             characters[first].begin,
@@ -474,6 +551,106 @@ std::int64_t stringLength(const std::string& value) {
     return length;
 }
 
+std::int64_t stringByteLength(const std::string& value) {
+    validateUtf8(value);
+    if (value.size() > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max())) {
+        throw std::length_error("string byte length exceeds the supported numeric range");
+    }
+    return static_cast<std::int64_t>(value.size());
+}
+
+bool stringIsValidUtf8(const std::string& value) noexcept {
+    try {
+        validateUtf8(value);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::int64_t stringByteOffsetOf(
+    const std::string& value, std::int64_t codePointIndex) {
+    validateUtf8(value);
+    if (codePointIndex < 0) {
+        throw std::out_of_range("code point index is outside the string");
+    }
+    std::size_t offset = 0;
+    std::int64_t index = 0;
+    while (index < codePointIndex && offset < value.size()) {
+        offset = decodeUtf8Character(value, offset).end;
+        ++index;
+    }
+    if (index != codePointIndex) {
+        throw std::out_of_range("code point index is outside the string");
+    }
+    if (offset > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max())) {
+        throw std::length_error("string byte offset exceeds the supported numeric range");
+    }
+    return static_cast<std::int64_t>(offset);
+}
+
+std::int64_t stringCodePointAt(
+    const std::string& value, std::int64_t codePointIndex) {
+    validateUtf8(value);
+    if (codePointIndex < 0) {
+        throw std::out_of_range("code point index is outside the string");
+    }
+    std::size_t offset = 0;
+    for (std::int64_t index = 0; offset < value.size(); ++index) {
+        const Utf8Character character = decodeUtf8Character(value, offset);
+        if (index == codePointIndex) return static_cast<std::int64_t>(character.value);
+        offset = character.end;
+    }
+    throw std::out_of_range("code point index is outside the string");
+}
+
+std::string stringFromCodePoint(std::int64_t codePoint) {
+    if (codePoint < 0 || codePoint > 0x10ffff ||
+        (codePoint >= 0xd800 && codePoint <= 0xdfff)) {
+        throw std::out_of_range("code point must be a Unicode scalar value");
+    }
+    std::string result;
+    appendUtf8(result, static_cast<std::uint32_t>(codePoint));
+    return result;
+}
+
+bool stringIsAscii(const std::string& value) {
+    validateUtf8(value);
+    return std::all_of(value.begin(), value.end(), [](unsigned char byte) {
+        return byte < 0x80;
+    });
+}
+
+std::string stringToAscii(const std::string& value) {
+    if (!stringIsAscii(value)) {
+        throw std::invalid_argument("ASCII conversion requires only ASCII characters");
+    }
+    return value;
+}
+
+std::int64_t stringIndexOf(
+    const std::string& value,
+    const std::string& search,
+    bool fromEnd
+) {
+    validateUtf8(value);
+    validateUtf8(search);
+    const std::size_t bytePosition = fromEnd
+        ? value.rfind(search)
+        : value.find(search);
+    if (bytePosition == std::string::npos) return -1;
+
+    std::int64_t characterPosition = 0;
+    for (std::size_t offset = 0; offset < bytePosition;) {
+        if (characterPosition == std::numeric_limits<std::int64_t>::max()) {
+            throw std::length_error("string index exceeds the supported numeric range");
+        }
+        offset = decodeUtf8Character(value, offset).end;
+        ++characterPosition;
+    }
+    return characterPosition;
+}
+
 std::string substring(
     const std::string& value,
     std::int64_t start,
@@ -511,6 +688,356 @@ std::string repeat(const std::string& value, std::int64_t count) {
     result.reserve(value.size() * static_cast<std::size_t>(count));
     for (std::int64_t i = 0; i < count; ++i) result += value;
     return result;
+}
+
+std::string stringSlice(
+    const std::string& value, std::int64_t start, std::int64_t end) {
+    const auto characters = decodeUtf8(value);
+    const auto clampIndex = [size = static_cast<std::int64_t>(characters.size())](
+                                std::int64_t index) {
+        if (index < 0) {
+            if (index < -size) return std::int64_t{0};
+            return size + index;
+        }
+        return std::min(index, size);
+    };
+    const std::int64_t begin = clampIndex(start);
+    const std::int64_t finish = clampIndex(end);
+    if (finish <= begin) {
+        const std::size_t byteOffset = begin == static_cast<std::int64_t>(characters.size())
+            ? value.size() : characters[static_cast<std::size_t>(begin)].begin;
+        return value.substr(byteOffset, 0);
+    }
+    const std::size_t byteBegin = characters[static_cast<std::size_t>(begin)].begin;
+    const std::size_t byteEnd = characters[static_cast<std::size_t>(finish - 1)].end;
+    return value.substr(byteBegin, byteEnd - byteBegin);
+}
+
+std::int64_t stringCount(const std::string& value, const std::string& search) {
+    validateUtf8(value);
+    validateUtf8(search);
+    if (search.empty()) {
+        const std::int64_t length = stringLength(value);
+        if (length == std::numeric_limits<std::int64_t>::max()) {
+            throw std::length_error("empty search count exceeds the supported numeric range");
+        }
+        return length + 1;
+    }
+    std::int64_t count = 0;
+    for (std::size_t offset = 0;;) {
+        const std::size_t position = value.find(search, offset);
+        if (position == std::string::npos) return count;
+        if (count == std::numeric_limits<std::int64_t>::max()) {
+            throw std::length_error("string match count exceeds the supported numeric range");
+        }
+        ++count;
+        offset = position + search.size();
+    }
+}
+
+std::string stringPad(
+    const std::string& value,
+    std::int64_t targetLength,
+    const std::string& padding,
+    bool atStart) {
+    validateUtf8(value);
+    validateUtf8(padding);
+    if (targetLength < 0) throw std::invalid_argument("padding length must be non-negative");
+    const std::int64_t currentLength = stringLength(value);
+    if (targetLength <= currentLength) return value;
+    if (padding.empty()) throw std::invalid_argument("padding text must not be empty");
+    const std::int64_t needed = targetLength - currentLength;
+    const std::int64_t paddingLength = stringLength(padding);
+    const std::int64_t repetitions = needed / paddingLength +
+        (needed % paddingLength == 0 ? 0 : 1);
+    std::string prefix = repeat(padding, repetitions);
+    prefix = stringSlice(prefix, 0, needed);
+    return atStart ? prefix + value : value + prefix;
+}
+
+std::string stringInsert(
+    const std::string& value,
+    std::int64_t codePointIndex,
+    const std::string& insertion) {
+    validateUtf8(insertion);
+    const std::int64_t offset = stringByteOffsetOf(value, codePointIndex);
+    std::string result;
+    if (insertion.size() > result.max_size() - value.size()) {
+        throw std::length_error("inserted string exceeds the supported size");
+    }
+    result.reserve(value.size() + insertion.size());
+    result.append(value, 0, static_cast<std::size_t>(offset));
+    result += insertion;
+    result.append(value, static_cast<std::size_t>(offset), std::string::npos);
+    return result;
+}
+
+std::string stringRemove(
+    const std::string& value,
+    std::int64_t codePointIndex,
+    std::int64_t count) {
+    if (count < 0) throw std::out_of_range("remove count must be non-negative");
+    const std::int64_t offset = stringByteOffsetOf(value, codePointIndex);
+    const std::int64_t total = stringLength(value);
+    if (count > total - codePointIndex) {
+        throw std::out_of_range("remove range is outside the string");
+    }
+    const std::int64_t end = stringByteOffsetOf(value, codePointIndex + count);
+    std::string result;
+    result.reserve(value.size() - static_cast<std::size_t>(end - offset));
+    result.append(value, 0, static_cast<std::size_t>(offset));
+    result.append(value, static_cast<std::size_t>(end), std::string::npos);
+    return result;
+}
+
+std::int64_t stringCompare(const std::string& left, const std::string& right) {
+    validateUtf8(left);
+    validateUtf8(right);
+    const int compared = left.compare(right);
+    return compared < 0 ? -1 : compared > 0 ? 1 : 0;
+}
+
+bool stringEqualsIgnoreCase(const std::string& left, const std::string& right) {
+    return stringUnary("upper", left) == stringUnary("upper", right);
+}
+
+bool stringIsWhitespace(const std::string& value) {
+    const auto characters = decodeUtf8(value);
+    return !characters.empty() && std::all_of(characters.begin(), characters.end(),
+        [](const Utf8Character& item) { return isUnicodeWhitespace(item.value); });
+}
+
+bool stringIsNumeric(const std::string& value) {
+    const auto characters = decodeUtf8(value);
+    if (characters.empty()) return false;
+#ifdef _WIN32
+    const std::wstring wide = utf8ToWide(value);
+    std::vector<WORD> types(wide.size());
+    if (!GetStringTypeW(CT_CTYPE1, wide.data(), static_cast<int>(wide.size()), types.data())) {
+        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
+            "Unicode character classification failed");
+    }
+    return std::all_of(types.begin(), types.end(), [](WORD type) { return (type & C1_DIGIT) != 0; });
+#else
+    return std::all_of(characters.begin(), characters.end(), [](const Utf8Character& item) {
+        return item.value >= '0' && item.value <= '9';
+    });
+#endif
+}
+
+bool stringIsAlphabetic(const std::string& value) {
+    const auto characters = decodeUtf8(value);
+    if (characters.empty()) return false;
+#ifdef _WIN32
+    const std::wstring wide = utf8ToWide(value);
+    std::vector<WORD> types(wide.size());
+    if (!GetStringTypeW(CT_CTYPE1, wide.data(), static_cast<int>(wide.size()), types.data())) {
+        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
+            "Unicode character classification failed");
+    }
+    return std::all_of(types.begin(), types.end(), [](WORD type) { return (type & C1_ALPHA) != 0; });
+#else
+    return std::all_of(characters.begin(), characters.end(), [](const Utf8Character& item) {
+        return (item.value >= 'A' && item.value <= 'Z') ||
+               (item.value >= 'a' && item.value <= 'z');
+    });
+#endif
+}
+
+std::string stringNormalize(const std::string& value, const std::string& form) {
+    validateUtf8(value);
+#ifdef _WIN32
+    NORM_FORM normalizationForm{};
+    if (form == "NFC") normalizationForm = NormalizationC;
+    else if (form == "NFD") normalizationForm = NormalizationD;
+    else if (form == "NFKC") normalizationForm = NormalizationKC;
+    else if (form == "NFKD") normalizationForm = NormalizationKD;
+    else throw std::invalid_argument("normalization form must be NFC, NFD, NFKC, or NFKD");
+    const std::wstring wide = utf8ToWide(value);
+    if (wide.empty()) return {};
+    const int required = NormalizeString(normalizationForm, wide.data(),
+        static_cast<int>(wide.size()), nullptr, 0);
+    if (required <= 0) {
+        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
+            "Unicode normalization failed");
+    }
+    std::wstring normalized(static_cast<std::size_t>(required), L'\0');
+    const int written = NormalizeString(normalizationForm, wide.data(),
+        static_cast<int>(wide.size()), normalized.data(), required);
+    if (written <= 0) {
+        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
+            "Unicode normalization failed");
+    }
+    normalized.resize(static_cast<std::size_t>(written));
+    return wideToUtf8(normalized);
+#else
+    (void)form;
+    throw std::runtime_error("Unicode normalization is supported only on Windows targets");
+#endif
+}
+
+bool stringRegexMatches(const std::string& value, const std::string& pattern) {
+    validateUtf8(value);
+    validateUtf8(pattern);
+    try {
+        return std::regex_match(value, std::regex(pattern, std::regex::ECMAScript));
+    } catch (const std::regex_error& error) {
+        throw std::invalid_argument(std::string("invalid regular expression: ") + error.what());
+    }
+}
+
+std::string stringRegexFind(const std::string& value, const std::string& pattern) {
+    validateUtf8(value);
+    validateUtf8(pattern);
+    try {
+        std::smatch match;
+        if (!std::regex_search(value, match, std::regex(pattern, std::regex::ECMAScript))) return {};
+        return match.str();
+    } catch (const std::regex_error& error) {
+        throw std::invalid_argument(std::string("invalid regular expression: ") + error.what());
+    }
+}
+
+std::string stringRegexGroup(
+    const std::string& value,
+    const std::string& pattern,
+    std::int64_t groupIndex) {
+    validateUtf8(value);
+    validateUtf8(pattern);
+    if (groupIndex < 0) throw std::out_of_range("regular expression group index must be non-negative");
+    try {
+        std::smatch match;
+        if (!std::regex_search(value, match, std::regex(pattern, std::regex::ECMAScript))) {
+            throw std::out_of_range("regular expression did not match");
+        }
+        if (static_cast<std::uint64_t>(groupIndex) >= match.size()) {
+            throw std::out_of_range("regular expression group index is outside the match");
+        }
+        return match[static_cast<std::size_t>(groupIndex)].str();
+    } catch (const std::regex_error& error) {
+        throw std::invalid_argument(std::string("invalid regular expression: ") + error.what());
+    }
+}
+
+std::string stringRegexReplace(
+    const std::string& value,
+    const std::string& pattern,
+    const std::string& replacement,
+    bool replaceAll) {
+    validateUtf8(value);
+    validateUtf8(pattern);
+    validateUtf8(replacement);
+    try {
+        auto flags = std::regex_constants::format_default;
+        if (!replaceAll) flags |= std::regex_constants::format_first_only;
+        return std::regex_replace(value, std::regex(pattern, std::regex::ECMAScript), replacement, flags);
+    } catch (const std::regex_error& error) {
+        throw std::invalid_argument(std::string("invalid regular expression: ") + error.what());
+    }
+}
+
+std::string stringHexEncode(const std::string& value) {
+    validateUtf8(value);
+    static constexpr char digits[] = "0123456789abcdef";
+    if (value.size() > std::string{}.max_size() / 2) {
+        throw std::length_error("hexadecimal output exceeds the supported size");
+    }
+    std::string result;
+    result.resize(value.size() * 2);
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        const auto byte = static_cast<unsigned char>(value[i]);
+        result[i * 2] = digits[byte >> 4];
+        result[i * 2 + 1] = digits[byte & 0x0f];
+    }
+    return result;
+}
+
+std::string stringHexDecode(const std::string& value) {
+    auto digit = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+        if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+        return -1;
+    };
+    if (value.size() % 2 != 0) throw std::invalid_argument("hexadecimal input must contain pairs of digits");
+    std::string result;
+    result.reserve(value.size() / 2);
+    for (std::size_t i = 0; i < value.size(); i += 2) {
+        const int high = digit(value[i]);
+        const int low = digit(value[i + 1]);
+        if (high < 0 || low < 0) throw std::invalid_argument("hexadecimal input contains an invalid digit");
+        result.push_back(static_cast<char>((high << 4) | low));
+    }
+    validateUtf8(result);
+    if (result.find('\0') != std::string::npos) {
+        throw std::invalid_argument("decoded text contains a null byte unsupported by Z+ strings");
+    }
+    return result;
+}
+
+std::string stringBase64Encode(const std::string& value) {
+    validateUtf8(value);
+    return zplus::encoding::base64Encode(value);
+}
+
+std::string stringBase64Decode(const std::string& value) {
+    std::string result = zplus::encoding::base64Decode(value);
+    validateUtf8(result);
+    if (result.find('\0') != std::string::npos) {
+        throw std::invalid_argument("decoded text contains a null byte unsupported by Z+ strings");
+    }
+    return result;
+}
+
+std::string stringUrlEncode(const std::string& value) {
+    validateUtf8(value);
+    return zplus::encoding::percentEncode(value);
+}
+
+std::string stringUrlDecode(const std::string& value) {
+    validateUtf8(value);
+    std::string result = zplus::encoding::percentDecode(value);
+    validateUtf8(result);
+    if (result.find('\0') != std::string::npos) {
+        throw std::invalid_argument("decoded text contains a null byte unsupported by Z+ strings");
+    }
+    return result;
+}
+
+std::string stringJsonUnescape(const std::string& value) {
+    const auto parsed = zplus::json::parse(value);
+    const auto* stringValue = std::get_if<std::string>(&parsed.data);
+    if (!stringValue) throw std::invalid_argument("JSON unescape expects one JSON string literal");
+    if (stringValue->find('\0') != std::string::npos) {
+        throw std::invalid_argument("JSON string contains a null byte unsupported by Z+ strings");
+    }
+    return *stringValue;
+}
+
+std::string stringJsonEscape(const std::string& value) {
+    validateUtf8(value);
+    return zplus::json::quote(value);
+}
+
+std::string stringFormatNumber(double value, std::int64_t precision) {
+    requireFinite(value, "number formatting");
+    if (precision < 0 || precision > 15) {
+        throw std::out_of_range("number precision must be between 0 and 15");
+    }
+    std::ostringstream output;
+    output.imbue(std::locale::classic());
+    output << std::fixed << std::setprecision(static_cast<int>(precision)) << value;
+    if (!output) throw std::runtime_error("number formatting failed");
+    return output.str();
+}
+
+std::string stringFormatInteger(std::int64_t value, std::int64_t base) {
+    if (base < 2 || base > 36) throw std::out_of_range("integer base must be between 2 and 36");
+    char buffer[70]{};
+    const auto converted = std::to_chars(std::begin(buffer), std::end(buffer), value,
+        static_cast<int>(base));
+    if (converted.ec != std::errc{}) throw std::runtime_error("integer formatting failed");
+    return std::string(buffer, converted.ptr);
 }
 
 std::vector<std::string> split(const std::string& value, const std::string& delimiter) {
@@ -705,6 +1232,24 @@ std::string currentDirectory() {
 double timeNow() {
     return static_cast<double>(std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
+double timeMonotonic() {
+    const double timestamp = std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (!std::isfinite(timestamp)) {
+        throw std::overflow_error("monotonic clock value is outside the finite numeric range");
+    }
+    return timestamp;
+}
+
+double timeElapsedSince(double startTimestamp) {
+    requireFinite(startTimestamp, "monotonic start time");
+    const double currentTimestamp = timeMonotonic();
+    if (startTimestamp > currentTimestamp) {
+        throw std::invalid_argument("the monotonic start time must not be in the future");
+    }
+    return currentTimestamp - startTimestamp;
 }
 
 std::string timeFormat(double timestamp, const std::string& format) {

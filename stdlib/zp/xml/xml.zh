@@ -1,0 +1,13 @@
+start {
+pub fn valid(source: string): boolean { return __zdata_xml_valid(source) } end fn
+pub fn rootName(source: string): string { return __zdata_xml_rootName(source) } end fn
+pub fn children(source: string, path: string): string { return __zdata_xml_children(source, path) } end fn
+pub fn findAll(source: string, name: string): string { return __zdata_xml_findAll(source, name) } end fn
+pub fn text(source: string, path: string): string { return __zdata_xml_text(source, path) } end fn
+pub fn attribute(source: string, path: string, name: string): string { return __zdata_xml_attribute(source, path, name) } end fn
+pub fn create(root: string): string { return __zdata_xml_create(root) } end fn
+pub fn setAttribute(source: string, path: string, name: string, value: string): string { return __zdata_xml_setAttribute(source, path, name, value) } end fn
+pub fn appendElement(source: string, parent: string, name: string, value: string): string { return __zdata_xml_appendElement(source, parent, name, value) } end fn
+pub fn removeAttribute(source: string, path: string, name: string): string { return __zdata_xml_removeAttribute(source, path, name) } end fn
+pub fn serialize(source: string): string { return __zdata_xml_serialize(source) } end fn
+} stop

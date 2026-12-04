@@ -33,6 +33,130 @@ behavior, EOF handling, and examples are documented in the
 
 ## Implemented modules
 
+### Serialization and binary data
+
+The data modules are available through `use zp.csv`, `use zp.xml`,
+`use zp.binary`, `use zp.compression`, and `use zp.archive`. Their structured
+results are returned as JSON text because the current native builtin ABI does
+not return nested arrays or objects. Binary payloads are represented as
+lowercase hexadecimal strings (two hex digits per byte), preserving NUL and
+all other byte values across interpreter and native calls.
+
+`zp.csv` provides `parse(source, delimiter) -> string` (JSON array of rows),
+`parseWithHeaders(source, delimiter) -> string` (JSON array of objects),
+`field(recordJson, name) -> string`, and `serialize(rowsJson, delimiter) ->
+string`. CSV rows must have equal field counts for header-based parsing;
+duplicate headers are rejected. The parser accepts CRLF/LF records, quoted
+fields, doubled quotes, embedded delimiters, and newlines in quoted fields.
+Malformed quoting reports row and column. Serialization accepts an array of
+arrays of JSON strings and emits CRLF record separators.
+
+`zp.xml` uses pugixml. `valid(source) -> boolean`, `rootName(source) ->
+string`, `children(source, path) -> string` (JSON array of element names),
+`findAll(source, name) -> string` (JSON array of serialized matching
+elements), `text(source, path) -> string`, `attribute(source, path, name) ->
+string`, `create(root) -> string`, `setAttribute(source, path, name, value) ->
+string`, `appendElement(source, parent, name, value) -> string`,
+`removeAttribute(source, path, name) -> string`, and `serialize(source) ->
+string` operate on XML text. Paths are slash-separated element names with
+qualified names treated literally. Inputs are limited to 8 MiB, 500,000 nodes,
+and 256 levels. DTDs are rejected, so external entities are not resolved.
+Malformed input and absent paths/attributes raise runtime diagnostics.
+
+`zp.binary` exposes `length(hex) -> number`, `readInteger(hex, offset, width,
+littleEndian, signed) -> number`, `writeInteger(hex, offset, width, value,
+littleEndian) -> string`, `slice(hex, offset, length) -> string`, and
+`append(leftHex, rightHex) -> string`, plus `insert`, `remove`, `copy`,
+`compare`, `toHex`, `fromHex`, `toBase64`, `fromBase64`, `readFloat`, and
+`writeFloat`. Widths are 1, 2, 4, or 8 bytes for integers and 4 or 8 bytes for
+floats; offsets and lengths are byte based. Integer and float read/write
+support both endian orders. The numeric ABI uses IEEE-754 doubles, so exact
+integer representation is limited to 53 bits even when the binary width is 64
+bits. Invalid hex, ranges, and truncated reads are errors.
+
+`zp.compression` provides `compress(hex, format, level) -> string` and
+`decompress(hex, format, outputLimitBytes) -> string`. Formats are `deflate`
+(raw RFC 1951), `zlib` (RFC 1950), and `gzip` (RFC 1952). Levels are -1 through
+9. Decompression requires an explicit limit between 0 and 1 GiB and rejects
+truncated, corrupt, or trailing data. These calls buffer the complete payload;
+they are not streaming APIs.
+
+`zp.archive` provides `list(path) -> string` (JSON entry metadata),
+`read(path, entry, outputLimitBytes) -> string` (hex contents),
+`add(path, entry, contentsHex, overwrite)`, `remove(path, entry) -> boolean`,
+and `extract(path, destination, entry, overwrite, outputLimitBytes)`. It uses
+libzip; extraction rejects absolute paths, drive/ADS syntax, dot segments, and
+symlink entries, checks canonical destination containment, refuses existing
+files by default, and caps entries at 1 GiB, archives at 100,000 entries, and
+expansion ratios at 1000:1 for entries larger than 1 MiB. Extraction is for
+one selected file at a time. Archive operations are synchronous.
+
+The source dependencies are pinned in CMake: pugixml v1.16 (MIT), zlib v1.4
+(zlib license), and libzip v1.12 (BSD-3-Clause). Optional libzip crypto and
+other compression backends are disabled; ZIP uses DEFLATE through zlib. CMake
+builds from source and does not use machine-local MSYS2 binaries.
+
+### Serialization and binary data
+
+The data modules are available through `use zp.csv`, `use zp.xml`,
+`use zp.binary`, `use zp.compression`, and `use zp.archive`. Their structured
+results are returned as JSON text because the current native builtin ABI does
+not return nested arrays or objects. Binary payloads are represented as
+lowercase hexadecimal strings (two hex digits per byte), preserving NUL and
+all other byte values across interpreter and native calls.
+
+`zp.csv` provides `parse(source, delimiter) -> string` (JSON array of rows),
+`parseWithHeaders(source, delimiter) -> string` (JSON array of objects),
+`field(recordJson, name) -> string`, and `serialize(rowsJson, delimiter) ->
+string`. CSV rows must have equal field counts for header-based parsing;
+duplicate headers are rejected. The parser accepts CRLF/LF records, quoted
+fields, doubled quotes, embedded delimiters, and newlines in quoted fields.
+Malformed quoting reports row and column. Serialization accepts an array of
+arrays of JSON strings and emits CRLF record separators.
+
+`zp.xml` uses pugixml. `valid(source) -> boolean`, `rootName(source) ->
+string`, `children(source, path) -> string` (JSON array of element names),
+`findAll(source, name) -> string` (JSON array of serialized matching
+elements), `text(source, path) -> string`, `attribute(source, path, name) ->
+string`, `create(root) -> string`, `setAttribute(source, path, name, value) ->
+string`, `appendElement(source, parent, name, value) -> string`,
+`removeAttribute(source, path, name) -> string`, and `serialize(source) ->
+string` operate on XML text. Paths are slash-separated element names with
+qualified names treated literally. Inputs are limited to 8 MiB, 500,000 nodes,
+and 256 levels. DTDs are rejected, so external entities are not resolved.
+Malformed input and absent paths/attributes raise runtime diagnostics.
+
+`zp.binary` exposes `length(hex) -> number`, `readInteger(hex, offset, width,
+littleEndian, signed) -> number`, `writeInteger(hex, offset, width, value,
+littleEndian) -> string`, `slice(hex, offset, length) -> string`, and
+`append(leftHex, rightHex) -> string`. Widths are 1, 2, 4, or 8 bytes; offsets
+and lengths are byte based. Integer read/write supports both endian orders;
+the numeric ABI uses IEEE-754 doubles, so exact integer representation is
+limited to 53 bits even when the binary width is 64 bits. Invalid hex, ranges,
+and truncated reads are errors.
+
+`zp.compression` provides `compress(hex, format, level) -> string` and
+`decompress(hex, format, outputLimitBytes) -> string`. Formats are `deflate`
+(raw RFC 1951), `zlib` (RFC 1950), and `gzip` (RFC 1952). Levels are -1 through
+9. Decompression requires an explicit limit between 0 and 1 GiB and rejects
+truncated, corrupt, or trailing data. These calls buffer the complete payload;
+they are not streaming APIs.
+
+`zp.archive` provides `list(path) -> string` (JSON entry metadata),
+`read(path, entry, outputLimitBytes) -> string` (hex contents),
+`add(path, entry, contentsHex, overwrite)`, `remove(path, entry) -> boolean`,
+and `extract(path, destination, entry, overwrite, outputLimitBytes)`. It uses
+libzip; extraction rejects absolute paths, drive/ADS syntax, dot segments, and
+symlink entries, checks canonical destination containment, refuses existing
+files by default, and caps entries at 1 GiB, archives at 100,000 entries, and
+expansion ratios at 1000:1 for entries larger than 1 MiB. Extraction is for
+one selected file at a time. Archive operations are synchronous.
+
+The source dependencies are pinned in CMake: pugixml v1.16 (MIT), zlib v1.4
+(zlib license), and libzip v1.12 (BSD-3-Clause). Optional libzip crypto and
+other compression backends are disabled; ZIP uses DEFLATE through zlib. CMake
+builds from source and does not use machine-local MSYS2 binaries.
+
 ### `zp.math as math`
 
 The unary functions `abs`, `round`, `floor`, `ceil`, `sqrt`, `sin`, `cos`,
@@ -41,35 +165,129 @@ The unary functions `abs`, `round`, `floor`, `ceil`, `sqrt`, `sin`, `cos`,
 `min(left: number, right: number) -> number`, and
 `max(left: number, right: number) -> number` are binary functions.
 `pi() -> number` and `e() -> number` return the corresponding constants.
-Domain and overflow errors are reported (for example, negative `sqrt` or
-non-positive `log` inputs).
+`clamp(value, lower, upper) -> number` clamps inclusively and requires ordered
+bounds. `lerp(start, finish, amount) -> number` interpolates linearly and
+allows amounts outside `[0, 1]` for extrapolation.
+`inverseLerp(start, finish, value) -> number` returns the unbounded normalized
+position and rejects equal endpoints.
+`mapRange(value, inputStart, inputFinish, outputStart, outputFinish) -> number`
+maps linearly between ranges, permits extrapolation, and rejects equal input
+endpoints. `radians(degrees) -> number` and `degrees(radians) -> number`
+convert angle units. Domain and overflow errors are reported by runtime-backed
+math functions (for example, negative `sqrt` or non-positive `log` inputs).
+Example:
 
-The interpreter uses double-precision numbers. The Windows x64 native backend
-currently represents numbers as signed 64-bit integers: a math result must be
-an exactly representable integer or the runtime reports an error. `pi()` and
-`e()` therefore report an unsupported fractional result natively. Linux
-native execution does not provide the standard-library runtime.
+```zp
+use zp.math as math
+start {
+    let midpoint: number = math.lerp(10, 20, 0.5)
+    let angle: number = math.radians(90)
+    let percent: number = math.mapRange(5, 0, 10, 0, 100)
+} stop
+```
+
+The interpreter and Windows x64 native backend use double-precision numbers.
+The source-level interpolation and conversion helpers follow IEEE-754
+arithmetic; runtime-backed math functions reject invalid domains and overflow.
+Linux native execution does not provide the standard-library runtime.
 
 ### `zp.string as text`
 
-| Function | Signature / behavior |
-|---|---|
-| `upper`, `lower`, `trim`, `reverse` | `(value: string) -> string` |
-| `split` | `(value: string, delimiter: string) -> string[]`; delimiter cannot be empty |
-| `join` | `(values: string[], separator: string) -> string` |
-| `replace` | `(value: string, search: string, replacement: string) -> string`; search cannot be empty |
-| `contains`, `startsWith`, `endsWith` | `(value: string, text: string) -> boolean` |
-| `substring` | `(value: string, offset: number, size: number) -> string`; zero-based Unicode code-point range |
-| `length` | `(value: string) -> number`; Unicode code-point count |
-| `repeat` | `(value: string, repetitions: number) -> string`; repetitions must be non-negative |
+Strings are UTF-8 text. APIs reject malformed UTF-8 with a runtime diagnostic,
+except `isValidUtf8`, which returns `false`. `byteLength(value) -> number`
+counts UTF-8 bytes. `length(value) -> number`, `indexOf(value, search) ->
+number`, `lastIndexOf(value, search) -> number`, `substring(value, offset,
+size) -> string`, `slice(value, start, end) -> string`, `codePointAt(value,
+index) -> number`, `byteOffsetOf(value, index) -> number`, `insert(value,
+index, text) -> string`, and `remove(value, index, count) -> string` use
+Unicode code-point indices. `substring`, `codePointAt`, `byteOffsetOf`,
+`insert`, and `remove` require in-range indices; `substring` and `remove`
+also require an in-range count. `slice` uses a clamped, end-exclusive range
+and accepts negative indices relative to the end. `fromCodePoint(value)`
+encodes one Unicode scalar and rejects negatives, surrogates, and values above
+U+10FFFF. Byte offsets are never accepted where a code-point index is
+expected.
+The module does not expose UTF-16 code-unit conversion; callers that need
+code-point values can use `codePointAt` and `fromCodePoint`.
 
-All `zp.string` inputs are validated UTF-8. Length, substring, and reverse use
-Unicode code points; trimming recognizes Unicode whitespace. Upper/lower case
-conversion uses the Windows invariant Unicode mapping on Windows and the
-system `C.UTF-8` locale (falling back to the environment locale) on POSIX.
-Searching, splitting, joining, and replacement match exact UTF-8 sequences;
-they do not normalize canonically equivalent strings. Generated strings and
-split arrays are managed by ZMemory.
+`contains`, `startsWith`, and `endsWith` match exact UTF-8 text. `replace` and
+`replaceAll` replace all non-overlapping occurrences and reject an empty
+search. `count(value, search)` counts non-overlapping occurrences; an empty
+search has `length(value) + 1` matches. `split(value, delimiter)` rejects an
+empty delimiter and preserves empty fields. `join(values, separator)` joins
+the array in order. `reverse` reverses code points, not grapheme clusters.
+`trim`, `trimStart`, and `trimEnd` recognize the Unicode White_Space set.
+`repeat(value, repetitions)` requires a non-negative integer. `padStart` and
+`padEnd` count target and padding lengths in code points, repeat/truncate the
+padding text as necessary, and reject empty padding when padding is needed.
+`compare(left, right)` returns `-1`, `0`, or `1` using Unicode scalar order.
+`equalsIgnoreCase` compares invariant uppercase mappings. `isEmpty` checks
+zero code points; `isWhitespace`, `isNumeric`, and `isAlphabetic` return false
+for empty text. Numeric classification means decimal digits. Windows uses the
+host NLS classification; the non-Windows fallback currently recognizes ASCII
+digits and letters only.
+
+`upper` and `lower` use the platform's invariant Unicode mapping. They are
+not full Unicode case-folding operations. `normalize(value, form)` accepts
+`NFC`, `NFD`, `NFKC`, or `NFKD`; the named `normalizeNFC`, `normalizeNFD`,
+`normalizeNFKC`, and `normalizeNFKD` helpers are equivalent. Normalization is
+implemented with the Windows NLS `NormalizeString` API and uses the Unicode
+data shipped with the running Windows version; Z+ does not pin a Unicode
+database version. It currently reports unsupported on non-Windows targets.
+
+`isAscii(value) -> boolean` checks that every code point is ASCII;
+`toAscii(value) -> string` returns the text unchanged or throws if it contains
+non-ASCII text. `hexEncode` and `base64Encode` encode the UTF-8 bytes.
+`hexDecode` and `base64Decode` accept text payloads only: decoded bytes must be
+valid UTF-8 and must not contain NUL, which the native string ABI cannot
+represent safely. `urlEncode`/`urlDecode` use RFC 3986 percent encoding for a
+URL component and reject malformed escapes or invalid decoded UTF-8.
+`jsonEscape` returns a complete quoted JSON string literal; `jsonUnescape`
+requires one complete JSON string literal. Malformed input is rejected.
+
+`regexMatches(value, pattern)` performs a full match; `regexFind` returns the
+first matched text or an empty string when there is no match; `regexGroup`
+returns group 0 (the whole match) or a numbered capture and throws for an
+absent match or invalid group index. `regexReplace` replaces all matches and
+`regexReplaceFirst` only the first. Patterns use the C++ standard library's
+ECMAScript syntax. The engine operates on UTF-8 bytes, compiles on each call,
+and does not provide Unicode property classes or code-point-aware `.`; it is
+not advertised as a Unicode regular-expression engine.
+
+`formatNumber(value, precision)` formats a finite number with fixed decimal
+precision from 0 through 15 using the invariant C locale.
+`formatInteger(value, base)` formats an integer in base 2 through 36 using
+lowercase digits. Construct `StringBuilder([])` with an empty parts array. It
+provides `append(string)`,
+`appendNumber(number)`, `appendBoolean(boolean)`, `appendCodePoint(number)`,
+`insertPart(index, string)`, `clear()`, `length()`, and `build()`. Appending
+stores string parts in a dynamic array; `build()` joins them into one result.
+The builder can be cleared and reused. It has no reserve/capacity API;
+`insertPart` shifts part references and is O(n), while append is amortized
+O(1). `build()` is O(total output size) and allocates the resulting string.
+The builder representation fields are public in the current class model; do
+not mutate them directly, because that bypasses its length and part-count
+tracking.
+
+The module does not expose grapheme-cluster iteration, counting, slicing, or
+reversal. A code point can combine with adjacent marks or emoji into one
+user-perceived character; code-point operations may split such a cluster.
+There is no bundled Unicode segmentation database in the current Windows
+build. All examples and public operations use the interpreter and Windows
+x64 native runtime where a native implementation is provided.
+
+```zp
+use zp.string as text
+start {
+    let label: string = text.normalizeNFC("Café")
+    let builder = StringBuilder([])
+    builder.append(label)
+    builder.append(" ")
+    builder.appendNumber(3)
+    let encoded: string = text.base64Encode(builder.build())
+    let captures: string = text.regexGroup("item-42", "item-([0-9]+)", 1)
+} stop
+```
 
 ### `zp.random as random`
 
@@ -99,7 +317,7 @@ not implemented.
 `min`, `max`, `first`, and `last` reject empty arrays. `reverse`, `sort`, and
 `unique` return new arrays and do not mutate their input. `contains` and
 `count` compare numbers by value. These operations are available in the
-interpreter and Windows x64 native runtime; native numbers are integer-only.
+interpreter and Windows x64 native runtime.
 Z+ arrays are mutable dynamic arrays: `push(values, value)`, `insert(values,
 index, value)`, `pop(values)`, `remove(values, index)`, `contains(values,
 value)`, `clear(values)`, and `length(values)` provide insertion, removal,
@@ -114,8 +332,10 @@ Initialize array-backed collections with typed arrays, for example
 - `List<T>`: `size()`, `add(value)`, `get(index)`, `removeAt(index)`, and `clear()`.
 - `Stack<T>`: `size()`, `push(value)`, and `pop()`; popping an empty stack uses
   the underlying array bounds diagnostic.
-- `Queue<T>`: `size()`, `enqueue(value)`, and `dequeue()`; removing from an
-  empty queue uses the underlying array bounds diagnostic.
+- `Queue<T>`: `size()`, `enqueue(value)`, and `dequeue()`; dequeuing an empty
+  queue throws `cannot dequeue from empty Queue`. Enqueue is amortized O(1).
+  Dequeue is O(1) in the common case and amortized O(1); it periodically
+  compacts the consumed prefix in place, so an individual compaction is O(n).
 - `Set<T>`: `size()`, `contains(value)`, `add(value)`, and `remove(value)`.
   Initial values must not contain duplicates; adding an existing value leaves
   the set unchanged.
@@ -129,9 +349,42 @@ Initialize array-backed collections with typed arrays, for example
 
 The generic collection classes use Z+ mutable dynamic arrays and generic
 specialization. They are supported by the interpreter and Windows x64 native
-backend. Native numeric values remain integer-only. Directly accessing the
+backend. Numeric behavior follows the compiler's number representation.
+Directly accessing the
 backing array fields can bypass collection invariants; use the methods above
-for normal operations.
+for normal operations. `List<T>` indexed access is O(1), append is amortized
+O(1), and removal from the middle is O(n). `Stack<T>` push and pop operate at
+the array end and are amortized O(1). `Set<T>` membership, insertion, and
+removal are O(n); `Map<K, V>` lookup, insertion, and removal are O(n), with
+initial duplicate-key validation O(n²). These equality-only generic APIs do
+not promise hash-based lookup. `Queue<T>` retains FIFO order and uses a head
+index, compacting in place when at least 16 entries have been consumed and
+that prefix occupies at least half its storage.
+
+### `zp.result as result`
+
+Construct `Result<T>(values: T[], errors: string[])` with exactly one value
+and no errors for success, or no values and exactly one error message for
+failure. Results expose
+`isSuccess()`, `isFailure()`, `unwrap()`, `unwrapOr(fallback: T)`, and
+`errorMessage()`. `unwrap()` throws the stored message for a failure;
+`errorMessage()` throws when called on a success. Since Z+ has no immutable
+sum-type values, the implementation stores the value and message in separate
+arrays and validates the exactly-one-state invariant whenever a method is
+called. Mutating the public backing arrays can invalidate a result; normal code
+should initialize results with the documented one-of-two array representation
+and use the methods.
+The module uses source-level generics and works through the interpreter and the
+Windows x64 native backend.
+
+```zp
+use zp.result
+start {
+    let loaded: Result<number> = Result<number>([42], [])
+    let missing: Result<number> = Result<number>([], ["not found"])
+    let value: number = missing.unwrapOr(0)
+} stop
+```
 
 ### `zp.file as file`
 
@@ -177,15 +430,29 @@ arguments, excluding the executable name.
 
 ### `zp.time as time`
 
-`now() -> number` returns Unix seconds.
+`now() -> number` returns wall-clock Unix seconds. `monotonic() -> number`
+returns seconds from the process's monotonic clock; its value is suitable only
+for measuring elapsed time within the current process and is not a date or
+timestamp. `elapsedSince(startTimestamp: number) -> number` returns elapsed
+monotonic seconds and rejects non-finite values and timestamps later than the
+current monotonic reading.
 `format(timestamp: number, pattern: string) -> string` and
 `parse(value: string, pattern: string) -> number` use the host C++
 `strftime`/`get_time` format directives and local time zone.
 `year`, `month`, `day`, `hour`, `minute`, and `second` each take a timestamp
 `number` and return a `number` component.
 `sleep(milliseconds: number) -> void` blocks the current thread and rejects negative values.
-Native Windows x64 timestamps and numeric results must be representable as
-integers.
+Native Windows x64 supports double-precision timestamps. `sleep` requires an
+integral millisecond count.
+
+```zp
+use zp.time as time
+start {
+    let started: number = time.monotonic()
+    time.sleep(10)
+    let elapsed: number = time.elapsedSince(started)
+} stop
+```
 
 ### `zp.args as args`
 
@@ -445,11 +712,11 @@ certified by the Windows test suite.
 
 | Module | Interpreter | Windows x64 native | Linux native |
 |---|---|---|---|
-| `zp.math` | Double-precision | Integer results only; fractional results and constants error | Unsupported |
-| `zp.string` | Yes | Yes; byte-oriented strings | Unsupported |
+| `zp.math` | Double-precision | Double-precision | Unsupported |
+| `zp.string` | Unicode-valid UTF-8 | Unicode-valid UTF-8 | Unsupported |
 | `zp.random` | Yes | Integer/bool/array APIs; `number` errors | Unsupported |
-| `zp.collections` | Yes | Numeric arrays; integer numbers | Unsupported |
-| `zp.file`, `zp.path`, `zp.env`, `zp.time`, `zp.args`, `zp.log` | Yes | Yes, with integer-only native numbers | Unsupported |
+| `zp.collections` | Yes | Numeric arrays | Unsupported |
+| `zp.file`, `zp.path`, `zp.env`, `zp.time`, `zp.args`, `zp.log` | Yes | Yes; APIs requiring integral units validate them | Unsupported |
 | `zp.audio`, `zp.graphics`, `zp.physics` | Yes | Windows x64 runtime integrations; see the linked module documentation | Platform-specific |
 | `zp.json`, `zp.http`, `zp.sqlite`, installer/system modules | Runtime bindings exist; see module API and tests | Runtime and platform coverage is per operation | Platform-specific |
 

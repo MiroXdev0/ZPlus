@@ -1,0 +1,7 @@
+use runtime_object_cross_decl.zh
+
+start {
+    fn main() {
+        writeValues()
+    } end fn
+} stop

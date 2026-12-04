@@ -1,0 +1,9 @@
+start {
+    fn choose(flag: boolean): number {
+        if flag {
+            return 10
+        } end if
+    } end fn
+
+    say(choose(true))
+} stop

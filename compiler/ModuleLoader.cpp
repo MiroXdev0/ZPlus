@@ -479,28 +479,25 @@ bool ModuleLoader::loadModule(
 
     lexer::Lexer lexer(source, pathToUtf8(canonicalPath));
     auto tokens = lexer.tokenize();
-    for (const auto& error : lexer.errors()) {
-        addDiagnostic(
-            error.message,
-            pathToUtf8(canonicalPath),
-            error.line,
-            error.column,
-            "E1000"
-        );
-    }
+    result_.diagnostics.insert(
+        result_.diagnostics.end(),
+        lexer.errors().begin(),
+        lexer.errors().end()
+    );
     if (!result_.diagnostics.empty()) return false;
 
     parser::Parser parser(std::move(tokens));
     auto program = parser.parse();
-    for (const auto& error : parser.errors()) {
-        addDiagnostic(
-            error.message,
-            pathToUtf8(canonicalPath),
-            error.line,
-            error.column,
-            "E1001"
-        );
-    }
+    result_.warnings.insert(
+        result_.warnings.end(),
+        parser.warnings().begin(),
+        parser.warnings().end()
+    );
+    result_.diagnostics.insert(
+        result_.diagnostics.end(),
+        parser.errors().begin(),
+        parser.errors().end()
+    );
     if (!result_.diagnostics.empty() || !program) return false;
 
     const std::string moduleName = requestedName.empty()
@@ -711,7 +708,17 @@ void ModuleLoader::addDiagnostic(
     int column,
     const std::string& code
 ) {
-    result_.diagnostics.push_back({message, sourceFile, line, column, code});
+    const auto category = code == "E3002"
+        ? DiagnosticCategory::General
+        : DiagnosticCategory::Module;
+    result_.diagnostics.emplace_back(
+        message,
+        sourceFile,
+        static_cast<std::size_t>(line),
+        static_cast<std::size_t>(column),
+        code,
+        category
+    );
 }
 
 void ModuleLoader::addWarning(
@@ -721,7 +728,14 @@ void ModuleLoader::addWarning(
     int column,
     const std::string& code
 ) {
-    result_.warnings.push_back({message, sourceFile, line, column, code});
+    result_.warnings.emplace_back(
+        message,
+        sourceFile,
+        static_cast<std::size_t>(line),
+        static_cast<std::size_t>(column),
+        code,
+        DiagnosticCategory::Module
+    );
 }
 
 } // namespace zplus

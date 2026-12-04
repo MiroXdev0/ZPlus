@@ -1,0 +1,7 @@
+start {
+    let transform: fn(number): number =
+        fn(value: number): number {
+            return value * 2
+        } end fn
+    say(transform(10))
+} stop

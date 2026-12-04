@@ -1,0 +1,4 @@
+start {
+    pub fn writeValues() {
+    } end fn
+} stop

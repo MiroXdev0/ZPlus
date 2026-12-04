@@ -1,4 +1,5 @@
 use zp.memory.management
+use zp.string as text
 
 start {
 
@@ -25,6 +26,21 @@ fn exerciseActiveRoot(value: string): string {
     return result
 } end fn
 
+struct CycleNode {
+    children: CycleNode[]
+} end struct
+
+fn createCycle(): number {
+    let children: CycleNode[] = []
+    let node = CycleNode(children)
+    push(children, node)
+    return 0
+} end fn
+
+fn splitLarge(): string[] {
+    return text.split(text.repeat("p,", 1500) + "p", ",")
+} end fn
+
     let transient: string = makeTransient("managed")
     if memory.heapObjects() > 0 {
         say("native managed string allocated")
@@ -45,5 +61,17 @@ fn exerciseActiveRoot(value: string): string {
         say("native collection completed")
     } else {
         say("native collection missing")
+    } end if
+    let parts: string[] = splitLarge()
+    memory.collect()
+    say(length(parts))
+    say(parts[0] + ":" + parts[1500])
+    let cycleBaseline: number = memory.heapObjects()
+    createCycle()
+    memory.collect()
+    if memory.heapObjects() <= cycleBaseline {
+        say("native cycle reclaimed")
+    } else {
+        say("native cycle retained")
     } end if
 } stop

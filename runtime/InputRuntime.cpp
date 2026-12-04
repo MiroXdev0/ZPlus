@@ -38,6 +38,7 @@ struct ManagedInputString {
 struct RootRange {
     const std::uintptr_t* slots = nullptr;
     std::size_t count = 0;
+    const std::uint8_t* mask = nullptr;
 };
 
 std::mutex managedMemoryMutex;
@@ -108,6 +109,7 @@ std::string readRequiredLine(const char* function, const char* prompt) {
 void collectManagedStringsLocked() {
     for (const RootRange& range : managedRoots) {
         for (std::size_t index = 0; index < range.count; ++index) {
+            if (range.mask && range.mask[index] == 0) continue;
             const auto* value = reinterpret_cast<const char*>(range.slots[index]);
             if (const auto found = managedStrings.find(value);
                 found != managedStrings.end()) {
@@ -257,7 +259,23 @@ ZPLUS_INPUT_API std::int64_t zpi_push_roots(
             throw std::invalid_argument("managed input root slots must not be null");
         }
         std::lock_guard lock(managedMemoryMutex);
-        managedRoots.push_back({slots, count});
+        managedRoots.push_back({slots, count, nullptr});
+        return 0;
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_push_roots_masked(
+    const std::uintptr_t* slots,
+    const std::uint8_t* mask,
+    std::size_t count
+) noexcept {
+    return guard<std::int64_t>([slots, mask, count] {
+        if (count != 0 && (!slots || !mask)) {
+            throw std::invalid_argument(
+                "managed input root slots and mask must not be null");
+        }
+        std::lock_guard lock(managedMemoryMutex);
+        managedRoots.push_back({slots, count, mask});
         return 0;
     });
 }
@@ -300,9 +318,10 @@ ZPLUS_INPUT_API std::int64_t zpi_managed_string_count() noexcept {
 
 ZPLUS_INPUT_API std::int64_t zpi_memory_shutdown() noexcept {
     return guard<std::int64_t>([] {
-        std::lock_guard lock(managedMemoryMutex);
+        std::scoped_lock lock(inputMutex, managedMemoryMutex);
         managedRoots.clear();
         managedStrings.clear();
+        retainedStrings.clear();
         managedBytes = 0;
         nextCollectionThreshold = minimumCollectionThreshold;
         return 0;

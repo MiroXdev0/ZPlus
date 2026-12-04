@@ -1,0 +1,21 @@
+if(NOT DEFINED ZP OR NOT DEFINED SOURCE_DIR OR NOT DEFINED WORK_DIR)
+    message(FATAL_ERROR "ZP, SOURCE_DIR, and WORK_DIR are required")
+endif()
+file(MAKE_DIRECTORY "${WORK_DIR}")
+set(expected "csv-ok\nxml-ok\nbinary-ok\ncompression-ok\narchive-ok\n")
+if(DEFINED ENV{ZPLUS_NATIVE_TEST})
+    set(executable "${WORK_DIR}/data-modules.exe")
+    execute_process(COMMAND "${ZP}" build "${SOURCE_DIR}/tests/stdlib/data_modules.zp" -o "${executable}"
+        WORKING_DIRECTORY "${WORK_DIR}" RESULT_VARIABLE build_result OUTPUT_VARIABLE build_out ERROR_VARIABLE build_err TIMEOUT 40)
+    if(NOT build_result EQUAL 0)
+        message(FATAL_ERROR "native data modules did not build (${build_result})\n${build_out}${build_err}")
+    endif()
+    execute_process(COMMAND "${executable}" WORKING_DIRECTORY "${WORK_DIR}"
+        RESULT_VARIABLE run_result OUTPUT_VARIABLE run_out ERROR_VARIABLE run_err TIMEOUT 40)
+else()
+    execute_process(COMMAND "${ZP}" run "${SOURCE_DIR}/tests/stdlib/data_modules.zp"
+        WORKING_DIRECTORY "${WORK_DIR}" RESULT_VARIABLE run_result OUTPUT_VARIABLE run_out ERROR_VARIABLE run_err TIMEOUT 40)
+endif()
+if(NOT run_result EQUAL 0 OR NOT "${run_out}" STREQUAL "${expected}")
+    message(FATAL_ERROR "data module execution failed (${run_result})\nexpected: [${expected}]\nactual: [${run_out}]\n${run_err}")
+endif()

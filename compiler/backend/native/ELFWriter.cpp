@@ -92,7 +92,7 @@ void setLoadSegment(
     put64(image, offset + 48, kPageSize);
 }
 
-} // namespace
+}
 
 std::vector<std::uint8_t> writeELF(const NativeImage& image) {
     if (image.code.empty() || image.entryOffset >= image.code.size()) {
@@ -222,19 +222,20 @@ std::vector<std::uint8_t> writeELF(const NativeImage& image) {
             put64(data, offset, tag);
             put64(data, offset + 8, value);
         };
+        // Dynamic tags identify runtime libraries, symbol tables, and relocations.
         for (const auto runtimeNameOffset : runtimeNameOffsets) {
-            putDynamic(1, runtimeNameOffset); // DT_NEEDED
+            putDynamic(1, runtimeNameOffset);
         }
-        putDynamic(29, runpathOffset); // DT_RUNPATH
-        putDynamic(5, address(strtabOffset)); // DT_STRTAB
-        putDynamic(10, strings.size()); // DT_STRSZ
-        putDynamic(6, address(symtabOffset)); // DT_SYMTAB
-        putDynamic(11, 24); // DT_SYMENT
-        putDynamic(4, address(hashOffset)); // DT_HASH
-        putDynamic(7, address(relaOffset)); // DT_RELA
-        putDynamic(8, relaSize); // DT_RELASZ
-        putDynamic(9, 24); // DT_RELAENT
-        putDynamic(0, 0); // DT_NULL
+        putDynamic(29, runpathOffset);
+        putDynamic(5, address(strtabOffset));
+        putDynamic(10, strings.size());
+        putDynamic(6, address(symtabOffset));
+        putDynamic(11, 24);
+        putDynamic(4, address(hashOffset));
+        putDynamic(7, address(relaOffset));
+        putDynamic(8, relaSize);
+        putDynamic(9, 24);
+        putDynamic(0, 0);
     }
 
     if (dataOffset > std::numeric_limits<std::size_t>::max() - data.size()) {
@@ -242,15 +243,16 @@ std::vector<std::uint8_t> writeELF(const NativeImage& image) {
     }
     std::vector<std::uint8_t> output(dataOffset + data.size(), 0);
 
+    // Emit a little-endian ELF64 x86-64 executable header.
     output[0] = 0x7F;
     output[1] = 'E';
     output[2] = 'L';
     output[3] = 'F';
-    output[4] = 2; // ELFCLASS64
-    output[5] = 1; // little endian
-    output[6] = 1; // current version
-    put16(output, 16, 2); // ET_EXEC
-    put16(output, 18, 62); // EM_X86_64
+    output[4] = 2;
+    output[5] = 1;
+    output[6] = 1;
+    put16(output, 16, 2);
+    put16(output, 18, 62);
     put32(output, 20, 1);
     put64(output, 24, checkedAddress(kCodeOffset + image.entryOffset));
     put64(output, 32, kElfHeaderSize);
@@ -336,4 +338,4 @@ std::vector<std::uint8_t> writeELF(const NativeImage& image) {
     return output;
 }
 
-} // namespace zplus::backend::native
+}

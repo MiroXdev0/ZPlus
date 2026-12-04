@@ -1,6 +1,11 @@
 #include "X64CodeGenerator.hpp"
 
 #include "MachineCode.hpp"
+#include "MachineIR.hpp"
+#include "NativeTarget.hpp"
+#include "NativeFrame.hpp"
+#include "X64Encoder.hpp"
+#include "RuntimeAbi.hpp"
 #include "../../ir/IRAnalysis.hpp"
 #include "../../ir/IROptimizer.hpp"
 #include "../../ir/IRVerifier.hpp"
@@ -26,6 +31,7 @@ using zplus::ir::BasicBlock;
 using zplus::ir::Function;
 using zplus::ir::Instruction;
 using zplus::ir::Module;
+using zplus::ir::Opcode;
 using zplus::ir::Parameter;
 using zplus::ir::Value;
 using zplus::semantic::Type;
@@ -33,6 +39,9 @@ using zplus::semantic::TypeKind;
 using mpp::native::MachineCode;
 
 bool isType(const Type& type, TypeKind kind) {
+    if (type.kind == TypeKind::Optional && type.elementType) {
+        return isType(*type.elementType, kind);
+    }
     return type.kind == kind;
 }
 
@@ -43,6 +52,10 @@ constexpr char kCleanupFirstSlot[] = "__zp_cleanup_first_exception";
 constexpr char kManagedReturnValueSlot[] = "__zp_managed_return_value";
 constexpr char kRemainderLeftSlot[] = "__zp_remainder_left";
 constexpr char kRemainderRightSlot[] = "__zp_remainder_right";
+constexpr char kFunctionValueSlot[] = "__zp_function_value";
+constexpr char kFunctionIndexSlot[] = "__zp_function_index";
+constexpr char kClosureCaptureScratchPrefix[] =
+    "__zp_closure_capture_scratch_";
 
 enum Reg : std::uint8_t {
     RAX = 0, RCX = 1, RDX = 2, RBX = 3,
@@ -73,8 +86,16 @@ std::size_t alignTo(std::size_t value, std::size_t alignment) {
 
 class CodeGenerator {
 public:
-    CodeGenerator(const Module& module, bool windowsAbi)
-        : module_(module), windowsAbi_(windowsAbi) {}
+    CodeGenerator(
+        const Module& module,
+        bool windowsAbi,
+        bool allowExternalFunctions,
+        bool objectMode
+    )
+        : module_(module),
+          windowsAbi_(windowsAbi),
+          allowExternalFunctions_(allowExternalFunctions),
+          objectMode_(objectMode) {}
 
     NativeImage generate() {
         if (module_.functions.empty()) {
@@ -83,6 +104,20 @@ public:
         validateBuiltinAvailability();
         if (!module_.globals.empty()) {
             throw std::runtime_error("native backend does not support module-level global instructions");
+        }
+        for (const Function& function : module_.functions) {
+            for (const BasicBlock& block : function.blocks) {
+                for (const Instruction& instruction : block.instructions) {
+                    if (!zplus::ir::isValidOpcode(instruction.opcode())) {
+                        const std::string_view invalidName = instruction.opcodeName();
+                        throw std::runtime_error(
+                            "native backend: invalid IR opcode '" +
+                            (invalidName.empty() ? std::string("<invalid>")
+                                                 : std::string(invalidName)) +
+                            "'");
+                    }
+                }
+            }
         }
         for (const auto& name : module_.globalVariables) {
             if (name.empty() || globalOffsets_.contains(name)) {
@@ -103,6 +138,9 @@ public:
 
         for (const auto& function : module_.functions) {
             if (function.external) {
+                if (allowExternalFunctions_) {
+                    continue;
+                }
                 throw std::runtime_error("native backend does not support external function '" +
                                          function.name + "'");
             }
@@ -116,6 +154,10 @@ public:
         image_.writableData = !globalOffsets_.empty();
         image_.dataFixups = std::move(dataFixups_);
         image_.importFixups = std::move(importFixups_);
+        for (const CallFixup& fixup : callFixups_) {
+            image_.callFixups.push_back(
+                {fixup.offset, fixup.target});
+        }
         image_.data = std::move(data_.bytes());
         image_.code = std::move(code_.bytes());
         return std::move(image_);
@@ -126,8 +168,8 @@ private:
         for (const Function& function : module_.functions) {
             for (const BasicBlock& block : function.blocks) {
                 for (const Instruction& instruction : block.instructions) {
-                    if ((instruction.opcode != "call" &&
-                         instruction.opcode != "defer_push") ||
+                    if ((instruction.opcode() != Opcode::Call &&
+                         instruction.opcode() != Opcode::DeferPush) ||
                         instruction.operands.empty()) {
                         continue;
                     }
@@ -467,7 +509,7 @@ private:
         modrm(2, 3, RBP);
         emit32(leftSlot);
 
-        if (instruction.opcode == "mod_assign") {
+        if (instruction.opcode() == Opcode::ModAssign) {
             xmmLoad(0, leftSlot);
             storeXmmVariable(instruction.operands[0].name, 0);
             return;
@@ -618,22 +660,17 @@ private:
     }
 
     std::size_t emitJump(std::uint8_t condition, const std::string& target) {
-        if (condition == 0xFF) {
-            emit8(0xE9);
-        } else {
-            emit8(0x0F);
-            emit8(condition);
-        }
-        const std::size_t offset = code_.size();
-        emit32(0);
+        X64Encoder encoder(code_);
+        const std::size_t offset =
+            encoder.emitJumpRel32Placeholder(condition);
         branchFixups_.push_back({offset, target});
         return offset;
     }
 
     void emitCall(const std::string& target) {
-        emit8(0xE8);
-        const std::size_t offset = code_.size();
-        emit32(0);
+        X64Encoder encoder(code_);
+        const std::size_t offset =
+            encoder.emitCallRel32Placeholder();
         callFixups_.push_back({offset, target});
     }
 
@@ -641,6 +678,14 @@ private:
         const std::string& name,
         const std::string& library = "KERNEL32.dll"
     ) {
+        if (library == "zgraphics_runtime.dll") {
+            usesGraphicsRuntime_ = true;
+            usesZGraphicsRuntime_ = true;
+        }
+        if (objectMode_) {
+            emitCall(name);
+            return;
+        }
         emit8(0xFF);
         emit8(0x15);
         const std::size_t offset = code_.size();
@@ -868,7 +913,8 @@ private:
 
     void requireOperands(const Instruction& instruction, std::size_t count) const {
         if (instruction.operands.size() < count) {
-            throw std::runtime_error("native backend: IR opcode '" + instruction.opcode +
+            throw std::runtime_error("native backend: IR opcode '" +
+                                     std::string(zplus::ir::opcodeToString(instruction.opcode())) +
                                      "' has too few operands");
         }
     }
@@ -926,6 +972,39 @@ private:
         const std::string& callee = instruction.operands[0].name;
         if (callee != "say" && callee != "printz" && callee != "printm") {
             return false;
+        }
+        if (objectMode_ && windowsAbi_ &&
+            instruction.operands.size() == 2 &&
+            instruction.operands[1].kind == Value::Kind::String) {
+            const std::string& text =
+                instruction.operands[1].name;
+            leaRip(RDX, addString(text));
+            movImm(RCX, static_cast<std::uint32_t>(0xFFFFFFF5ULL));
+            movImm(R8, static_cast<std::int32_t>(text.size()));
+            movStore(-48, RDX);
+            movImm(RCX, static_cast<std::uint32_t>(0xFFFFFFF5ULL));
+            emitImportCall("GetStdHandle");
+            movReg(RCX, RAX);
+            movLoad(RDX, -48);
+            movImm(R8, static_cast<std::int32_t>(text.size()));
+            leaRbp(R9, -48);
+            movStoreRsp32Zero();
+            emitImportCall("WriteFile");
+            if (callee == "say") {
+                movImm(RCX, static_cast<std::uint32_t>(0xFFFFFFF5ULL));
+                emitImportCall("GetStdHandle");
+                movReg(RCX, RAX);
+                leaRip(RDX, addString("\n"));
+                movImm(R8, 1);
+                leaRbp(R9, -48);
+                movStoreRsp32Zero();
+                emitImportCall("WriteFile");
+            }
+            if (!instruction.result.empty()) {
+                movImm(RAX, 0);
+                storeResult(instruction);
+            }
+            return true;
         }
         bool hasNumericArgument = false;
         for (std::size_t index = 1; index < instruction.operands.size(); ++index) {
@@ -1211,6 +1290,19 @@ private:
             emitExceptionDispatch(functionName);
             return;
         }
+        if (callee.rfind("__zdata_", 0) == 0) {
+            if (!windowsAbi_) {
+                throw std::runtime_error(
+                    "native data-format runtime is currently supported only on Windows x64");
+            }
+            emitNativeCallArguments(instruction);
+            emitImportCall("zpg_data_" + callee.substr(std::string("__zdata_").size()), "zgraphics_runtime.dll");
+            usesManagedMemory_ = true;
+            usesZGraphicsRuntime_ = true;
+            storeResult(instruction);
+            emitExceptionDispatch(functionName);
+            return;
+        }
         if (callee.rfind("__zhttp_", 0) == 0) {
             if (!windowsAbi_) {
                 throw std::runtime_error(
@@ -1294,7 +1386,70 @@ private:
         }
         const Function* target = module_.findFunction(callee);
         if (!target) {
-            throw std::runtime_error("native backend: unsupported external call '" + callee + "'");
+            if (windowsAbi_ && std::any_of(
+                    module_.functions.begin(), module_.functions.end(),
+                    [](const Function& candidate) {
+                        return candidate.name.starts_with("__zp_lambda_");
+                    })) {
+                emitWindowsFunctionValueCall(instruction, functionName);
+                return;
+            }
+            loadValue(instruction.operands[0], RAX);
+            const std::size_t sourceArgumentCount =
+                instruction.operands.size() > 0
+                    ? instruction.operands.size() - 1
+                    : 0;
+            std::vector<const Function*> candidates;
+            for (const Function& candidate : module_.functions) {
+                if (candidate.isBuiltin ||
+                    candidate.external ||
+                    candidate.parameters.size() != sourceArgumentCount) {
+                    continue;
+                }
+                candidates.push_back(&candidate);
+            }
+            if (candidates.empty()) {
+                if (allowExternalFunctions_) {
+                    emitNativeCallArguments(instruction);
+                    emitCall(callee);
+                    if (instruction.resultType.kind ==
+                        TypeKind::Number) {
+                        storeNumericCallResult(instruction);
+                    } else {
+                        storeResult(instruction);
+                    }
+                    return;
+                }
+                throw std::runtime_error(
+                    "native backend: no matching function target for '" + callee + "'");
+            }
+
+            const std::string doneLabel =
+                "__function_value_done_" + std::to_string(uniqueLabel_++);
+            for (const Function* candidate : candidates) {
+                std::size_t candidateIndex = 0;
+                for (; candidateIndex < module_.functions.size(); ++candidateIndex) {
+                    if (&module_.functions[candidateIndex] == candidate) break;
+                }
+                const std::string callLabel =
+                    "__function_value_call_" + std::to_string(uniqueLabel_++);
+                movImm(R10, static_cast<std::int64_t>(candidateIndex));
+                cmp(RAX, R10);
+                emitJump(0x84, callLabel);
+                localLabels_[callLabel] = code_.size();
+                emitNativeFunctionArguments(instruction, *candidate);
+                emitCall(candidate->name);
+                if (isType(candidate->returnType, TypeKind::Number)) {
+                    storeNumericCallResult(instruction);
+                } else {
+                    storeResult(instruction);
+                }
+                emitJump(0xFF, doneLabel);
+            }
+            movImm(RAX, 0);
+            storeResult(instruction);
+            localLabels_[doneLabel] = code_.size();
+            return;
         }
         emitNativeFunctionArguments(instruction, *target);
         emitCall(target->name);
@@ -1373,7 +1528,7 @@ private:
 
     void emitFloatingComparison(
         const Instruction& instruction,
-        const std::string& opcode
+        Opcode opcode
     ) {
         const std::uint8_t left =
             loadXmmOperand(instruction.operands[0], 0);
@@ -1382,31 +1537,153 @@ private:
         xmmCompare(left, right);
         movImm(RAX, 0);
         movImm(R10, 0);
-        if (opcode == "cmp_eq") {
+        if (opcode == Opcode::CmpEq) {
             setConditionTo(0x94, RAX);
             setConditionTo(0x9B, R10);
             binary(0x21, RAX, R10);
-        } else if (opcode == "cmp_ne") {
+        } else if (opcode == Opcode::CmpNe) {
             setConditionTo(0x95, RAX);
             setConditionTo(0x9A, R10);
             binary(0x09, RAX, R10);
-        } else if (opcode == "cmp_lt") {
+        } else if (opcode == Opcode::CmpLt) {
             setConditionTo(0x92, RAX);
             setConditionTo(0x9B, R10);
             binary(0x21, RAX, R10);
-        } else if (opcode == "cmp_le") {
+        } else if (opcode == Opcode::CmpLe) {
             setConditionTo(0x96, RAX);
             setConditionTo(0x9B, R10);
             binary(0x21, RAX, R10);
-        } else if (opcode == "cmp_gt") {
+        } else if (opcode == Opcode::CmpGt) {
             setConditionTo(0x97, RAX);
-        } else if (opcode == "cmp_ge") {
+        } else if (opcode == Opcode::CmpGe) {
             setConditionTo(0x93, RAX);
         } else {
             throw std::runtime_error(
-                "native backend: unsupported floating comparison '" + opcode + "'");
+                "native backend: unsupported floating comparison '" +
+                std::string(zplus::ir::opcodeToString(opcode)) + "'");
         }
         storeResult(instruction);
+    }
+
+    void emitWindowsFunctionValueCall(
+        const Instruction& instruction,
+        const std::string& functionName
+    ) {
+        requireOperands(instruction, 1);
+        const std::size_t argumentCount = instruction.operands.size() - 1;
+        std::vector<std::pair<const Function*, std::size_t>> candidates;
+        for (const Function& candidate : module_.functions) {
+            if (candidate.isBuiltin || candidate.external) continue;
+            if (candidate.name.starts_with("__zp_lambda_")) {
+                if (candidate.requiredParameterCount != argumentCount ||
+                    candidate.requiredParameterCount > candidate.parameters.size()) {
+                    continue;
+                }
+                candidates.emplace_back(
+                    &candidate,
+                    candidate.parameters.size() -
+                        candidate.requiredParameterCount);
+            } else if (candidate.parameters.size() == argumentCount) {
+                candidates.emplace_back(&candidate, 0);
+            }
+        }
+        if (candidates.empty()) {
+            throw std::runtime_error(
+                "native backend: no function target accepts " +
+                std::to_string(argumentCount) + " argument(s)");
+        }
+
+        const std::string namedReference =
+            "__function_value_named_" + std::to_string(uniqueLabel_++);
+        const std::string dispatchDone =
+            "__function_value_done_" + std::to_string(uniqueLabel_++);
+        loadValue(instruction.operands.front(), RAX);
+        movStore(slot(kFunctionValueSlot), RAX);
+        movReg(RCX, RAX);
+        emitImportCall("zpg_isClosure", "zgraphics_runtime.dll");
+        testRax();
+        emitJump(0x84, namedReference);
+        movLoad(RCX, slot(kFunctionValueSlot));
+        emitImportCall("zpg_closureFunctionIndex", "zgraphics_runtime.dll");
+        emitExceptionDispatch(functionName);
+        movStore(slot(kFunctionIndexSlot), RAX);
+        emitJump(0xFF, namedReference + "_dispatch");
+
+        localLabels_[namedReference] = code_.size();
+        movLoad(RAX, slot(kFunctionValueSlot));
+        movStore(slot(kFunctionIndexSlot), RAX);
+        localLabels_[namedReference + "_dispatch"] = code_.size();
+
+        for (const auto& [candidate, captureCount] : candidates) {
+            const auto candidatePosition = std::find_if(
+                module_.functions.begin(), module_.functions.end(),
+                [candidate](const Function& function) {
+                    return &function == candidate;
+                });
+            if (candidatePosition == module_.functions.end()) {
+                throw std::runtime_error(
+                    "native backend: function-value target is no longer available");
+            }
+            const std::size_t candidateIndex =
+                static_cast<std::size_t>(
+                    std::distance(module_.functions.begin(), candidatePosition));
+            const std::string callLabel =
+                "__function_value_call_" + std::to_string(uniqueLabel_++);
+            movLoad(RAX, slot(kFunctionIndexSlot));
+            movImm(R10, static_cast<std::int64_t>(candidateIndex));
+            cmp(RAX, R10);
+            emitJump(0x84, callLabel);
+            localLabels_[callLabel] = code_.size();
+
+            Instruction callInstruction = instruction;
+            if (captureCount != 0) {
+                callInstruction.operands.clear();
+                callInstruction.operands.emplace_back(
+                    candidate->name, Value::Kind::Identifier);
+                for (std::size_t index = 0; index < captureCount; ++index) {
+                    movLoad(RCX, slot(kFunctionValueSlot));
+                    movImm(RDX, static_cast<std::int64_t>(index));
+                    emitImportCall(
+                        "zpg_closureCapture", "zgraphics_runtime.dll");
+                    const std::string scratchName =
+                        std::string(kClosureCaptureScratchPrefix) +
+                        std::to_string(index);
+                    movStore(slot(scratchName), RAX);
+                    emitExceptionDispatch(functionName);
+                    Value captured{scratchName, Value::Kind::Identifier};
+                    captured.type = candidate->parameters[index].type;
+                    callInstruction.operands.push_back(std::move(captured));
+                }
+                for (std::size_t index = 0; index < argumentCount; ++index) {
+                    callInstruction.operands.push_back(
+                        instruction.operands[index + 1]);
+                }
+            }
+
+            emitNativeFunctionArguments(callInstruction, *candidate);
+            emitCall(candidate->name);
+            if (isType(candidate->returnType, TypeKind::Number)) {
+                storeNumericCallResult(instruction);
+            } else {
+                storeResult(instruction);
+            }
+            for (std::size_t index = 0; index < captureCount; ++index) {
+                movStoreZero(slot(
+                    std::string(kClosureCaptureScratchPrefix) +
+                    std::to_string(index)));
+            }
+            movStoreZero(slot(kFunctionValueSlot));
+            movStoreZero(slot(kFunctionIndexSlot));
+            emitJump(0xFF, dispatchDone);
+        }
+
+        movLoad(RCX, slot(kFunctionValueSlot));
+        emitImportCall("zpg_invalidFunctionCall", "zgraphics_runtime.dll");
+        emitExceptionDispatch(functionName);
+        movImm(RAX, 0);
+        storeResult(instruction);
+        emitJump(0xFF, dispatchDone);
+        localLabels_[dispatchDone] = code_.size();
     }
 
     void emitNativeCallArguments(const Instruction& instruction) {
@@ -1478,14 +1755,16 @@ private:
         emit32(displacement);
     }
 
-    std::uint8_t comparisonCondition(const std::string& opcode) const {
-        if (opcode == "cmp_eq") return 0x94;
-        if (opcode == "cmp_ne") return 0x95;
-        if (opcode == "cmp_lt") return 0x9C;
-        if (opcode == "cmp_le") return 0x9E;
-        if (opcode == "cmp_gt") return 0x9F;
-        if (opcode == "cmp_ge") return 0x9D;
-        throw std::runtime_error("native backend: unsupported comparison opcode '" + opcode + "'");
+    std::uint8_t comparisonCondition(Opcode opcode) const {
+        if (opcode == Opcode::CmpEq) return 0x94;
+        if (opcode == Opcode::CmpNe) return 0x95;
+        if (opcode == Opcode::CmpLt) return 0x9C;
+        if (opcode == Opcode::CmpLe) return 0x9E;
+        if (opcode == Opcode::CmpGt) return 0x9F;
+        if (opcode == Opcode::CmpGe) return 0x9D;
+        throw std::runtime_error(
+            "native backend: unsupported comparison opcode '" +
+            std::string(zplus::ir::opcodeToString(opcode)) + "'");
     }
 
     void clearPendingException() {
@@ -1527,7 +1806,7 @@ private:
             emitJump(0x84, skipLabel);
             movStoreZero(slot(site.flagSlot));
 
-            Instruction deferredCall{"call"};
+            Instruction deferredCall{Opcode::Call};
             deferredCall.operands.emplace_back(
                 site.callee, Value::Kind::Identifier);
             for (const std::string& argumentSlot : site.argumentSlots) {
@@ -1549,6 +1828,9 @@ private:
             localLabels_[alreadyCaptured] = code_.size();
             clearPendingException();
             localLabels_[skipLabel] = code_.size();
+            for (const std::string& argumentSlot : site.argumentSlots) {
+                movStoreZero(slot(argumentSlot));
+            }
         }
 
         const std::string useCleanupError =
@@ -1565,6 +1847,8 @@ private:
         movLoad(RAX, slot(kCleanupFirstSlot));
         storeGlobal(kPendingExceptionGlobal, RAX);
         localLabels_[cleanupDone] = code_.size();
+        movStoreZero(slot(kCleanupOriginalSlot));
+        movStoreZero(slot(kCleanupFirstSlot));
     }
 
     void emitExceptionReturn(const std::string& functionName) {
@@ -1628,17 +1912,26 @@ private:
 
         movLoad(RAX, slot(handler.caughtExceptionSlot));
         storeVariable(handler.binding, RAX);
+        movStoreZero(slot(handler.caughtExceptionSlot));
         errorBindings_.insert(handler.binding);
         valueTypes_[handler.binding] = "string";
         stringSlots_.insert(handler.binding);
     }
 
     void emitInstruction(const Instruction& instruction, const std::string& functionName) {
-        const std::string& op = instruction.opcode;
-        if (op == "scope_push") {
+        const Opcode op = instruction.opcode();
+        if (!zplus::ir::isValidOpcode(op)) {
+            const std::string_view invalidName = instruction.opcodeName();
+            throw std::runtime_error(
+                "native backend: invalid IR opcode '" +
+                (invalidName.empty() ? std::string("<invalid>")
+                                     : std::string(invalidName)) +
+                "'");
+        }
+        if (op == Opcode::ScopePush) {
             return;
         }
-        if (op == "scope_pop") {
+        if (op == Opcode::ScopePop) {
             if (!instruction.scopeId.empty()) {
                 const auto found = deferredByScope_.find(instruction.scopeId);
                 if (found != deferredByScope_.end()) {
@@ -1650,7 +1943,7 @@ private:
             emitExceptionDispatch(functionName);
             return;
         }
-        if (op == "try_push") {
+        if (op == Opcode::TryPush) {
             requireOperands(instruction, 2);
             const auto found =
                 handlerSites_.find(instruction.operands[0].name);
@@ -1666,7 +1959,7 @@ private:
             movStore(slot(kActiveHandlerSlot), RAX);
             return;
         }
-        if (op == "try_pop") {
+        if (op == Opcode::TryPop) {
             requireOperands(instruction, 1);
             const auto found =
                 handlerSites_.find(instruction.operands[0].name);
@@ -1679,14 +1972,14 @@ private:
             movStore(slot(kActiveHandlerSlot), RAX);
             return;
         }
-        if (op == "throw") {
+        if (op == Opcode::Throw) {
             requireOperands(instruction, 1);
             loadValue(instruction.operands[0], RAX);
             storeGlobal(kPendingExceptionGlobal, RAX);
             emitExceptionDispatch(functionName);
             return;
         }
-        if (op == "defer_push") {
+        if (op == Opcode::DeferPush) {
             if (instruction.operands.empty() || instruction.siteId.empty()) {
                 throw std::runtime_error(
                     "native backend: malformed deferred call instruction");
@@ -1710,7 +2003,7 @@ private:
             movStore(slot(site.flagSlot), RAX);
             return;
         }
-        if (op == "struct_new") {
+        if (op == Opcode::StructNew) {
             requireOperands(instruction, 1);
             if (!windowsAbi_) {
                 throw std::runtime_error(
@@ -1738,7 +2031,7 @@ private:
             storeResult(instruction);
             return;
         }
-        if (op == "member") {
+        if (op == Opcode::Member) {
             requireOperands(instruction, 2);
             if (errorBindings_.contains(instruction.operands[0].name) &&
                 instruction.operands[1].name == "message") {
@@ -1761,7 +2054,7 @@ private:
             storeResult(instruction);
             return;
         }
-        if (op == "member_store") {
+        if (op == Opcode::MemberStore) {
             requireOperands(instruction, 3);
             if (!windowsAbi_) {
                 throw std::runtime_error(
@@ -1779,7 +2072,7 @@ private:
             emitExceptionDispatch(functionName);
             return;
         }
-        if (op == "is") {
+        if (op == Opcode::Is) {
             requireOperands(instruction, 2);
             if (!windowsAbi_) {
                 throw std::runtime_error(
@@ -1801,12 +2094,12 @@ private:
             emitExceptionDispatch(functionName);
             return;
         }
-        if (op.empty() || op == "freeze" || op == "param") return;
-        if (op == "alloc") {
+        if (op == Opcode::Freeze || op == Opcode::Param) return;
+        if (op == Opcode::Alloc) {
             requireOperands(instruction, 1);
             return;
         }
-        if (op == "mov" || op == "load") {
+        if (op == Opcode::Move || op == Opcode::Load) {
             requireOperands(instruction, 1);
             if (isNumeric(instruction.operands[0]) ||
                 (!instruction.result.empty() &&
@@ -1819,7 +2112,7 @@ private:
             storeResult(instruction);
             return;
         }
-        if (op == "store") {
+        if (op == Opcode::Store) {
             requireOperands(instruction, 2);
             if (isNumericName(instruction.operands[0].name) ||
                 isNumeric(instruction.operands[1])) {
@@ -1840,17 +2133,22 @@ private:
             }
             return;
         }
-        if (op == "add" || op == "sub" || op == "mul" || op == "div" || op == "mod" ||
-            op == "bitand" || op == "bitor" || op == "bitxor" ||
-            op == "shl" || op == "shr" || op == "and" || op == "or" ||
-            op.starts_with("cmp_")) {
+        if (op == Opcode::Add || op == Opcode::Sub || op == Opcode::Mul || op == Opcode::Div || op == Opcode::Mod ||
+            op == Opcode::BitAnd || op == Opcode::BitOr || op == Opcode::BitXor ||
+            op == Opcode::ShiftLeft || op == Opcode::ShiftRight || op == Opcode::And || op == Opcode::Or ||
+            zplus::ir::isComparisonOpcode(op)) {
             requireOperands(instruction, 2);
             if (inferredType(instruction.operands[0]) == "unknown" ||
                 inferredType(instruction.operands[1]) == "unknown") {
                 throw std::runtime_error(
-                    "native backend: operations on unknown values are unsupported");
+                    "native backend: operation '" +
+                    std::string(zplus::ir::opcodeToString(op)) +
+                    "' uses unknown value '" + instruction.operands[0].name +
+                    "' (" + inferredType(instruction.operands[0]) + ") or '" +
+                    instruction.operands[1].name + "' (" +
+                    inferredType(instruction.operands[1]) + ")");
             }
-            if (op == "add" &&
+            if (op == Opcode::Add &&
                 (isStringValue(instruction.operands[0]) || isStringValue(instruction.operands[1]))) {
                 if (!windowsAbi_ || !isStringValue(instruction.operands[0]) ||
                     !isStringValue(instruction.operands[1])) {
@@ -1867,7 +2165,7 @@ private:
                 emitExceptionDispatch(functionName);
                 return;
             }
-            if (op.starts_with("cmp_") &&
+            if (zplus::ir::isComparisonOpcode(op) &&
                 (isStringValue(instruction.operands[0]) || isStringValue(instruction.operands[1]))) {
                 if (!windowsAbi_ ||
                     !isStringValue(instruction.operands[0]) ||
@@ -1887,7 +2185,7 @@ private:
                 emitExceptionDispatch(functionName);
                 return;
             }
-            if (op.starts_with("cmp_")) {
+            if (zplus::ir::isComparisonOpcode(op)) {
                 const std::string leftType = inferredType(instruction.operands[0]);
                 const std::string rightType = inferredType(instruction.operands[1]);
                 if (!arrayElementType(leftType).empty() ||
@@ -1900,8 +2198,8 @@ private:
                     return;
                 }
             }
-            if ((op == "bitand" || op == "bitor" || op == "bitxor" ||
-                 op == "shl" || op == "shr") &&
+            if ((op == Opcode::BitAnd || op == Opcode::BitOr || op == Opcode::BitXor ||
+                 op == Opcode::ShiftLeft || op == Opcode::ShiftRight) &&
                 isNumeric(instruction.operands[0]) &&
                 isNumeric(instruction.operands[1])) {
                 const std::uint8_t left =
@@ -1910,14 +2208,14 @@ private:
                     loadXmmOperand(instruction.operands[1], 1);
                 convertXmmToSignedInteger(RAX, left);
                 convertXmmToSignedInteger(R10, right);
-                if (op == "bitand") binary(0x21, RAX, R10);
-                else if (op == "bitor") binary(0x09, RAX, R10);
-                else if (op == "bitxor") binary(0x31, RAX, R10);
+                if (op == Opcode::BitAnd) binary(0x21, RAX, R10);
+                else if (op == Opcode::BitOr) binary(0x09, RAX, R10);
+                else if (op == Opcode::BitXor) binary(0x31, RAX, R10);
                 else {
                     movReg(RCX, R10);
-                    rex(true, op == "shl" ? 4 : 7, RAX);
+                    rex(true, op == Opcode::ShiftLeft ? 4 : 7, RAX);
                     emit8(0xD3);
-                    modrm(3, op == "shl" ? 4 : 7, RAX);
+                    modrm(3, op == Opcode::ShiftLeft ? 4 : 7, RAX);
                 }
                 const auto allocated =
                     xmmRegisters_.find(instruction.result);
@@ -1933,10 +2231,10 @@ private:
             }
             if (isNumeric(instruction.operands[0]) &&
                 isNumeric(instruction.operands[1]) &&
-                (op == "add" || op == "sub" || op == "mul" || op == "div")) {
+                (op == Opcode::Add || op == Opcode::Sub || op == Opcode::Mul || op == Opcode::Div)) {
                 const std::uint8_t opcode =
-                    op == "add" ? 0x58 : op == "sub" ? 0x5C :
-                    op == "mul" ? 0x59 : 0x5E;
+                    op == Opcode::Add ? 0x58 : op == Opcode::Sub ? 0x5C :
+                    op == Opcode::Mul ? 0x59 : 0x5E;
                 if (emitAllocatedXmmBinary(instruction, opcode)) return;
                 loadXmmValue(instruction.operands[0], 0);
                 loadXmmValue(instruction.operands[1], 1);
@@ -1944,28 +2242,28 @@ private:
                 storeXmmResult(instruction, 0);
                 return;
             }
-            if (op == "mod" && isNumeric(instruction.operands[0]) &&
+            if (op == Opcode::Mod && isNumeric(instruction.operands[0]) &&
                 isNumeric(instruction.operands[1])) {
                 emitFloatingRemainder(instruction, functionName);
                 return;
             }
             loadValue(instruction.operands[0], RAX);
             loadValue(instruction.operands[1], R10);
-            if (op == "add") binary(0x01, RAX, R10);
-            else if (op == "sub") binary(0x29, RAX, R10);
-            else if (op == "mul") imul(RAX, R10);
-            else if (op == "div" || op == "mod") {
+            if (op == Opcode::Add) binary(0x01, RAX, R10);
+            else if (op == Opcode::Sub) binary(0x29, RAX, R10);
+            else if (op == Opcode::Mul) imul(RAX, R10);
+            else if (op == Opcode::Div || op == Opcode::Mod) {
                 emit8(0x48); emit8(0x99);
                 rex(true, 7, R10); emit8(0xF7); modrm(3, 7, R10);
-                if (op == "mod") movReg(RAX, RDX);
-            } else if (op == "bitand" || op == "and") binary(0x21, RAX, R10);
-            else if (op == "bitor" || op == "or") binary(0x09, RAX, R10);
-            else if (op == "bitxor") binary(0x31, RAX, R10);
-            else if (op == "shl" || op == "shr") {
+                if (op == Opcode::Mod) movReg(RAX, RDX);
+            } else if (op == Opcode::BitAnd || op == Opcode::And) binary(0x21, RAX, R10);
+            else if (op == Opcode::BitOr || op == Opcode::Or) binary(0x09, RAX, R10);
+            else if (op == Opcode::BitXor) binary(0x31, RAX, R10);
+            else if (op == Opcode::ShiftLeft || op == Opcode::ShiftRight) {
                 movReg(RCX, R10);
-                rex(true, op == "shl" ? 4 : 7, RAX);
+                rex(true, op == Opcode::ShiftLeft ? 4 : 7, RAX);
                 emit8(0xD3);
-                modrm(3, op == "shl" ? 4 : 7, RAX);
+                modrm(3, op == Opcode::ShiftLeft ? 4 : 7, RAX);
             } else {
                 cmp(RAX, R10);
                 setCondition(comparisonCondition(op));
@@ -1973,13 +2271,13 @@ private:
             storeResult(instruction);
             return;
         }
-        if (op == "pos" || op == "neg" || op == "not" || op == "bitnot") {
+        if (op == Opcode::Pos || op == Opcode::Neg || op == Opcode::Not || op == Opcode::BitNot) {
             requireOperands(instruction, 1);
             if (inferredType(instruction.operands[0]) == "unknown") {
                 throw std::runtime_error(
                     "native backend: operations on unknown values are unsupported");
             }
-            if ((op == "pos" || op == "neg") &&
+            if ((op == Opcode::Pos || op == Opcode::Neg) &&
                 isNumeric(instruction.operands[0])) {
                 const auto allocated =
                     xmmRegisters_.find(instruction.result);
@@ -1992,7 +2290,7 @@ private:
                 if (source != destination) {
                     xmmMove(destination, source);
                 }
-                if (op == "neg") {
+                if (op == Opcode::Neg) {
                     gprMoveFromXmm(RAX, destination);
                     movImm(R10, 0x8000000000000000ULL);
                     binary(0x31, RAX, R10);
@@ -2003,7 +2301,7 @@ private:
                 }
                 return;
             }
-            if (op == "bitnot" && isNumeric(instruction.operands[0])) {
+            if (op == Opcode::BitNot && isNumeric(instruction.operands[0])) {
                 const std::uint8_t source =
                     loadXmmOperand(instruction.operands[0], 0);
                 convertXmmToSignedInteger(RAX, source);
@@ -2021,52 +2319,52 @@ private:
                 return;
             }
             loadValue(instruction.operands[0], RAX);
-            if (op == "neg") {
+            if (op == Opcode::Neg) {
                 emit8(0x48); emit8(0xF7); emit8(0xD8);
-            } else if (op == "not") {
+            } else if (op == Opcode::Not) {
                 emit8(0x48); emit8(0x83); emit8(0xF0); emit8(1);
-            } else if (op == "bitnot") {
+            } else if (op == Opcode::BitNot) {
                 emit8(0x48); emit8(0xF7); emit8(0xD0);
             }
             storeResult(instruction);
             return;
         }
-        if (op == "pre_inc" || op == "post_inc" || op == "pre_dec" || op == "post_dec" || op == "dec") {
+        if (op == Opcode::PreInc || op == Opcode::PostInc || op == Opcode::PreDec || op == Opcode::PostDec || op == Opcode::Dec) {
             requireOperands(instruction, 1);
             if (inferredType(instruction.operands[0]) == "unknown") {
                 throw std::runtime_error(
                     "native backend: operations on unknown values are unsupported");
             }
             if (isNumeric(instruction.operands[0])) {
-                const bool post = op == "post_inc" || op == "post_dec";
-                const bool decrement = op == "pre_dec" || op == "post_dec" || op == "dec";
+                const bool post = op == Opcode::PostInc || op == Opcode::PostDec;
+                const bool decrement = op == Opcode::PreDec || op == Opcode::PostDec || op == Opcode::Dec;
                 loadXmmVariable(instruction.operands[0].name, 0);
                 if (post) storeXmmResult(instruction, 0);
                 movImm(RAX, std::bit_cast<std::uint64_t>(1.0));
                 xmmMoveFromGpr(1, RAX);
                 xmmBinary(decrement ? 0x5C : 0x58, 0, 1);
                 storeXmmVariable(instruction.operands[0].name, 0);
-                if (!post && op != "dec") storeXmmResult(instruction, 0);
+                if (!post && op != Opcode::Dec) storeXmmResult(instruction, 0);
                 return;
             }
             loadVariable(instruction.operands[0].name, RAX);
-            if (op == "post_inc" || op == "post_dec") movReg(R10, RAX);
+            if (op == Opcode::PostInc || op == Opcode::PostDec) movReg(R10, RAX);
             emit8(0x48); emit8(0xFF);
-            modrm(3, (op == "pre_dec" || op == "post_dec" || op == "dec") ? 1 : 0, RAX);
+            modrm(3, (op == Opcode::PreDec || op == Opcode::PostDec || op == Opcode::Dec) ? 1 : 0, RAX);
             storeVariable(instruction.operands[0].name, RAX);
-            if (op == "pre_inc" || op == "pre_dec" || op == "post_inc" || op == "post_dec") {
-                storeResult(instruction, (op == "post_inc" || op == "post_dec") ? R10 : RAX);
+            if (op == Opcode::PreInc || op == Opcode::PreDec || op == Opcode::PostInc || op == Opcode::PostDec) {
+                storeResult(instruction, (op == Opcode::PostInc || op == Opcode::PostDec) ? R10 : RAX);
             }
             return;
         }
-        if (op.ends_with("_assign")) {
+        if (zplus::ir::isCompoundAssignmentOpcode(op)) {
             requireOperands(instruction, 2);
             if (inferredType(instruction.operands[0]) == "unknown" ||
                 inferredType(instruction.operands[1]) == "unknown") {
                 throw std::runtime_error(
                     "native backend: operations on unknown values are unsupported");
             }
-            if (op == "add_assign" &&
+            if (op == Opcode::AddAssign &&
                 (isStringValue(instruction.operands[0]) ||
                  isStringValue(instruction.operands[1]))) {
                 if (!windowsAbi_ || !isStringValue(instruction.operands[0]) ||
@@ -2083,43 +2381,43 @@ private:
                 emitExceptionDispatch(functionName);
                 return;
             }
-            if ((op == "add_assign" || op == "sub_assign" ||
-                 op == "mul_assign" || op == "div_assign") &&
+            if ((op == Opcode::AddAssign || op == Opcode::SubAssign ||
+                 op == Opcode::MulAssign || op == Opcode::DivAssign) &&
                 isNumeric(instruction.operands[0]) &&
                 isNumeric(instruction.operands[1])) {
                 loadXmmVariable(instruction.operands[0].name, 0);
                 const std::uint8_t right =
                     loadXmmOperand(instruction.operands[1], 1);
                 const std::uint8_t opcode =
-                    op == "add_assign" ? 0x58 : op == "sub_assign" ? 0x5C :
-                    op == "mul_assign" ? 0x59 : 0x5E;
+                    op == Opcode::AddAssign ? 0x58 : op == Opcode::SubAssign ? 0x5C :
+                    op == Opcode::MulAssign ? 0x59 : 0x5E;
                 xmmBinary(opcode, 0, right);
                 storeXmmVariable(instruction.operands[0].name, 0);
                 return;
             }
-            if (op == "mod_assign" &&
+            if (op == Opcode::ModAssign &&
                 isNumeric(instruction.operands[0]) &&
                 isNumeric(instruction.operands[1])) {
                 emitFloatingRemainder(instruction, functionName);
                 return;
             }
-            if ((op == "and_assign" || op == "or_assign" ||
-                 op == "xor_assign" || op == "shl_assign" ||
-                 op == "shr_assign") &&
+            if ((op == Opcode::AndAssign || op == Opcode::OrAssign ||
+                 op == Opcode::XorAssign || op == Opcode::ShiftLeftAssign ||
+                 op == Opcode::ShiftRightAssign) &&
                 isNumeric(instruction.operands[0]) &&
                 isNumeric(instruction.operands[1])) {
                 loadXmmVariable(instruction.operands[0].name, 0);
                 loadXmmValue(instruction.operands[1], 1);
                 convertXmmToSignedInteger(RAX, 0);
                 convertXmmToSignedInteger(R10, 1);
-                if (op == "and_assign") binary(0x21, RAX, R10);
-                else if (op == "or_assign") binary(0x09, RAX, R10);
-                else if (op == "xor_assign") binary(0x31, RAX, R10);
+                if (op == Opcode::AndAssign) binary(0x21, RAX, R10);
+                else if (op == Opcode::OrAssign) binary(0x09, RAX, R10);
+                else if (op == Opcode::XorAssign) binary(0x31, RAX, R10);
                 else {
                     movReg(RCX, R10);
-                    rex(true, op == "shl_assign" ? 4 : 7, RAX);
+                    rex(true, op == Opcode::ShiftLeftAssign ? 4 : 7, RAX);
                     emit8(0xD3);
-                    modrm(3, op == "shl_assign" ? 4 : 7, RAX);
+                    modrm(3, op == Opcode::ShiftLeftAssign ? 4 : 7, RAX);
                 }
                 convertSignedIntegerToXmm(0, RAX);
                 storeXmmVariable(instruction.operands[0].name, 0);
@@ -2127,33 +2425,111 @@ private:
             }
             loadVariable(instruction.operands[0].name, RAX);
             loadValue(instruction.operands[1], R10);
-            if (op == "add_assign") binary(0x01, RAX, R10);
-            else if (op == "sub_assign") binary(0x29, RAX, R10);
-            else if (op == "mul_assign") imul(RAX, R10);
-            else if (op == "div_assign" || op == "mod_assign") {
+            if (op == Opcode::AddAssign) binary(0x01, RAX, R10);
+            else if (op == Opcode::SubAssign) binary(0x29, RAX, R10);
+            else if (op == Opcode::MulAssign) imul(RAX, R10);
+            else if (op == Opcode::DivAssign || op == Opcode::ModAssign) {
                 emit8(0x48); emit8(0x99);
                 rex(true, 7, R10); emit8(0xF7); modrm(3, 7, R10);
-                if (op == "mod_assign") movReg(RAX, RDX);
-            } else if (op == "and_assign") binary(0x21, RAX, R10);
-            else if (op == "or_assign") binary(0x09, RAX, R10);
-            else if (op == "xor_assign") binary(0x31, RAX, R10);
-            else if (op == "shl_assign" || op == "shr_assign") {
+                if (op == Opcode::ModAssign) movReg(RAX, RDX);
+            } else if (op == Opcode::AndAssign) binary(0x21, RAX, R10);
+            else if (op == Opcode::OrAssign) binary(0x09, RAX, R10);
+            else if (op == Opcode::XorAssign) binary(0x31, RAX, R10);
+            else if (op == Opcode::ShiftLeftAssign || op == Opcode::ShiftRightAssign) {
                 movReg(RCX, R10);
-                rex(true, op == "shl_assign" ? 4 : 7, RAX);
+                rex(true, op == Opcode::ShiftLeftAssign ? 4 : 7, RAX);
                 emit8(0xD3);
-                modrm(3, op == "shl_assign" ? 4 : 7, RAX);
+                modrm(3, op == Opcode::ShiftLeftAssign ? 4 : 7, RAX);
             } else {
-                throw std::runtime_error("native backend: unsupported IR opcode '" + op + "'");
+                throw std::runtime_error(
+                    "native backend: unsupported IR opcode '" +
+                    std::string(zplus::ir::opcodeToString(op)) + "'");
             }
             storeVariable(instruction.operands[0].name, RAX);
             return;
         }
-        if (op == "call") {
+        if (op == Opcode::FunctionRef) {
+            requireOperands(instruction, 1);
+            if (instruction.operands[0].name.starts_with("__zp_lambda_")) {
+                throw std::runtime_error(
+                    "native backend: lambda values are not implemented");
+            }
+            const std::size_t functionIndex =
+                [&]() -> std::size_t {
+                    for (std::size_t index = 0;
+                         index < module_.functions.size(); ++index) {
+                        if (module_.functions[index].name ==
+                            instruction.operands[0].name) {
+                            return index;
+                        }
+                    }
+                    throw std::runtime_error(
+                        "native backend: unknown function reference '" +
+                        instruction.operands[0].name + "'");
+                }();
+            movImm(RAX, static_cast<std::int64_t>(functionIndex));
+            storeResult(instruction);
+            return;
+        }
+        if (op == Opcode::ClosureCreate) {
+            if (!windowsAbi_) {
+                throw std::runtime_error(
+                    "native backend: closures require the Windows x64 managed runtime");
+            }
+            if (instruction.scopeDepth > 0) {
+                throw std::runtime_error(
+                    "native backend: closures in nested scopes are unsupported");
+            }
+            requireOperands(instruction, 1);
+            const auto target = std::find_if(
+                module_.functions.begin(), module_.functions.end(),
+                [&instruction](const Function& candidate) {
+                    return candidate.name == instruction.operands[0].name;
+                });
+            if (target == module_.functions.end() ||
+                !target->name.starts_with("__zp_lambda_")) {
+                throw std::runtime_error(
+                    "native backend: closure IR references an invalid lambda function");
+            }
+            const std::size_t captureCount = instruction.operands.size() - 1;
+            if (target->requiredParameterCount > target->parameters.size() ||
+                captureCount != target->parameters.size() -
+                    target->requiredParameterCount) {
+                throw std::runtime_error(
+                    "native backend: closure capture layout does not match its lambda");
+            }
+            if (captureCount != 0) {
+                for (std::size_t index = 0; index < captureCount; ++index) {
+                    loadValue(instruction.operands[index + 1], RAX);
+                    const std::string scratchName =
+                        std::string(kClosureCaptureScratchPrefix) +
+                        std::to_string(index);
+                    movStore(slot(scratchName), RAX);
+                }
+                leaRbp(
+                    RDX,
+                    slot(std::string(kClosureCaptureScratchPrefix) + "0"));
+            } else {
+                movImm(RDX, 0);
+            }
+            const std::size_t functionIndex =
+                static_cast<std::size_t>(
+                    std::distance(module_.functions.begin(), target));
+            movImm(RCX, static_cast<std::int64_t>(functionIndex));
+            movImm(R8, static_cast<std::int64_t>(captureCount));
+            emitImportCall("zpg_closureCreate", "zgraphics_runtime.dll");
+            usesManagedMemory_ = true;
+            usesZGraphicsRuntime_ = true;
+            storeResult(instruction);
+            emitExceptionDispatch(functionName);
+            return;
+        }
+        if (op == Opcode::Call) {
             emitCallInstruction(instruction, functionName);
             emitExceptionDispatch(functionName);
             return;
         }
-        if (op == "array") {
+        if (op == Opcode::Array) {
             if (!windowsAbi_) {
                 throw std::runtime_error(
                     "native backend: managed arrays require the Windows x64 runtime");
@@ -2177,7 +2553,7 @@ private:
             emitExceptionDispatch(functionName);
             return;
         }
-        if (op == "index") {
+        if (op == Opcode::Index) {
             requireOperands(instruction, 2);
             if (instruction.operands.size() != 2) {
                 throw std::runtime_error("native backend: malformed array index IR");
@@ -2194,7 +2570,7 @@ private:
             emitExceptionDispatch(functionName);
             return;
         }
-        if (op == "index_store") {
+        if (op == Opcode::IndexStore) {
             requireOperands(instruction, 3);
             if (instruction.operands.size() != 3) {
                 throw std::runtime_error("native backend: malformed indexed assignment IR");
@@ -2211,7 +2587,7 @@ private:
             emitExceptionDispatch(functionName);
             return;
         }
-        if (op == "select") {
+        if (op == Opcode::Select) {
             requireOperands(instruction, 3);
             const std::string falseLabel = "__select_false_" + std::to_string(uniqueLabel_++);
             const std::string endLabel = "__select_end_" + std::to_string(uniqueLabel_++);
@@ -2226,12 +2602,12 @@ private:
             storeResult(instruction);
             return;
         }
-        if (op == "br") {
+        if (op == Opcode::Branch) {
             requireOperands(instruction, 1);
             emitJump(0xFF, blockLabel(functionName, instruction.operands[0].name));
             return;
         }
-        if (op == "condbr") {
+        if (op == Opcode::ConditionalBranch) {
             requireOperands(instruction, 3);
             loadValue(instruction.operands[0], RAX);
             testRax();
@@ -2239,7 +2615,7 @@ private:
             emitJump(0xFF, blockLabel(functionName, instruction.operands[2].name));
             return;
         }
-        if (op == "switch") {
+        if (op == Opcode::Switch) {
             requireOperands(instruction, 2);
             if (instruction.operands.size() % 2 != 0) {
                 throw std::runtime_error("native backend: malformed switch IR");
@@ -2253,7 +2629,7 @@ private:
             emitJump(0xFF, blockLabel(functionName, instruction.operands.back().name));
             return;
         }
-        if (op == "ret") {
+        if (op == Opcode::Ret) {
             const Function* currentFunction = module_.findFunction(functionName);
             const bool numericReturn =
                 currentFunction &&
@@ -2281,7 +2657,8 @@ private:
             emit8(0xC3);
             return;
         }
-        throw std::runtime_error("native backend: unsupported IR opcode '" + op +
+        throw std::runtime_error("native backend: unsupported IR opcode '" +
+                                 std::string(zplus::ir::opcodeToString(op)) +
                                  "' in function '" + functionName + "'");
     }
 
@@ -2322,9 +2699,20 @@ private:
             valueTypes_.try_emplace(name, type);
             if (type == "unknown") dynamicValues_.insert(name);
         }
+        bool hasLambdaFunction = false;
+        std::size_t maximumLambdaCaptures = 0;
+        for (const Function& candidate : module_.functions) {
+            if (!candidate.name.starts_with("__zp_lambda_")) continue;
+            hasLambdaFunction = true;
+            if (candidate.parameters.size() >= candidate.requiredParameterCount) {
+                maximumLambdaCaptures = std::max(
+                    maximumLambdaCaptures,
+                    candidate.parameters.size() - candidate.requiredParameterCount);
+            }
+        }
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
-                if (instruction.opcode == "scope_push" &&
+                if (instruction.opcode() == Opcode::ScopePush &&
                     !instruction.scopeId.empty()) {
                     scopeDepths_[instruction.scopeId] = instruction.scopeDepth;
                 }
@@ -2339,7 +2727,7 @@ private:
                             zplus::semantic::typeName(operand.type));
                     }
                 }
-                if (instruction.opcode == "alloc" && !instruction.operands.empty()) {
+                if (instruction.opcode() == Opcode::Alloc && !instruction.operands.empty()) {
                     if (instruction.operands[0].type.kind == TypeKind::Unknown) {
                         valueTypes_.try_emplace(instruction.operands[0].name, "unknown");
                         dynamicValues_.insert(instruction.operands[0].name);
@@ -2361,7 +2749,7 @@ private:
                             zplus::semantic::typeName(instruction.resultType));
                     }
                 }
-                if (windowsAbi_ && instruction.opcode == "struct_new") {
+                if (windowsAbi_ && instruction.opcode() == Opcode::StructNew) {
                     if (instruction.operands.size() > 1) {
                         const std::size_t fieldCount =
                             instruction.operands.size() - 1;
@@ -2378,8 +2766,8 @@ private:
                     }
                 }
                 if (windowsAbi_ &&
-                    (instruction.opcode == "call" ||
-                     instruction.opcode == "defer_push") &&
+                    (instruction.opcode() == Opcode::Call ||
+                     instruction.opcode() == Opcode::DeferPush) &&
                     instruction.operands.size() > 5) {
                     const std::size_t argumentCount = instruction.operands.size() - 1;
                     if (argumentCount > 32) {
@@ -2390,8 +2778,8 @@ private:
                         32 + (argumentCount - 4) * sizeof(std::uint64_t));
                 }
                 if (!windowsAbi_ &&
-                    (instruction.opcode == "call" ||
-                     instruction.opcode == "defer_push")) {
+                    (instruction.opcode() == Opcode::Call ||
+                     instruction.opcode() == Opcode::DeferPush)) {
                     const std::size_t argumentCount =
                         instruction.operands.empty()
                             ? 0
@@ -2423,7 +2811,7 @@ private:
                         outgoingStackSize,
                         alignTo(stackArgumentCount * sizeof(std::uint64_t), 16));
                 }
-                if (windowsAbi_ && instruction.opcode == "array") {
+                if (windowsAbi_ && instruction.opcode() == Opcode::Array) {
                     if (instruction.operands.size() >
                         (static_cast<std::size_t>(
                              std::numeric_limits<std::int32_t>::max()) - 32) /
@@ -2439,7 +2827,7 @@ private:
         }
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
-                if (instruction.opcode == "try_push" &&
+                if (instruction.opcode() == Opcode::TryPush &&
                     instruction.operands.size() == 2) {
                     const std::string& label = instruction.operands[0].name;
                     const std::string& binding = instruction.operands[1].name;
@@ -2457,6 +2845,8 @@ private:
                     handler.scopeDepth = instruction.handlerScopeDepth;
                     allocateSlot(handler.previousHandlerSlot);
                     allocateSlot(handler.caughtExceptionSlot);
+                    valueTypes_[handler.caughtExceptionSlot] = "string";
+                    stringSlots_.insert(handler.caughtExceptionSlot);
                     handlerSites_.insert_or_assign(label, std::move(handler));
                 }
             }
@@ -2469,7 +2859,7 @@ private:
             bool inferred = false;
             for (const auto& block : function.blocks) {
                 for (const auto& instruction : block.instructions) {
-                    if (instruction.opcode == "array" && !instruction.result.empty() &&
+                    if (instruction.opcode() == Opcode::Array && !instruction.result.empty() &&
                         !instruction.operands.empty()) {
                         std::string elementType;
                         bool compatible = true;
@@ -2490,16 +2880,16 @@ private:
                                 instruction.result, elementType + "[]");
                         }
                     } else if (!instruction.result.empty() &&
-                               (instruction.opcode == "add" ||
-                                instruction.opcode == "sub" ||
-                                instruction.opcode == "mul" ||
-                                instruction.opcode == "div" ||
-                                instruction.opcode == "mod" ||
-                                instruction.opcode == "bitand" ||
-                                instruction.opcode == "bitor" ||
-                                instruction.opcode == "bitxor" ||
-                                instruction.opcode == "shl" ||
-                                instruction.opcode == "shr") &&
+                               (instruction.opcode() == Opcode::Add ||
+                                instruction.opcode() == Opcode::Sub ||
+                                instruction.opcode() == Opcode::Mul ||
+                                instruction.opcode() == Opcode::Div ||
+                                instruction.opcode() == Opcode::Mod ||
+                                instruction.opcode() == Opcode::BitAnd ||
+                                instruction.opcode() == Opcode::BitOr ||
+                                instruction.opcode() == Opcode::BitXor ||
+                                instruction.opcode() == Opcode::ShiftLeft ||
+                                instruction.opcode() == Opcode::ShiftRight) &&
                                instruction.operands.size() == 2 &&
                                !isStringValue(instruction.operands[0]) &&
                                !isStringValue(instruction.operands[1]) &&
@@ -2507,51 +2897,51 @@ private:
                                isNumeric(instruction.operands[1])) {
                         inferred |= setInferredType(instruction.result, "number");
                     } else if (!instruction.result.empty() &&
-                               (instruction.opcode == "neg" ||
-                                instruction.opcode == "pos" ||
-                                instruction.opcode == "bitnot" ||
-                                instruction.opcode == "pre_inc" ||
-                                instruction.opcode == "post_inc" ||
-                                instruction.opcode == "pre_dec" ||
-                                instruction.opcode == "post_dec" ||
-                                instruction.opcode == "dec" ||
-                                instruction.opcode.ends_with("_assign")) &&
+                               (instruction.opcode() == Opcode::Neg ||
+                                instruction.opcode() == Opcode::Pos ||
+                                instruction.opcode() == Opcode::BitNot ||
+                                instruction.opcode() == Opcode::PreInc ||
+                                instruction.opcode() == Opcode::PostInc ||
+                                instruction.opcode() == Opcode::PreDec ||
+                                instruction.opcode() == Opcode::PostDec ||
+                                instruction.opcode() == Opcode::Dec ||
+                                zplus::ir::isCompoundAssignmentOpcode(instruction.opcode())) &&
                                !instruction.operands.empty() &&
-                               (instruction.opcode.ends_with("_assign")
+                               (zplus::ir::isCompoundAssignmentOpcode(instruction.opcode())
                                     ? isNumeric(instruction.operands[0])
                                     : isNumeric(instruction.operands[0]))) {
                         inferred |= setInferredType(instruction.result, "number");
                     } else if (!instruction.result.empty() &&
-                               instruction.opcode.starts_with("cmp_")) {
+                               zplus::ir::isComparisonOpcode(instruction.opcode())) {
                         inferred |= setInferredType(instruction.result, "bool");
-                    } else if (instruction.opcode == "index" &&
+                    } else if (instruction.opcode() == Opcode::Index &&
                                instruction.operands.size() == 2) {
                         inferred |= setInferredType(
                             instruction.result,
                             arrayElementType(inferredType(instruction.operands[0])));
-                    } else if ((instruction.opcode == "mov" ||
-                                instruction.opcode == "load") &&
+                    } else if ((instruction.opcode() == Opcode::Move ||
+                                instruction.opcode() == Opcode::Load) &&
                                !instruction.result.empty() &&
                                !instruction.operands.empty()) {
                         inferred |= setInferredType(
                             instruction.result, inferredType(instruction.operands[0]));
-                    } else if (instruction.opcode == "add" &&
+                    } else if (instruction.opcode() == Opcode::Add &&
                                !instruction.result.empty() &&
                                instruction.operands.size() == 2 &&
                                (isStringValue(instruction.operands[0]) ||
                                 isStringValue(instruction.operands[1]))) {
                         inferred |= setInferredType(instruction.result, "string");
-                    } else if (instruction.opcode == "select" &&
+                    } else if (instruction.opcode() == Opcode::Select &&
                                instruction.operands.size() == 3) {
                         const std::string trueType = inferredType(instruction.operands[1]);
                         if (trueType == inferredType(instruction.operands[2])) {
                             inferred |= setInferredType(instruction.result, trueType);
                         }
-                    } else if (instruction.opcode == "struct_new" &&
+                    } else if (instruction.opcode() == Opcode::StructNew &&
                                !instruction.operands.empty()) {
                         inferred |= setInferredType(
                             instruction.result, instruction.operands[0].name);
-                    } else if (instruction.opcode == "member" &&
+                    } else if (instruction.opcode() == Opcode::Member &&
                                instruction.operands.size() == 2) {
                         if (errorBindings_.contains(
                                 instruction.operands[0].name) &&
@@ -2571,7 +2961,7 @@ private:
                                     zplus::semantic::typeName(field->type));
                             }
                         }
-                    } else if (instruction.opcode == "store" &&
+                    } else if (instruction.opcode() == Opcode::Store &&
                                instruction.operands.size() == 2) {
                         const std::string& target = instruction.operands[0].name;
                         const std::string type = inferredType(instruction.operands[1]);
@@ -2586,7 +2976,7 @@ private:
                         } else {
                             inferred |= setInferredType(target, type);
                         }
-                    } else if (instruction.opcode == "call" &&
+                    } else if (instruction.opcode() == Opcode::Call &&
                                !instruction.result.empty() &&
                                !instruction.operands.empty()) {
                         if (const Function* target =
@@ -2637,14 +3027,47 @@ private:
                 }
             }
         }
+        bool hasDynamicFunctionCall = false;
+        std::size_t maximumClosureCaptures = 0;
+        for (const auto& block : function.blocks) {
+            for (const Instruction& instruction : block.instructions) {
+                if (instruction.opcode() == Opcode::ClosureCreate) {
+                    maximumClosureCaptures = std::max(
+                        maximumClosureCaptures,
+                        instruction.operands.size() > 0
+                            ? instruction.operands.size() - 1
+                            : 0);
+                }
+                if (instruction.opcode() == Opcode::Call &&
+                    !instruction.operands.empty() && hasLambdaFunction &&
+                    !module_.findFunction(instruction.operands.front().name)) {
+                    hasDynamicFunctionCall = true;
+                }
+            }
+        }
+        if (hasDynamicFunctionCall) {
+            allocateSlot(kFunctionValueSlot);
+            allocateSlot(kFunctionIndexSlot);
+            valueTypes_[kFunctionValueSlot] = "function";
+            valueTypes_[kFunctionIndexSlot] = "unknown";
+            maximumClosureCaptures =
+                std::max(maximumClosureCaptures, maximumLambdaCaptures);
+        }
+        for (std::size_t index = maximumClosureCaptures; index-- > 0;) {
+            const std::string scratchName =
+                std::string(kClosureCaptureScratchPrefix) +
+                std::to_string(index);
+            allocateSlot(scratchName);
+            valueTypes_[scratchName] = "unknown";
+        }
         const bool usesRemainder = std::any_of(
             function.blocks.begin(), function.blocks.end(),
             [](const BasicBlock& block) {
                 return std::any_of(
                     block.instructions.begin(), block.instructions.end(),
                     [](const Instruction& instruction) {
-                        return instruction.opcode == "mod" ||
-                            instruction.opcode == "mod_assign";
+                        return instruction.opcode() == Opcode::Mod ||
+                            instruction.opcode() == Opcode::ModAssign;
                     });
             });
         if (usesRemainder) {
@@ -2657,10 +3080,14 @@ private:
         allocateSlot(kActiveHandlerSlot);
         allocateSlot(kCleanupOriginalSlot);
         allocateSlot(kCleanupFirstSlot);
+        valueTypes_[kCleanupOriginalSlot] = "string";
+        valueTypes_[kCleanupFirstSlot] = "string";
+        stringSlots_.insert(kCleanupOriginalSlot);
+        stringSlots_.insert(kCleanupFirstSlot);
         std::size_t deferSequence = 0;
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
-                if (instruction.opcode != "defer_push") continue;
+                if (instruction.opcode() != Opcode::DeferPush) continue;
                 if (instruction.siteId.empty() || instruction.scopeId.empty() ||
                     instruction.operands.empty()) {
                     throw std::runtime_error(
@@ -2710,6 +3137,11 @@ private:
     }
 
     void identifyManagedMemoryUse() {
+        const bool hasLambdaFunction = std::any_of(
+            module_.functions.begin(), module_.functions.end(),
+            [](const Function& function) {
+                return function.name.starts_with("__zp_lambda_");
+            });
         for (std::size_t pass = 0; pass <= module_.functions.size(); ++pass) {
             const auto previousGlobalTypes = globalTypes_;
             for (const auto& function : module_.functions) {
@@ -2721,14 +3153,23 @@ private:
             prepareFunction(function);
             for (const auto& block : function.blocks) {
                 for (const auto& instruction : block.instructions) {
-                    if (instruction.opcode == "array" ||
-                        instruction.opcode == "index" ||
-                        instruction.opcode == "index_store") {
+                    if (instruction.opcode() == Opcode::Array ||
+                        instruction.opcode() == Opcode::Index ||
+                        instruction.opcode() == Opcode::IndexStore) {
                         usesManagedMemory_ = true;
                     }
-                    if (instruction.opcode == "call" &&
+                    if (instruction.opcode() == Opcode::ClosureCreate) {
+                        usesManagedMemory_ = true;
+                        usesZGraphicsRuntime_ = true;
+                    }
+                    if (instruction.opcode() == Opcode::Call &&
                         !instruction.operands.empty()) {
                         const std::string& callee = instruction.operands[0].name;
+                        if (hasLambdaFunction &&
+                            !module_.findFunction(callee)) {
+                            usesManagedMemory_ = true;
+                            usesZGraphicsRuntime_ = true;
+                        }
                         if ((callee == "say" || callee == "printz" || callee == "printm") &&
                             std::any_of(
                                 instruction.operands.begin() + 1,
@@ -2743,6 +3184,7 @@ private:
                             callee.rfind("__zhttp_", 0) == 0 ||
                             callee.rfind("__zweb_", 0) == 0 ||
                             callee.rfind("__zsqlite_", 0) == 0 ||
+                            callee.rfind("__zdata_", 0) == 0 ||
                             callee == "__zplus_stringConcat" ||
                             callee == "push" || callee == "pop" ||
                             callee == "clear" || callee == "insert" ||
@@ -2762,13 +3204,13 @@ private:
                             if (windowsAbi_) usesZGraphicsRuntime_ = true;
                         }
                     }
-                    if (instruction.opcode.starts_with("cmp_") &&
+                    if (zplus::ir::isComparisonOpcode(instruction.opcode()) &&
                         instruction.operands.size() >= 2 &&
                         (isStringValue(instruction.operands[0]) ||
                          isStringValue(instruction.operands[1]))) {
                         usesManagedMemory_ = true;
                     }
-                    if (instruction.opcode == "add" &&
+                    if (instruction.opcode() == Opcode::Add &&
                         instruction.operands.size() >= 2 &&
                         (isStringValue(instruction.operands[0]) ||
                          isStringValue(instruction.operands[1]))) {
@@ -2785,14 +3227,105 @@ private:
                 std::numeric_limits<std::int32_t>::max())) {
             throw std::runtime_error("native backend: managed root frame is too large");
         }
-        leaRbp(RCX, -static_cast<std::int32_t>(slotBytes));
-        movImm(RDX, slots_.size());
+        const std::string rootMask = managedFrameRootMask();
+        const std::size_t maskOffset = addString(rootMask);
         if (windowsAbi_) {
-            emitImportCall("zpg_pushRoots", "zgraphics_runtime.dll");
+            leaRbp(RCX, -static_cast<std::int32_t>(slotBytes));
+            leaRip(RDX, maskOffset);
+            movImm(R8, slots_.size());
+            emitImportCall("zpg_pushRootsMasked", "zgraphics_runtime.dll");
         } else {
-            movReg(RDI, RCX);
-            movReg(RSI, RDX);
-            emitImportCall("zpi_push_roots", "libzplus_input_runtime.so");
+            leaRbp(RDI, -static_cast<std::int32_t>(slotBytes));
+            leaRip(RSI, maskOffset);
+            movImm(RDX, slots_.size());
+            emitImportCall("zpi_push_roots_masked", "libzplus_input_runtime.so");
+        }
+    }
+
+    bool isManagedTypeName(const std::string& type) const {
+        return type.empty() || type == "unknown" || type == "string" ||
+            type == "char" || type == "character" || type == "function" ||
+            type.ends_with("[]") ||
+            module_.findStructType(type) != nullptr;
+    }
+
+    bool isManagedRootSlot(const std::string& name) const {
+        if (stringSlots_.contains(name) || name == kCleanupOriginalSlot ||
+            name == kCleanupFirstSlot || name == kPendingExceptionGlobal ||
+            name.starts_with("__zp_defer_arg_") ||
+            name.starts_with("__zp_caught_exception_")) {
+            return true;
+        }
+        if (const auto found = valueTypes_.find(name);
+            found != valueTypes_.end()) {
+            return isManagedTypeName(found->second);
+        }
+        if (const auto found = globalTypes_.find(name);
+            found != globalTypes_.end()) {
+            return isManagedTypeName(found->second);
+        }
+        return false;
+    }
+
+    bool isManagedGlobalRootSlot(const std::string& name) const {
+        if (name == kPendingExceptionGlobal) return true;
+        const auto found = globalTypes_.find(name);
+        return found == globalTypes_.end() ||
+            isManagedTypeName(found->second);
+    }
+
+    std::string managedFrameRootMask() const {
+        std::string mask(slots_.size(), '\0');
+        const std::size_t slotBytes = slots_.size() * sizeof(std::uint64_t);
+        for (const auto& [name, displacement] : slots_) {
+            if (!isManagedRootSlot(name)) continue;
+            const std::int64_t indexBytes =
+                static_cast<std::int64_t>(slotBytes) + displacement;
+            if (indexBytes < 0 || indexBytes % sizeof(std::uint64_t) != 0) {
+                throw std::runtime_error(
+                    "native backend: invalid managed root slot layout");
+            }
+            const std::size_t index = static_cast<std::size_t>(
+                indexBytes / sizeof(std::uint64_t));
+            if (index >= mask.size()) {
+                throw std::runtime_error(
+                    "native backend: managed root slot is out of range");
+            }
+            mask[index] = '\1';
+        }
+        return mask;
+    }
+
+    std::string managedGlobalRootMask() const {
+        std::string mask(globalOffsets_.size(), '\0');
+        for (const auto& [name, offset] : globalOffsets_) {
+            if (!isManagedGlobalRootSlot(name)) continue;
+            if (offset % sizeof(std::uint64_t) != 0) {
+                throw std::runtime_error(
+                    "native backend: invalid managed global slot layout");
+            }
+            const std::size_t index = offset / sizeof(std::uint64_t);
+            if (index >= mask.size()) {
+                throw std::runtime_error(
+                    "native backend: managed global slot is out of range");
+            }
+            mask[index] = '\1';
+        }
+        return mask;
+    }
+
+    void emitClearDeadManagedSlots(
+        const zplus::ir::LiveValueSet& liveBefore,
+        const zplus::ir::LiveValueSet& definitions,
+        const zplus::ir::LiveValueSet& liveAfter
+    ) {
+        for (const auto& [name, displacement] : slots_) {
+            if (name.starts_with("__zp_") || liveAfter.contains(name) ||
+                (!liveBefore.contains(name) && !definitions.contains(name)) ||
+                !isManagedRootSlot(name)) {
+                continue;
+            }
+            movStoreZero(displacement);
         }
     }
 
@@ -2807,17 +3340,17 @@ private:
     bool mayClobberXmmTemporaries(
         const Instruction& instruction
     ) const {
-        const std::string& opcode = instruction.opcode;
-        if (opcode == "call" || opcode == "scope_pop" ||
-            opcode == "throw" || opcode == "mod" ||
-            opcode == "mod_assign" || opcode == "array" ||
-            opcode == "index" || opcode == "index_store" ||
-            opcode == "member" || opcode == "member_store" ||
-            opcode == "member_ptr" || opcode == "struct_new" ||
-            opcode == "is") {
+        const Opcode opcode = instruction.opcode();
+        if (opcode == Opcode::Call || opcode == Opcode::ScopePop ||
+            opcode == Opcode::Throw || opcode == Opcode::Mod ||
+            opcode == Opcode::ModAssign || opcode == Opcode::Array ||
+            opcode == Opcode::Index || opcode == Opcode::IndexStore ||
+            opcode == Opcode::Member || opcode == Opcode::MemberStore ||
+            opcode == Opcode::MemberPointer || opcode == Opcode::StructNew ||
+            opcode == Opcode::Is) {
             return true;
         }
-        if ((opcode == "add" || opcode.starts_with("cmp_")) &&
+        if ((opcode == Opcode::Add || zplus::ir::isComparisonOpcode(opcode)) &&
             std::any_of(
                 instruction.operands.begin(), instruction.operands.end(),
                 [this](const Value& operand) {
@@ -2840,11 +3373,11 @@ private:
             resultType->second != "number") {
             return false;
         }
-        const std::string& opcode = instruction.opcode;
+        const Opcode opcode = instruction.opcode();
         const bool binaryNumeric =
-            opcode == "add" || opcode == "sub" || opcode == "mul" ||
-            opcode == "div" || opcode == "bitand" || opcode == "bitor" ||
-            opcode == "bitxor" || opcode == "shl" || opcode == "shr";
+            opcode == Opcode::Add || opcode == Opcode::Sub || opcode == Opcode::Mul ||
+            opcode == Opcode::Div || opcode == Opcode::BitAnd || opcode == Opcode::BitOr ||
+            opcode == Opcode::BitXor || opcode == Opcode::ShiftLeft || opcode == Opcode::ShiftRight;
         if (binaryNumeric) {
             return instruction.operands.size() == 2 &&
                 isNumeric(instruction.operands[0]) &&
@@ -2852,12 +3385,12 @@ private:
                 !isStringValue(instruction.operands[0]) &&
                 !isStringValue(instruction.operands[1]);
         }
-        if (opcode == "neg" || opcode == "pos" ||
-            opcode == "bitnot") {
+        if (opcode == Opcode::Neg || opcode == Opcode::Pos ||
+            opcode == Opcode::BitNot) {
             return instruction.operands.size() == 1 &&
                 isNumeric(instruction.operands.front());
         }
-        if (opcode == "mov") {
+        if (opcode == Opcode::Move) {
             return instruction.operands.size() == 1 &&
                 isNumeric(instruction.operands.front());
         }
@@ -2985,7 +3518,7 @@ private:
         std::unordered_set<std::string> candidates;
         for (const BasicBlock& block : function.blocks) {
             for (const Instruction& instruction : block.instructions) {
-                if (instruction.opcode != "alloc" ||
+                if (instruction.opcode() != Opcode::Alloc ||
                     instruction.operands.empty()) {
                     continue;
                 }
@@ -3013,7 +3546,7 @@ private:
                     }
                     if ((instruction.hasResult() &&
                          instruction.result == name) ||
-                        (instruction.opcode == "store" &&
+                        (instruction.opcode() == Opcode::Store &&
                          !instruction.operands.empty() &&
                          instruction.operands.front().name == name)) {
                         usesName = true;
@@ -3052,10 +3585,14 @@ private:
                 return left.start < right.start ||
                     (left.start == right.start && left.end < right.end);
             });
-        constexpr std::uint8_t registers[] = {6, 7, 8, 9, 10, 11};
+        constexpr std::uint8_t systemVRegisters[] = {6, 7, 8, 9, 10, 11};
         std::vector<ActiveInterval> active;
-        std::vector<std::uint8_t> freeRegisters(
-            std::begin(registers), std::end(registers));
+        std::vector<std::uint8_t> freeRegisters;
+        if (!windowsAbi_) {
+            freeRegisters.assign(
+                std::begin(systemVRegisters),
+                std::end(systemVRegisters));
+        }
         for (const Interval& interval : intervals) {
             for (std::size_t index = active.size(); index-- > 0;) {
                 if (active[index].end < interval.start) {
@@ -3194,7 +3731,24 @@ private:
         if (function.name.empty() || function.blocks.empty()) {
             throw std::runtime_error("native backend: function has no name or entry block");
         }
+        if (windowsAbi_ &&
+            isType(function.returnType, TypeKind::Function) &&
+            std::any_of(
+                function.blocks.begin(), function.blocks.end(),
+                [](const BasicBlock& block) {
+                    return std::any_of(
+                        block.instructions.begin(), block.instructions.end(),
+                        [](const Instruction& instruction) {
+                            return instruction.opcode() ==
+                                Opcode::ClosureCreate;
+                        });
+                })) {
+            throw std::runtime_error(
+                "native backend: returning closures from functions is unsupported");
+        }
         prepareFunction(function);
+        const zplus::ir::FunctionLiveness rootLiveness =
+            zplus::ir::analyzeLiveness(function);
         const std::size_t functionBegin = code_.size();
         functionOffsets_[function.name] = functionBegin;
         emit8(0x55);
@@ -3267,18 +3821,32 @@ private:
             emitManagedFrameEnter();
         }
 
-        for (const auto& block : function.blocks) {
+        for (std::size_t blockIndex = 0;
+             blockIndex < function.blocks.size();
+             ++blockIndex) {
+            const auto& block = function.blocks[blockIndex];
             localLabels_[blockLabel(function.name, block.label)] = code_.size();
             if (const auto handler = handlerSites_.find(block.label);
                 handler != handlerSites_.end()) {
                 emitCatchEntry(handler->second, function.name);
             }
-            for (const auto& instruction : block.instructions) {
-                emitInstruction(instruction, function.name);
+            for (std::size_t instructionIndex = 0;
+                 instructionIndex < block.instructions.size();
+                 ++instructionIndex) {
+                emitInstruction(block.instructions[instructionIndex], function.name);
+                if (usesManagedMemory_) {
+                    const auto& instructionLiveness =
+                        rootLiveness.blocks[blockIndex]
+                            .instructions[instructionIndex];
+                    emitClearDeadManagedSlots(
+                        instructionLiveness.liveBefore,
+                        instructionLiveness.definitions,
+                        instructionLiveness.liveAfter);
+                }
             }
             const Instruction* last = block.lastInstruction();
-            if (!last || (last->opcode != "br" && last->opcode != "condbr" &&
-                          last->opcode != "switch" && last->opcode != "ret")) {
+            if (!last || (last->opcode() != Opcode::Branch && last->opcode() != Opcode::ConditionalBranch &&
+                          last->opcode() != Opcode::Switch && last->opcode() != Opcode::Ret)) {
                 if (usesManagedMemory_) {
                     emitManagedFrameExit();
                 }
@@ -3308,6 +3876,11 @@ private:
                 true
             });
         }
+        image_.functionSymbols.push_back({
+            function.name,
+            functionBegin,
+            code_.size() - functionBegin
+        });
         branchFixups_.clear();
         localLabels_.clear();
     }
@@ -3326,30 +3899,34 @@ private:
             !isType(entry->returnType, TypeKind::Boolean)) {
             throw std::runtime_error("native entry function must return number, boolean, or void");
         }
-
         const std::size_t entryStubBegin = code_.size();
         entryOffset_ = entryStubBegin;
         const std::string uncaughtLabel = "__zp_uncaught_native_exception";
         const std::string entryDoneLabel = "__zp_entry_done";
         if (windowsAbi_) {
             emit8(0x48); emit8(0x83); emit8(0xEC); emit8(40);
-            const bool usesGraphicsRuntime = std::any_of(
-                importFixups_.begin(), importFixups_.end(),
-                [](const auto& fixup) {
-                    return fixup.library == "zgraphics_runtime.dll";
-                });
+            const bool usesGraphicsRuntime = usesGraphicsRuntime_;
             if (usesGraphicsRuntime) {
                 leaRip(RCX, globalOffsets_.at(kPendingExceptionGlobal));
-                emitImportCall("zpg_setExceptionSlot", "zgraphics_runtime.dll");
+                emitImportCall(
+                    runtimeSymbol(RuntimeAbiKind::Exception, true),
+                    "zgraphics_runtime.dll");
             }
             if (usesInputRuntime_) {
                 leaRip(RCX, globalOffsets_.at(kPendingExceptionGlobal));
-                emitImportCall("zpi_set_exception_slot", "zplus_input_runtime.dll");
+                emitImportCall(
+                    runtimeSymbol(RuntimeAbiKind::Exception, false),
+                    "zplus_input_runtime.dll");
             }
             if (usesManagedMemory_ && !globalOffsets_.empty()) {
+                const std::size_t maskOffset =
+                    addString(managedGlobalRootMask());
                 leaRip(RCX, 0);
-                movImm(RDX, globalOffsets_.size());
-                emitImportCall("zpg_pushRoots", "zgraphics_runtime.dll");
+                leaRip(RDX, maskOffset);
+                movImm(R8, globalOffsets_.size());
+                emitImportCall(
+                    runtimeSymbol(RuntimeAbiKind::ManagedRoots, true),
+                    "zgraphics_runtime.dll");
             }
             if (module_.findFunction(zplus::ir::kModuleInitializerName)) {
                 emitCall(zplus::ir::kModuleInitializerName);
@@ -3418,8 +3995,11 @@ private:
             }
             if (usesManagedMemory_ && !globalOffsets_.empty()) {
                 leaRip(RDI, 0);
-                movImm(RSI, globalOffsets_.size());
-                emitImportCall("zpi_push_roots", "libzplus_input_runtime.so");
+                leaRip(RSI, addString(managedGlobalRootMask()));
+                movImm(RDX, globalOffsets_.size());
+                emitImportCall(
+                    runtimeSymbol(RuntimeAbiKind::ManagedRoots, false),
+                    "libzplus_input_runtime.so");
             }
             if (module_.findFunction(zplus::ir::kModuleInitializerName)) {
                 emitCall(zplus::ir::kModuleInitializerName);
@@ -3560,19 +4140,19 @@ private:
     }
 
     void patchRelative(std::size_t displacementOffset, std::size_t targetOffset) {
-        const auto delta = static_cast<std::int64_t>(targetOffset) -
-                           static_cast<std::int64_t>(displacementOffset + 4);
-        if (delta < std::numeric_limits<std::int32_t>::min() ||
-            delta > std::numeric_limits<std::int32_t>::max()) {
-            throw std::runtime_error("native backend: relative branch out of range");
-        }
-        code_.patch32(displacementOffset, static_cast<std::int32_t>(delta));
+        X64Encoder encoder(code_);
+        encoder.patchRel32(displacementOffset, targetOffset);
     }
 
     void resolveFunctionCalls() {
         for (const auto& fixup : callFixups_) {
             const auto found = functionOffsets_.find(fixup.target);
             if (found == functionOffsets_.end()) {
+                if (allowExternalFunctions_) {
+                    image_.callFixups.push_back(
+                        {fixup.offset, fixup.target});
+                    continue;
+                }
                 throw std::runtime_error("native backend: unresolved function '" + fixup.target + "'");
             }
             patchRelative(fixup.offset, found->second);
@@ -3610,16 +4190,60 @@ private:
     std::size_t entryOffset_ = 0;
     std::size_t uniqueLabel_ = 0;
     bool usesZGraphicsRuntime_ = false;
+    bool usesGraphicsRuntime_ = false;
     bool usesManagedMemory_ = false;
     bool usesInputRuntime_ = false;
+    bool allowExternalFunctions_ = false;
+    bool objectMode_ = false;
 };
 
 } // namespace
 
-NativeImage generateX64(const zplus::ir::Module& module, bool windowsAbi) {
+NativeImage generateX64(
+    const zplus::ir::Module& module,
+    bool windowsAbi,
+    bool allowExternalFunctions,
+    bool objectMode
+) {
     Module optimizedModule = module;
     zplus::ir::optimizeModule(optimizedModule);
-    return CodeGenerator(optimizedModule, windowsAbi).generate();
+    const NativeTarget target = windowsAbi
+        ? NativeTarget::windowsX64()
+        : NativeTarget::linuxX64();
+    const MachineModule machineModule =
+        lowerSourceModuleToMachineIR(optimizedModule, target);
+    const std::vector<std::string> machineDiagnostics =
+        verifyMachineModule(machineModule);
+    if (!machineDiagnostics.empty()) {
+        throw std::runtime_error(
+            "native backend: invalid machine IR: " +
+            machineDiagnostics.front());
+    }
+    MachineModule allocatableMachineModule = machineModule;
+    const MachineAllocationResult allocation =
+        allocateMachineModule(allocatableMachineModule);
+    for (const MachineAllocation& entry : allocation.allocations) {
+        if (entry.spilled) {
+            // Spills remain represented and will be reconciled by the
+            // existing frame allocator until full machine lowering is active.
+        }
+    }
+    const AbiRegisterSet abi = registerSetFor(target);
+    (void)buildNativeFrame(
+        target,
+        0,
+        std::count_if(
+            allocation.allocations.begin(),
+            allocation.allocations.end(),
+            [](const MachineAllocation& entry) { return entry.spilled; }),
+        0,
+        abi.calleeSavedIntegerRegisters,
+        abi.calleeSavedFloatingRegisters);
+    return CodeGenerator(
+        optimizedModule,
+        windowsAbi,
+        allowExternalFunctions,
+        objectMode).generate();
 }
 
 } // namespace zplus::backend::native

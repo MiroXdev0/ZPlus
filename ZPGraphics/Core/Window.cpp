@@ -1,4 +1,5 @@
 #include "../ZGraphics.hpp"
+#include "../KeyCodes.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -48,9 +49,15 @@ struct Application::Impl {
         switch (event.type) {
             case Event::Type::KeyDown:
                 if (current.keys.insert(event.key).second) current.pressedKeys.insert(event.key);
+                if (const int portable = portableKeyCode(event.key); portable != event.key) {
+                    if (current.keys.insert(portable).second) current.pressedKeys.insert(portable);
+                }
                 break;
             case Event::Type::KeyUp:
                 if (current.keys.erase(event.key) != 0) current.releasedKeys.insert(event.key);
+                if (const int portable = portableKeyCode(event.key); portable != event.key) {
+                    if (current.keys.erase(portable) != 0) current.releasedKeys.insert(portable);
+                }
                 break;
             case Event::Type::MouseDown:
                 current.mouseX = event.x;
@@ -179,6 +186,18 @@ void Application::drawCircle(
         throw std::invalid_argument("outline thickness must be between 1 and 256");
     }
     impl_->platform.drawCircle(window, x, y, radius, color, filled, thickness);
+}
+
+void Application::drawEllipse(
+    int window, int x, int y, int radiusX, int radiusY, Color color, bool filled, int thickness
+) {
+    if (radiusX <= 0 || radiusY <= 0 || radiusX > 8192 || radiusY > 8192) {
+        throw std::invalid_argument("ellipse radii must be between 1 and 8192");
+    }
+    if (!filled && (thickness <= 0 || thickness > 256)) {
+        throw std::invalid_argument("outline thickness must be between 1 and 256");
+    }
+    impl_->platform.drawEllipse(window, x, y, radiusX, radiusY, color, filled, thickness);
 }
 
 void Application::clear(int window) { impl_->platform.clear(window); }

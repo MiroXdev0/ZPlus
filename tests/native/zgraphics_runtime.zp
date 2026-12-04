@@ -11,7 +11,9 @@ start {
     graphics.text(app, graphics.numberText(42), 8, 8, "#FFFFFF", 18)
     graphics.line(app, 0, 0, 30, 30, "#00FF00", 2)
     graphics.rectangle(app, 40, 40, 30, 20, "#FF0000", true, 1)
+    graphics.rectangle(app, 48, 44, 14, 12, "#00FF0080", true, 1)
     graphics.circle(app, 100, 100, 15, "#0000FF", false, 2)
+    graphics.ellipse(app, 180, 90, 30, 14, "#00FFFF", false, 2)
     graphics.setTargetFPS(app, 0)
     graphics.update(app)
     if not graphics.isOpen(app) or graphics.deltaTimeMs(app) < 0 {
@@ -32,6 +34,14 @@ start {
     } end if
     if not graphics.circlesIntersect(5, 5, 5, 10, 5, 5) {
         say("native graphics circle intersection helper failed")
+    } else {
+    } end if
+    if not graphics.circleRectangleIntersect(5, 5, 2, 7, 4, 5, 3) {
+        say("native graphics circle rectangle helper failed")
+    } else {
+    } end if
+    if not graphics.lineSegmentsIntersect(0, 0, 10, 10, 0, 10, 10, 0) {
+        say("native graphics segment helper failed")
     } else {
     } end if
     let event = graphics.pollEvent(app)

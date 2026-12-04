@@ -1,0 +1,20 @@
+start {
+    let value: number
+    if true {
+        value = 10
+    } else {
+        value = 20
+    } end if
+
+    let compound: number = 1
+    compound += 4
+    say(value + compound)
+
+    if true {
+        let shadow: number = 7
+        say(shadow)
+    } else {
+        let shadow: number = 8
+        say(shadow)
+    } end if
+} stop

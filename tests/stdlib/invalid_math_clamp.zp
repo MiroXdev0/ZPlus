@@ -1,0 +1,5 @@
+use zp.math as math
+
+start {
+    math.clamp(5, 10, 0)
+} stop

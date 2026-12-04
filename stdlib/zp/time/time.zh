@@ -2,6 +2,12 @@ start {
 pub fn now(): number {
     return __zstdlib_time_now()
 } end fn
+pub fn monotonic(): number {
+    return __zstdlib_time_monotonic()
+} end fn
+pub fn elapsedSince(startTimestamp: number): number {
+    return __zstdlib_time_elapsedSince(startTimestamp)
+} end fn
 pub fn format(timestamp: number, pattern: string): string {
     return __zstdlib_time_format(timestamp, pattern)
 } end fn

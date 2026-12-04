@@ -1,0 +1,10 @@
+start {
+    if true {
+        let value: number = 42
+        let read: fn(): number =
+            fn(): number {
+                return value
+            } end fn
+        say(read())
+    } end if
+} stop

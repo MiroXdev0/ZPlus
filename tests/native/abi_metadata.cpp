@@ -1,5 +1,11 @@
 #include "compiler/backend/native/ELFWriter.hpp"
+#include "compiler/backend/native/MachineIR.hpp"
+#include "compiler/backend/native/NativeTarget.hpp"
+#include "compiler/backend/native/ObjectFile.hpp"
 #include "compiler/backend/native/PEWriter.hpp"
+#include "compiler/backend/native/X64Encoder.hpp"
+#include "compiler/backend/native/NativeFrame.hpp"
+#include "compiler/backend/native/RuntimeAbi.hpp"
 #include "compiler/backend/native/X64CodeGenerator.hpp"
 
 #include <algorithm>
@@ -20,6 +26,7 @@
 namespace {
 
 using zplus::backend::native::NativeImage;
+using zplus::ir::Opcode;
 
 std::uint16_t read16(const std::vector<std::uint8_t>& bytes, std::size_t offset) {
     return static_cast<std::uint16_t>(bytes.at(offset)) |
@@ -34,12 +41,17 @@ std::uint32_t read32(const std::vector<std::uint8_t>& bytes, std::size_t offset)
            (static_cast<std::uint32_t>(bytes.at(offset + 3)) << 24);
 }
 
+std::uint64_t read64(const std::vector<std::uint8_t>& bytes, std::size_t offset) {
+    return static_cast<std::uint64_t>(read32(bytes, offset)) |
+           (static_cast<std::uint64_t>(read32(bytes, offset + 4)) << 32);
+}
+
 void appendCall(
     zplus::ir::BasicBlock& block,
     const std::string& callee,
     std::vector<zplus::ir::Value> arguments = {}
 ) {
-    zplus::ir::Instruction call{"call"};
+    zplus::ir::Instruction call{Opcode::Call};
     call.operands.emplace_back(callee, zplus::ir::Value::Kind::Identifier);
     call.operands.insert(
         call.operands.end(),
@@ -59,7 +71,7 @@ NativeImage generateUnwindTestImage() {
     auto& main = module.createFunction("main");
     auto& mainBlock = main.createBlock("entry");
     appendCall(mainBlock, "middle");
-    mainBlock.emit(Instruction{"ret"});
+    mainBlock.emit(Instruction{Opcode::Ret});
 
     auto& middle = module.createFunction("middle");
     auto& middleBlock = middle.createBlock("entry");
@@ -76,7 +88,7 @@ NativeImage generateUnwindTestImage() {
         wideArguments.push_back(std::move(value));
     }
     appendCall(middleBlock, "wide", std::move(wideArguments));
-    middleBlock.emit(Instruction{"ret"});
+    middleBlock.emit(Instruction{Opcode::Ret});
 
     auto& wide = module.createFunction("wide");
     for (std::size_t i = 0; i < 20; ++i) {
@@ -85,7 +97,7 @@ NativeImage generateUnwindTestImage() {
     for (std::size_t i = 0; i < 12; ++i) {
         wide.parameters.emplace_back("flag" + std::to_string(i), Type::boolean());
     }
-    wide.createBlock("entry").emit(Instruction{"ret"});
+    wide.createBlock("entry").emit(Instruction{Opcode::Ret});
 
     return zplus::backend::native::generateX64(module, true);
 }
@@ -236,13 +248,13 @@ bool testSystemVImportedStackArguments() {
         generatedTarget.parameters.emplace_back(
             "argument" + std::to_string(i), parameterTypes[i]);
     }
-    generatedTarget.createBlock("entry").emit(Instruction{"ret"});
+    generatedTarget.createBlock("entry").emit(Instruction{Opcode::Ret});
     module.builtinRegistry.add(
         "__zphysics_abiProbe",
         Type::function(parameterTypes, Type::voidType()));
     appendCall(block, "acceptStackArgs", arguments);
     appendCall(block, "__zphysics_abiProbe", std::move(arguments));
-    block.emit(Instruction{"ret"});
+    block.emit(Instruction{Opcode::Ret});
 
     const NativeImage image =
         zplus::backend::native::generateX64(module, false);
@@ -319,7 +331,7 @@ bool testXmmRegisterAllocationSpills() {
     values.reserve(8);
     for (std::size_t i = 0; i < 8; ++i) {
         const std::string result = "%value" + std::to_string(i);
-        Instruction add{"add", result};
+        Instruction add{Opcode::Add, result};
         add.resultType = Type::number();
         Value input{"input", Value::Kind::Identifier};
         input.type = Type::number();
@@ -334,27 +346,27 @@ bool testXmmRegisterAllocationSpills() {
     std::string sum = values.front();
     for (std::size_t i = 1; i < values.size(); ++i) {
         const std::string result = "%sum" + std::to_string(i);
-        Instruction add{"add", result};
+        Instruction add{Opcode::Add, result};
         add.resultType = Type::number();
         add.operands.emplace_back(sum, Value::Kind::Identifier);
         add.operands.emplace_back(values[i], Value::Kind::Identifier);
         pressureBlock.emit(std::move(add));
         sum = result;
     }
-    Instruction returnSum{"ret"};
+    Instruction returnSum{Opcode::Ret};
     Value sumValue{sum, Value::Kind::Identifier};
     sumValue.type = Type::number();
     returnSum.operands.push_back(std::move(sumValue));
     pressureBlock.emit(std::move(returnSum));
 
-    Instruction call{"call", "%mainResult"};
+    Instruction call{Opcode::Call, "%mainResult"};
     call.resultType = Type::number();
     call.operands.emplace_back("pressure", Value::Kind::Identifier);
     Value argument{"3", Value::Kind::Number};
     argument.type = Type::number();
     call.operands.push_back(std::move(argument));
     mainBlock.emit(std::move(call));
-    Instruction returnMain{"ret"};
+    Instruction returnMain{Opcode::Ret};
     Value mainResult{"%mainResult", Value::Kind::Identifier};
     mainResult.type = Type::number();
     returnMain.operands.push_back(std::move(mainResult));
@@ -387,6 +399,327 @@ bool testXmmRegisterAllocationSpills() {
     }
     if (stackStores < 5 || registerMoves == 0) {
         std::cerr << "XMM allocation did not emit both register moves and spill stores\n";
+        return false;
+    }
+    return true;
+}
+
+bool testDedicatedX64Encoder() {
+    mpp::native::MachineCode code;
+    zplus::backend::native::X64Encoder encoder(code);
+    encoder.emitMovRegImm64(8, 0x1122334455667788ULL);
+    encoder.emitMovRegReg(1, 8);
+    encoder.emitAddRegReg(1, 2);
+    encoder.emitSubRegReg(1, 8);
+    encoder.emitXorRegReg(1, 1);
+    encoder.emitNop();
+    encoder.emitRet();
+    const auto& bytes = code.bytes();
+    if (bytes.size() != 24 ||
+        bytes[0] != 0x49 || bytes[1] != 0xB8 ||
+        bytes[10] != 0x4C || bytes[11] != 0x89 ||
+        bytes[12] != 0xC1 ||
+        bytes.back() != 0xC3) {
+        std::cerr << "dedicated x86-64 encoder emitted unexpected bytes (size="
+                  << bytes.size() << "):";
+        for (const std::uint8_t byte : bytes) {
+            std::cerr << ' ' << std::hex << static_cast<unsigned>(byte);
+        }
+        std::cerr << std::dec << '\n';
+        return false;
+    }
+
+    mpp::native::MachineCode branchCode;
+    zplus::backend::native::X64Encoder branchEncoder(branchCode);
+    const std::size_t callOffset =
+        branchEncoder.emitCallRel32Placeholder();
+    branchEncoder.emitNop();
+    branchEncoder.patchRel32(callOffset, branchCode.size());
+    if (branchCode.bytes().size() != 6 ||
+        branchCode.bytes()[0] != 0xE8 ||
+        branchCode.bytes()[1] != 0x01 ||
+        branchCode.bytes()[5] != 0x90) {
+        std::cerr << "dedicated x86-64 encoder emitted an invalid rel32 fixup\n";
+        return false;
+    }
+    return true;
+}
+
+bool testRuntimeAbiMetadata() {
+    if (zplus::backend::native::kRuntimeAbiVersion != 1 ||
+        zplus::backend::native::runtimeSymbol(
+            zplus::backend::native::RuntimeAbiKind::ManagedClosure,
+            true) != "zpg_closureCreate" ||
+        zplus::backend::native::runtimeSymbol(
+            zplus::backend::native::RuntimeAbiKind::ManagedClosure,
+            false) != "") {
+        std::cerr << "runtime ABI metadata drifted from supported exports\n";
+        return false;
+    }
+    return true;
+}
+
+bool testMachineAllocationAndFrames() {
+    zplus::backend::native::MachineModule module;
+    module.target =
+        zplus::backend::native::NativeTarget::windowsX64();
+    zplus::backend::native::MachineFunction function;
+    function.name = "pressure";
+    zplus::backend::native::MachineBasicBlock block;
+    block.label = "entry";
+    for (std::size_t index = 0; index < 20; ++index) {
+        zplus::backend::native::MachineInstruction instruction;
+        instruction.result =
+            "%integer" + std::to_string(index);
+        instruction.opcode =
+            zplus::backend::native::MachineOpcode::Add;
+        block.instructions.push_back(std::move(instruction));
+    }
+    zplus::backend::native::MachineInstruction ret;
+    ret.opcode = zplus::backend::native::MachineOpcode::Return;
+    block.instructions.push_back(std::move(ret));
+    function.blocks.push_back(std::move(block));
+    module.functions.push_back(std::move(function));
+
+    const auto allocation =
+        zplus::backend::native::allocateMachineModule(module);
+    if (allocation.allocations.size() != 20) {
+        std::cerr << "machine allocator lost virtual registers\n";
+        return false;
+    }
+
+    const auto abi =
+        zplus::backend::native::registerSetFor(module.target);
+    const auto frame =
+        zplus::backend::native::buildNativeFrame(
+            module.target,
+            128,
+            8,
+            64,
+            abi.calleeSavedIntegerRegisters,
+            abi.calleeSavedFloatingRegisters);
+    if (frame.frameSize == 0 ||
+        frame.shadowSpace != 32 ||
+        frame.frameSize % 16 != 0 ||
+        frame.savedRegisterBytes == 0) {
+        std::cerr << "native frame layout violated Windows x64 alignment\n";
+        return false;
+    }
+
+    module.target =
+        zplus::backend::native::NativeTarget::linuxX64();
+    const auto systemVAllocation =
+        zplus::backend::native::allocateMachineModule(module);
+    if (systemVAllocation.allocations.empty()) {
+        std::cerr << "System V allocation produced no results\n";
+        return false;
+    }
+    return true;
+}
+
+bool testRelocatableObjectWriters() {
+    zplus::backend::native::ObjectFile coff;
+    coff.target = zplus::backend::native::NativeTarget::windowsX64();
+    coff.sections.push_back({
+        ".text",
+        zplus::backend::native::ObjectSectionKind::Text,
+        16,
+        {0x48,0x8B,0x05,0,0,0,0,0xC3,0,0,0,0,0,0,0,0},
+        {}
+    });
+    coff.sections[0].relocations.push_back({
+        3,
+        "globalData",
+        zplus::backend::native::MachineRelocationKind::RipRelative32,
+        8
+    });
+    coff.sections[0].relocations.push_back({
+        8,
+        "globalData",
+        zplus::backend::native::MachineRelocationKind::Absolute64,
+        5
+    });
+    coff.sections.push_back({
+        ".data",
+        zplus::backend::native::ObjectSectionKind::Data,
+        8,
+        {0,0,0,0,0,0,0,0,42,0,0,0,0,0,0,0},
+        {}
+    });
+    coff.symbols.push_back({
+        "main",
+        ".text",
+        0,
+        zplus::backend::native::ObjectSymbolVisibility::Global
+    });
+    coff.symbols.push_back({
+        "globalData",
+        ".data",
+        8,
+        zplus::backend::native::ObjectSymbolVisibility::Global,
+        zplus::backend::native::ObjectSymbolBinding::Global,
+        zplus::backend::native::ObjectSymbolType::Object,
+        8
+    });
+    const auto coffBytes =
+        zplus::backend::native::writeCoffObject(coff);
+    if (coffBytes.size() < 60 ||
+        read16(coffBytes, 0) != 0x8664 ||
+        read16(coffBytes, 2) != 2) {
+        std::cerr << "COFF AMD64 object writer emitted an invalid header\n";
+        return false;
+    }
+    const std::size_t coffTextOffset = read32(coffBytes, 40);
+    const std::size_t coffRelocationsOffset = read32(coffBytes, 44);
+    if (read32(coffBytes, coffTextOffset + 3) != 8 ||
+        read64(coffBytes, coffTextOffset + 8) != 5 ||
+        read32(coffBytes, coffRelocationsOffset + 4) != 1 ||
+        read16(coffBytes, coffRelocationsOffset + 8) != 4 ||
+        read32(coffBytes, coffRelocationsOffset + 14) != 1 ||
+        read16(coffBytes, coffRelocationsOffset + 18) != 1) {
+        std::cerr << "COFF writer emitted incorrect relocation addends, symbols, or types\n";
+        return false;
+    }
+
+    zplus::backend::native::ObjectFile elf;
+    elf.target = zplus::backend::native::NativeTarget::linuxX64();
+    elf.sections.push_back({
+        ".text",
+        zplus::backend::native::ObjectSectionKind::Text,
+        16,
+        {0xC3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
+        {
+            {1, "globalData", zplus::backend::native::MachineRelocationKind::RipRelative32, 8},
+            {8, "globalData", zplus::backend::native::MachineRelocationKind::Absolute64, 5}
+        }
+    });
+    elf.sections.push_back({
+        ".data",
+        zplus::backend::native::ObjectSectionKind::Data,
+        8,
+        {0,0,0,0,0,0,0,0,42,0,0,0,0,0,0,0},
+        {}
+    });
+    elf.symbols.push_back({
+        "main",
+        ".text",
+        0,
+        zplus::backend::native::ObjectSymbolVisibility::Global
+    });
+    elf.symbols.push_back({
+        "globalData",
+        ".data",
+        8,
+        zplus::backend::native::ObjectSymbolVisibility::Global,
+        zplus::backend::native::ObjectSymbolBinding::Global,
+        zplus::backend::native::ObjectSymbolType::Object,
+        8
+    });
+    elf.symbols.push_back({
+        "localHelper",
+        ".text",
+        0,
+        zplus::backend::native::ObjectSymbolVisibility::Local,
+        zplus::backend::native::ObjectSymbolBinding::Local,
+        zplus::backend::native::ObjectSymbolType::Function,
+        1
+    });
+    const auto elfBytes =
+        zplus::backend::native::writeElfObject(elf);
+    if (elfBytes.size() < 64 ||
+        elfBytes[0] != 0x7F ||
+        elfBytes[1] != 'E' ||
+        elfBytes[2] != 'L' ||
+        elfBytes[3] != 'F' ||
+        elfBytes[4] != 2 ||
+        read16(elfBytes, 16) != 1 ||
+        read16(elfBytes, 18) != 62) {
+        std::cerr << "ELF64 relocatable object writer emitted an invalid header\n";
+        return false;
+    }
+    const std::size_t sectionTableOffset = read64(elfBytes, 40);
+    const std::size_t sectionCount = read16(elfBytes, 60);
+    const std::size_t namesIndex = read16(elfBytes, 62);
+    const std::size_t namesHeader = sectionTableOffset + namesIndex * 64;
+    const std::size_t namesOffset = read64(elfBytes, namesHeader + 24);
+    std::size_t relaOffset = 0;
+    std::size_t symbolTableLocalIndex = 0;
+    for (std::size_t index = 1; index < sectionCount; ++index) {
+        const std::size_t header = sectionTableOffset + index * 64;
+        const std::size_t nameOffset = namesOffset + read32(elfBytes, header);
+        std::string name;
+        for (std::size_t cursor = nameOffset; elfBytes.at(cursor) != 0; ++cursor)
+            name.push_back(static_cast<char>(elfBytes.at(cursor)));
+        if (name == ".rela.text") {
+            relaOffset = read64(elfBytes, header + 24);
+        } else if (name == ".symtab") {
+            symbolTableLocalIndex = read32(elfBytes, header + 44);
+        }
+    }
+    if (relaOffset == 0 || symbolTableLocalIndex == 0) {
+        std::cerr << "ELF writer omitted required symbol or relocation sections\n";
+        return false;
+    }
+    const std::uint64_t relativeInfo = read64(elfBytes, relaOffset + 8);
+    const std::uint64_t absoluteInfo = read64(elfBytes, relaOffset + 32);
+    if (static_cast<std::int64_t>(read64(elfBytes, relaOffset + 16)) != 4 ||
+        static_cast<std::int64_t>(read64(elfBytes, relaOffset + 40)) != 5 ||
+        static_cast<std::uint32_t>(relativeInfo) != 2 ||
+        static_cast<std::uint32_t>(absoluteInfo) != 1 ||
+        (relativeInfo >> 32) != 3 ||
+        (absoluteInfo >> 32) != 3 ||
+        symbolTableLocalIndex != 2) {
+        std::cerr << "ELF writer emitted incorrect relocation addends, symbols, or types\n";
+        return false;
+    }
+    return true;
+}
+
+bool testNativeTargetAndMachineIR() {
+    using zplus::ir::Instruction;
+    using zplus::ir::Module;
+    using zplus::ir::Opcode;
+
+    const auto windows =
+        zplus::backend::native::NativeTarget::windowsX64();
+    const auto linux =
+        zplus::backend::native::NativeTarget::linuxX64();
+    if (windows.name() != "windows-x86-64" ||
+        linux.name() != "linux-x86-64" ||
+        windows.shadowSpace != 32 ||
+        linux.shadowSpace != 0 ||
+        windows.hasRedZone ||
+        !linux.hasRedZone ||
+        windows.objectFormat != zplus::backend::native::ObjectFormat::COFF ||
+        linux.objectFormat != zplus::backend::native::ObjectFormat::ELF) {
+        std::cerr << "native target descriptions do not describe Windows and Linux correctly\n";
+        return false;
+    }
+
+    const auto windowsRegisters =
+        zplus::backend::native::registerSetFor(windows);
+    if (!windowsRegisters.calleeSavedFloatingRegisters.empty() &&
+        std::find(
+            windowsRegisters.calleeSavedFloatingRegisters.begin(),
+            windowsRegisters.calleeSavedFloatingRegisters.end(),
+            6) == windowsRegisters.calleeSavedFloatingRegisters.end()) {
+        std::cerr << "Windows XMM6 is not classified as callee-saved\n";
+        return false;
+    }
+
+    Module module;
+    auto& function = module.createFunction("machine_ir_probe");
+    auto& block = function.createBlock("entry");
+    block.emit(Instruction{Opcode::Ret});
+
+    const auto machine =
+        zplus::backend::native::lowerSourceModuleToMachineIR(
+            module, windows);
+    const auto diagnostics =
+        zplus::backend::native::verifyMachineModule(machine);
+    if (!diagnostics.empty()) {
+        std::cerr << "machine IR verifier rejected a valid probe: "
+                  << diagnostics.front() << '\n';
         return false;
     }
     return true;
@@ -727,6 +1060,11 @@ int main(int argc, char** argv) {
         return 2;
     }
     try {
+        if (!testRuntimeAbiMetadata()) return 1;
+        if (!testMachineAllocationAndFrames()) return 1;
+        if (!testDedicatedX64Encoder()) return 1;
+        if (!testRelocatableObjectWriters()) return 1;
+        if (!testNativeTargetAndMachineIR()) return 1;
         if (!testSystemVImportedStackArguments()) return 1;
         if (!testXmmRegisterAllocationSpills()) return 1;
         if (!testLargeStackUnwindEncoding()) return 1;

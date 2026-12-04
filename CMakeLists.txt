@@ -43,12 +43,56 @@ FetchContent_Declare(box2d
     GIT_TAG v3.1.1
     GIT_SHALLOW TRUE
 )
+FetchContent_Declare(pugixml
+    GIT_REPOSITORY https://github.com/zeux/pugixml.git
+    GIT_TAG v1.16
+    GIT_SHALLOW TRUE
+)
+FetchContent_Declare(zlib
+    GIT_REPOSITORY https://github.com/madler/zlib.git
+    GIT_TAG v1.4
+    GIT_SHALLOW TRUE
+)
+FetchContent_Declare(libzip
+    GIT_REPOSITORY https://github.com/nih-at/libzip.git
+    GIT_TAG v1.12
+    GIT_SHALLOW TRUE
+)
 FetchContent_GetProperties(miniaudio)
 if(NOT miniaudio_POPULATED)
     FetchContent_Populate(miniaudio)
 endif()
 cmake_policy(POP)
 FetchContent_MakeAvailable(box2d)
+set(PUGIXML_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(PUGIXML_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(pugixml)
+set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(ZLIB_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(ZLIB_BUILD_STATIC ON CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(zlib)
+if(NOT TARGET ZLIB::ZLIB)
+    add_library(ZLIB::ZLIB ALIAS zlibstatic)
+endif()
+set(ZLIB_FOUND TRUE)
+set(ZLIB_LIBRARY zlibstatic)
+set(ZLIB_INCLUDE_DIR "${zlib_SOURCE_DIR}")
+set(ZLIB_INCLUDE_DIRS "${zlib_SOURCE_DIR};${zlib_BINARY_DIR}")
+set(LIBZIP_DO_INSTALL OFF CACHE BOOL "" FORCE)
+set(BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(BUILD_REGRESS OFF CACHE BOOL "" FORCE)
+set(BUILD_OSSFUZZ OFF CACHE BOOL "" FORCE)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_DOC OFF CACHE BOOL "" FORCE)
+set(ENABLE_GNUTLS OFF CACHE BOOL "" FORCE)
+set(ENABLE_BZIP2 OFF CACHE BOOL "" FORCE)
+set(ENABLE_LZMA OFF CACHE BOOL "" FORCE)
+set(ENABLE_ZSTD OFF CACHE BOOL "" FORCE)
+set(ENABLE_OPENSSL OFF CACHE BOOL "" FORCE)
+set(ENABLE_COMMONCRYPTO OFF CACHE BOOL "" FORCE)
+set(ENABLE_WINDOWS_CRYPTO OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(libzip)
 
 add_library(zbuild_engine STATIC
     zpbuild/Build.cpp
@@ -157,6 +201,7 @@ add_executable(zp
     runtime/Runtime.cpp
     runtime/Base64.cpp
     runtime/Json.cpp
+    runtime/TextEncoding.cpp
     runtime/Http.cpp
     runtime/WebMultipart.cpp
     runtime/WebSessions.cpp
@@ -166,6 +211,10 @@ add_executable(zp
     runtime/Web.cpp
     runtime/SQLite.cpp
     runtime/StandardLibrary.cpp
+    runtime/DataFormats.cpp
+    runtime/Xml.cpp
+    runtime/Compression.cpp
+    runtime/Archive.cpp
     runtime/installer/Platform.cpp
 )
 target_compile_definitions(zp PRIVATE "ZPLUS_VERSION=\"${PROJECT_VERSION}\"")
@@ -243,6 +292,7 @@ target_include_directories(zplus_graphics PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/ZPGraphics
 )
 target_link_libraries(zp PRIVATE zplus_graphics)
+target_link_libraries(zp PRIVATE pugixml zip ZLIB::ZLIB)
 find_package(Threads REQUIRED)
 target_link_libraries(zp PRIVATE Threads::Threads)
 target_link_libraries(zbuild_engine PUBLIC Threads::Threads)
@@ -331,7 +381,7 @@ if(CMAKE_DL_LIBS)
     target_link_libraries(zp PRIVATE ${CMAKE_DL_LIBS})
 endif()
 if(WIN32)
-    target_link_libraries(zp PRIVATE ws2_32 shell32 ole32 advapi32 bcrypt)
+    target_link_libraries(zp PRIVATE ws2_32 shell32 ole32 advapi32 bcrypt normaliz)
 endif()
 target_include_directories(zp PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -341,6 +391,13 @@ target_include_directories(zp PRIVATE
 
 add_library(zp_native_backend STATIC
     compiler/backend/native/MachineCode.cpp
+    compiler/backend/native/X64Encoder.cpp
+    compiler/backend/native/NativeFrame.cpp
+    compiler/backend/native/Linker.cpp
+    compiler/backend/native/RuntimeAbi.cpp
+    compiler/backend/native/MachineIR.cpp
+    compiler/backend/native/NativeTarget.cpp
+    compiler/backend/native/ObjectFile.cpp
     compiler/backend/native/X64CodeGenerator.cpp
     compiler/backend/native/NativeCodeGenerator.cpp
     compiler/backend/native/PEWriter.cpp
@@ -363,6 +420,7 @@ if(WIN32)
         runtime/graphics/NativeApi.cpp
         runtime/Base64.cpp
         runtime/Json.cpp
+        runtime/TextEncoding.cpp
         runtime/Http.cpp
         runtime/WebMultipart.cpp
         runtime/WebSessions.cpp
@@ -372,6 +430,10 @@ if(WIN32)
         runtime/Web.cpp
         runtime/SQLite.cpp
         runtime/StandardLibrary.cpp
+        runtime/DataFormats.cpp
+        runtime/Xml.cpp
+        runtime/Compression.cpp
+        runtime/Archive.cpp
         runtime/installer/Platform.cpp
     )
     target_compile_definitions(zplus_graphics_runtime PRIVATE ZPLUS_GRAPHICS_RUNTIME_EXPORTS)
@@ -380,7 +442,7 @@ if(WIN32)
         runtime
     )
     target_link_libraries(zplus_graphics_runtime PRIVATE
-        zplus_graphics shell32 ole32 advapi32 bcrypt
+        zplus_graphics shell32 ole32 advapi32 bcrypt normaliz pugixml zip ZLIB::ZLIB
     )
     target_link_libraries(zplus_graphics_runtime PRIVATE Threads::Threads ws2_32)
     find_file(ZPLUS_SQLITE_RUNTIME_FILE
@@ -624,15 +686,67 @@ if(BUILD_TESTING)
 
     add_executable(zp_standard_library_unit_tests
         tests/stdlib/standard_library_unit_tests.cpp
+        runtime/Base64.cpp
+        runtime/Json.cpp
+        runtime/TextEncoding.cpp
         runtime/StandardLibrary.cpp
     )
     target_include_directories(zp_standard_library_unit_tests PRIVATE
         runtime
     )
+    if(WIN32)
+        target_link_libraries(zp_standard_library_unit_tests PRIVATE normaliz)
+    endif()
+    target_link_libraries(zp_standard_library_unit_tests PRIVATE pugixml zip ZLIB::ZLIB)
     add_test(
         NAME standard_library_unicode
         COMMAND zp_standard_library_unit_tests
     )
+    add_executable(zp_data_format_unit_tests
+        tests/stdlib/data_format_tests.cpp
+        runtime/DataFormats.cpp
+        runtime/Xml.cpp
+        runtime/Compression.cpp
+        runtime/Archive.cpp
+        runtime/Json.cpp
+        runtime/StandardLibrary.cpp
+        runtime/Base64.cpp
+        runtime/TextEncoding.cpp
+    )
+    target_include_directories(zp_data_format_unit_tests PRIVATE runtime)
+    target_link_libraries(zp_data_format_unit_tests PRIVATE pugixml zip ZLIB::ZLIB)
+    if(WIN32)
+        target_link_libraries(zp_data_format_unit_tests PRIVATE normaliz)
+    endif()
+    add_test(NAME serialization_binary_archives COMMAND zp_data_format_unit_tests)
+    add_executable(zp_data_formats_benchmark
+        benchmarks/data_formats.cpp runtime/DataFormats.cpp runtime/Xml.cpp
+        runtime/Compression.cpp runtime/Archive.cpp runtime/Json.cpp runtime/StandardLibrary.cpp
+        runtime/Base64.cpp runtime/TextEncoding.cpp)
+    target_include_directories(zp_data_formats_benchmark PRIVATE runtime)
+    target_link_libraries(zp_data_formats_benchmark PRIVATE pugixml zip ZLIB::ZLIB)
+    if(WIN32)
+        target_link_libraries(zp_data_formats_benchmark PRIVATE normaliz)
+    endif()
+    add_test(
+        NAME data_modules_interpreter
+        COMMAND ${CMAKE_COMMAND}
+            "-DZP=$<TARGET_FILE:zp>"
+            "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/data-modules-interpreter"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/stdlib/run_data_modules.cmake"
+    )
+    if(WIN32)
+        add_test(
+            NAME data_modules_native
+            COMMAND ${CMAKE_COMMAND}
+                "-DZP=$<TARGET_FILE:zp>"
+                "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/data-modules-native"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/stdlib/run_data_modules.cmake"
+        )
+        set_tests_properties(data_modules_native PROPERTIES ENVIRONMENT "ZPLUS_NATIVE_TEST=1" TIMEOUT 90)
+    endif()
     add_executable(zp_input_unit_tests
         tests/runtime/input_tests.cpp
         runtime/InputRuntime.cpp
@@ -787,6 +901,7 @@ if(BUILD_TESTING)
         runtime/WebMiddleware.cpp
         runtime/Http.cpp
         runtime/Json.cpp
+        runtime/TextEncoding.cpp
     )
     target_include_directories(zp_web_runtime_tests PRIVATE runtime)
     target_link_libraries(zp_web_runtime_tests PRIVATE Threads::Threads)
@@ -839,6 +954,49 @@ if(BUILD_TESTING)
             ${ZPLUS_GRAPHICS_RUNTIME_ARGUMENT}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/run_native_tests.cmake
     )
+    if(WIN32)
+        get_filename_component(VS_TOOL_DIR "${CMAKE_LINKER}" DIRECTORY)
+        find_program(ZPLUS_DUMPBIN
+            NAMES dumpbin.exe
+            HINTS "${VS_TOOL_DIR}"
+        )
+        file(GLOB ZPLUS_KERNEL32_LIBS
+            "C:/Program Files (x86)/Windows Kits/10/Lib/*/um/x64/kernel32.Lib"
+        )
+        list(REVERSE ZPLUS_KERNEL32_LIBS)
+        list(GET ZPLUS_KERNEL32_LIBS 0 ZPLUS_KERNEL32_LIB)
+    else()
+        set(ZPLUS_DUMPBIN "")
+        set(ZPLUS_KERNEL32_LIB "")
+    endif()
+    add_test(
+        NAME native_object_linking
+        COMMAND ${CMAKE_COMMAND}
+            -DZP=$<TARGET_FILE:zp>
+            -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/native-object-link-test
+            -DHOST_WINDOWS=$<BOOL:${WIN32}>
+            "-DDUMPBIN=${ZPLUS_DUMPBIN}"
+            "-DLINKER=${CMAKE_LINKER}"
+            "-DKERNEL32_LIB=${ZPLUS_KERNEL32_LIB}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/run_object_link_tests.cmake"
+    )
+    if(WIN32)
+        add_test(
+            NAME native_runtime_object_linking
+            COMMAND ${CMAKE_COMMAND}
+                "-DZP=$<TARGET_FILE:zp>"
+                "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/native-runtime-object-link-test"
+                "-DDUMPBIN=${ZPLUS_DUMPBIN}"
+                "-DLINKER=${CMAKE_LINKER}"
+                "-DKERNEL32_LIB=${ZPLUS_KERNEL32_LIB}"
+                "-DGRAPHICS_RUNTIME_LIB=$<TARGET_LINKER_FILE:zplus_graphics_runtime>"
+                "-DGRAPHICS_RUNTIME_DLL=$<TARGET_FILE:zplus_graphics_runtime>"
+                "-DSQLITE_RUNTIME_DLL=${ZPLUS_SQLITE_RUNTIME_FILE}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/run_runtime_object_link_test.cmake"
+        )
+    endif()
     add_test(
         NAME module_system_integration
         COMMAND ${CMAKE_COMMAND}
@@ -927,6 +1085,10 @@ if(BUILD_TESTING)
     )
     set_tests_properties(standard_library_module_imports PROPERTIES
         PASS_REGULAR_EXPRESSION "all standard-library modules imported"
+        ENVIRONMENT "ZPLUS_STDLIB_PATH=${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
+    )
+    set_tests_properties(standard_library_integration PROPERTIES
+        ENVIRONMENT "ZPLUS_STDLIB_PATH=${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
     )
     add_test(
         NAME standard_library_namespace_resolution
@@ -936,6 +1098,9 @@ if(BUILD_TESTING)
             "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/stdlib-namespace-test-output"
             "-DHOST_WINDOWS=$<BOOL:${WIN32}>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/stdlib/run_namespace_tests.cmake"
+    )
+    set_tests_properties(standard_library_namespace_resolution PROPERTIES
+        ENVIRONMENT "ZPLUS_STDLIB_PATH=${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
     )
     if(WIN32)
         add_test(
@@ -975,6 +1140,14 @@ if(BUILD_TESTING)
         COMMAND $<TARGET_FILE:zp> check
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/graphics/interpreter_smoke.zp
     )
+    add_test(
+        NAME zgraphics_geometry_helpers
+        COMMAND $<TARGET_FILE:zp> run
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/graphics/geometry_helpers.zp
+    )
+    set_tests_properties(zgraphics_geometry_helpers PROPERTIES
+        PASS_REGULAR_EXPRESSION "geometry-helper-integration-passed"
+    )
     if(WIN32)
         add_test(
             NAME zgraphics_interpreter
@@ -992,5 +1165,14 @@ if(BUILD_TESTING)
         set_tests_properties(zgraphics_interpreter_rendering PROPERTIES
             PASS_REGULAR_EXPRESSION "ZGraphics buffered rendering smoke passed"
         )
+        add_test(
+            NAME zgraphics_native
+            COMMAND ${CMAKE_COMMAND}
+                "-DZP=$<TARGET_FILE:zp>"
+                "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/zgraphics-native-test-output"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/graphics/run_native.cmake"
+        )
+        set_tests_properties(zgraphics_native PROPERTIES TIMEOUT 120)
     endif()
 endif()

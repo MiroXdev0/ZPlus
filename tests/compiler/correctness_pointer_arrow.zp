@@ -1,0 +1,7 @@
+start {
+    struct Box {
+        value: number = 1
+    } end struct
+    let box = Box()
+    say(box->value)
+} stop

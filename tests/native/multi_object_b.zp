@@ -1,0 +1,12 @@
+use multi_object_cross_decl.zh
+
+start {
+    fn main(): number {
+        let value = phase4Answer() + phase4Bonus()
+        if value == 66 {
+            return 0
+        } else {
+            return 1
+        } end if
+    } end fn
+} stop

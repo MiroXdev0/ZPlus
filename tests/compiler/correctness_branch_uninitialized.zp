@@ -1,0 +1,7 @@
+start {
+    let value: number
+    if true {
+        value = 10
+    } end if
+    say(value)
+} stop

@@ -1,0 +1,7 @@
+start {
+    let value: number
+    while false {
+        value = 10
+    } end while
+    say(value)
+} stop

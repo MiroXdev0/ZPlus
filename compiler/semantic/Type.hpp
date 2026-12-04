@@ -16,6 +16,7 @@ enum class TypeKind {
     Boolean,
     Void,
     Null,
+    Optional,
     Array,
     Pointer,
     Function,
@@ -56,6 +57,7 @@ struct Type {
     static Type boolean() { return Type(TypeKind::Boolean); }
     static Type voidType() { return Type(TypeKind::Void); }
     static Type null() { return Type(TypeKind::Null); }
+    static Type optional(const Type& element);
     static Type typeParameter(
         std::string name,
         std::string displayName = {},

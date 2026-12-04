@@ -78,3 +78,29 @@ then explicitly collects and prints the reclaimed-heap statistics. The
 checksum is deterministic; byte and object totals depend on runtime layout.
 Use a process timer for repeatable wall-clock measurements. This workload
 does not expose individual collection-pause timings.
+
+The generic collection queue has a focused FIFO workload:
+
+```powershell
+.\build\Release\zp.exe run .\benchmarks\programs\queue.zp
+Measure-Command { .\build\Release\zp.exe run .\benchmarks\programs\queue.zp }
+```
+
+It enqueues and drains 50,000 integers; the expected checksum is `1249975000`
+(displayed as `1.249975e+09` by the current interpreter). Process timings
+include compiler startup and are intended for before/after comparison on the
+same machine and build configuration; they are not isolated operation latency
+measurements.
+
+`benchmarks/programs/string_operations.zp` exercises UTF-8 code-point length,
+search/count, regular-expression matching, replacement, split/join, normalization, and reusable string
+building. Build once, then time only the native executable so compiler startup
+is outside the operation measurement:
+
+```powershell
+Measure-Command { .\build\Release\zp.exe build .\benchmarks\programs\string_operations.zp -o .\build\string_operations.exe }
+Measure-Command { .\build\string_operations.exe }
+```
+
+The deterministic result is `22000`. Record build and run timings separately;
+the native run still includes process startup and all 1,000 workload iterations.

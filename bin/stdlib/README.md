@@ -4,8 +4,8 @@ The compiler locates standard modules from its configured `stdlib/` directory,
 independent of the current working directory. Import with an alias:
 
 ```zp
-use zmath as math
-use zstring as text
+use zp.math as math
+use zp.string as text
 
 start {
     let total: number = math.sqrt(144) + math.pow(2, 3)
@@ -13,20 +13,27 @@ start {
 } stop
 ```
 
-`use zmath` resolves to `stdlib/zmath/zmath.zh`. Dotted paths such as
-`use zmemory.management as memory` resolve to nested directories. Quoted
-relative `.zh` imports remain supported. Public functions are accessed through
-their imported namespace.
+`use zp.math` resolves to `stdlib/zp/math/math.zh`; nested names such as
+`use zp.memory.management as memory` resolve beneath `stdlib/zp/`. The default
+alias for a `zp.*` name is its first component after `zp` (`memory` in that
+example). Quoted relative `.zh` imports remain supported. Public functions are
+accessed through their imported namespace.
+
+Legacy standard-library names such as `zmath` and `zmemory.management` remain
+available during migration and emit a deprecation warning when resolved. They
+retain their former default aliases. The old bare name `math` continues to
+resolve the helper module as `zp.math.legacy`; prefer the explicit canonical
+name `use zp.math.legacy as legacyMath`.
 
 Terminal input is provided by compiler built-ins rather than a standard-module
 import. `read()`, `read_number()`, `read_integer()`, and `read_boolean()` accept
 an optional string prompt, which is flushed before input is read. Their
 behavior, EOF handling, and examples are documented in the
-[built-in function reference](../SYNTAX.md#10-built-in-functions).
+[built-in function reference](../docs/syntax.md#10-built-in-functions).
 
 ## Implemented modules
 
-### `zmath as math`
+### `zp.math as math`
 
 The unary functions `abs`, `round`, `floor`, `ceil`, `sqrt`, `sin`, `cos`,
 `tan`, `asin`, `acos`, `atan`, `log`, `log10`, and `exp` have signature
@@ -34,16 +41,33 @@ The unary functions `abs`, `round`, `floor`, `ceil`, `sqrt`, `sin`, `cos`,
 `min(left: number, right: number) -> number`, and
 `max(left: number, right: number) -> number` are binary functions.
 `pi() -> number` and `e() -> number` return the corresponding constants.
-Domain and overflow errors are reported (for example, negative `sqrt` or
-non-positive `log` inputs).
+`clamp(value, lower, upper) -> number` clamps inclusively and requires ordered
+bounds. `lerp(start, finish, amount) -> number` interpolates linearly and
+allows amounts outside `[0, 1]` for extrapolation.
+`inverseLerp(start, finish, value) -> number` returns the unbounded normalized
+position and rejects equal endpoints.
+`mapRange(value, inputStart, inputFinish, outputStart, outputFinish) -> number`
+maps linearly between ranges, permits extrapolation, and rejects equal input
+endpoints. `radians(degrees) -> number` and `degrees(radians) -> number`
+convert angle units. Domain and overflow errors are reported by runtime-backed
+math functions (for example, negative `sqrt` or non-positive `log` inputs).
+Example:
 
-The interpreter uses double-precision numbers. The Windows x64 native backend
-currently represents numbers as signed 64-bit integers: a math result must be
-an exactly representable integer or the runtime reports an error. `pi()` and
-`e()` therefore report an unsupported fractional result natively. Linux
-native execution does not provide the standard-library runtime.
+```zp
+use zp.math as math
+start {
+    let midpoint: number = math.lerp(10, 20, 0.5)
+    let angle: number = math.radians(90)
+    let percent: number = math.mapRange(5, 0, 10, 0, 100)
+} stop
+```
 
-### `zstring as text`
+The interpreter and Windows x64 native backend use double-precision numbers.
+The source-level interpolation and conversion helpers follow IEEE-754
+arithmetic; runtime-backed math functions reject invalid domains and overflow.
+Linux native execution does not provide the standard-library runtime.
+
+### `zp.string as text`
 
 | Function | Signature / behavior |
 |---|---|
@@ -52,19 +76,22 @@ native execution does not provide the standard-library runtime.
 | `join` | `(values: string[], separator: string) -> string` |
 | `replace` | `(value: string, search: string, replacement: string) -> string`; search cannot be empty |
 | `contains`, `startsWith`, `endsWith` | `(value: string, text: string) -> boolean` |
+| `indexOf`, `lastIndexOf` | `(value: string, search: string) -> number`; Unicode code-point index, or `-1` when absent |
 | `substring` | `(value: string, offset: number, size: number) -> string`; zero-based Unicode code-point range |
 | `length` | `(value: string) -> number`; Unicode code-point count |
 | `repeat` | `(value: string, repetitions: number) -> string`; repetitions must be non-negative |
 
-All `zstring` inputs are validated UTF-8. Length, substring, and reverse use
+All `zp.string` inputs are validated UTF-8. Length, substring, and reverse use
 Unicode code points; trimming recognizes Unicode whitespace. Upper/lower case
 conversion uses the Windows invariant Unicode mapping on Windows and the
 system `C.UTF-8` locale (falling back to the environment locale) on POSIX.
 Searching, splitting, joining, and replacement match exact UTF-8 sequences;
 they do not normalize canonically equivalent strings. Generated strings and
 split arrays are managed by ZMemory.
+For example, `text.indexOf("éЖ🙂", "Ж")` returns `1` using a zero-based
+Unicode code-point index. A missing search returns `-1`.
 
-### `zrandom as random`
+### `zp.random as random`
 
 - `integer(minimum: number, maximum: number) -> number`: inclusive integer bounds.
 - `number(minimum: number, maximum: number) -> number`: lower-inclusive, upper-exclusive.
@@ -80,7 +107,7 @@ match. Native Windows x64 supports integer, boolean, choice, and shuffle;
 `number()` is explicitly unsupported because native floating-point values are
 not implemented.
 
-### `zcollections as collections`
+### `zp.collections as collections`
 
 `sum(values: number[]) -> number`, `average(values: number[]) -> number`,
 `min(values: number[]) -> number`, and `max(values: number[]) -> number`.
@@ -92,7 +119,7 @@ not implemented.
 `min`, `max`, `first`, and `last` reject empty arrays. `reverse`, `sort`, and
 `unique` return new arrays and do not mutate their input. `contains` and
 `count` compare numbers by value. These operations are available in the
-interpreter and Windows x64 native runtime; native numbers are integer-only.
+interpreter and Windows x64 native runtime.
 Z+ arrays are mutable dynamic arrays: `push(values, value)`, `insert(values,
 index, value)`, `pop(values)`, `remove(values, index)`, `contains(values,
 value)`, `clear(values)`, and `length(values)` provide insertion, removal,
@@ -107,8 +134,10 @@ Initialize array-backed collections with typed arrays, for example
 - `List<T>`: `size()`, `add(value)`, `get(index)`, `removeAt(index)`, and `clear()`.
 - `Stack<T>`: `size()`, `push(value)`, and `pop()`; popping an empty stack uses
   the underlying array bounds diagnostic.
-- `Queue<T>`: `size()`, `enqueue(value)`, and `dequeue()`; removing from an
-  empty queue uses the underlying array bounds diagnostic.
+- `Queue<T>`: `size()`, `enqueue(value)`, and `dequeue()`; dequeuing an empty
+  queue throws `cannot dequeue from empty Queue`. Enqueue is amortized O(1).
+  Dequeue is O(1) in the common case and amortized O(1); it periodically
+  compacts the consumed prefix in place, so an individual compaction is O(n).
 - `Set<T>`: `size()`, `contains(value)`, `add(value)`, and `remove(value)`.
   Initial values must not contain duplicates; adding an existing value leaves
   the set unchanged.
@@ -122,11 +151,44 @@ Initialize array-backed collections with typed arrays, for example
 
 The generic collection classes use Z+ mutable dynamic arrays and generic
 specialization. They are supported by the interpreter and Windows x64 native
-backend. Native numeric values remain integer-only. Directly accessing the
+backend. Numeric behavior follows the compiler's number representation.
+Directly accessing the
 backing array fields can bypass collection invariants; use the methods above
-for normal operations.
+for normal operations. `List<T>` indexed access is O(1), append is amortized
+O(1), and removal from the middle is O(n). `Stack<T>` push and pop operate at
+the array end and are amortized O(1). `Set<T>` membership, insertion, and
+removal are O(n); `Map<K, V>` lookup, insertion, and removal are O(n), with
+initial duplicate-key validation O(n²). These equality-only generic APIs do
+not promise hash-based lookup. `Queue<T>` retains FIFO order and uses a head
+index, compacting in place when at least 16 entries have been consumed and
+that prefix occupies at least half its storage.
 
-### `zfile as file`
+### `zp.result as result`
+
+Construct `Result<T>(values: T[], errors: string[])` with exactly one value
+and no errors for success, or no values and exactly one error message for
+failure. Results expose
+`isSuccess()`, `isFailure()`, `unwrap()`, `unwrapOr(fallback: T)`, and
+`errorMessage()`. `unwrap()` throws the stored message for a failure;
+`errorMessage()` throws when called on a success. Since Z+ has no immutable
+sum-type values, the implementation stores the value and message in separate
+arrays and validates the exactly-one-state invariant whenever a method is
+called. Mutating the public backing arrays can invalidate a result; normal code
+should initialize results with the documented one-of-two array representation
+and use the methods.
+The module uses source-level generics and works through the interpreter and the
+Windows x64 native backend.
+
+```zp
+use zp.result
+start {
+    let loaded: Result<number> = Result<number>([42], [])
+    let missing: Result<number> = Result<number>([], ["not found"])
+    let value: number = missing.unwrapOr(0)
+} stop
+```
+
+### `zp.file as file`
 
 `read(path: string) -> string`, `write(path: string, contents: string) -> void`,
 `readLines(path: string) -> string[]`,
@@ -149,7 +211,7 @@ Filesystem paths follow the host platform. All listed functions are supported
 by the interpreter and Windows x64 native runtime; filesystem and validation
 failures raise runtime errors in both.
 
-### `zpath as path`
+### `zp.path as path`
 
 `join(left: string, right: string) -> string`,
 `normalize(value: string) -> string`, `extension(value: string) -> string`,
@@ -158,7 +220,7 @@ and `absolute(value: string) -> string`; `isAbsolute(value: string) -> boolean`.
 These use `std::filesystem` path semantics, including platform-specific
 separators and roots.
 
-### `zenv as env`
+### `zp.env as env`
 
 `get(name: string) -> string`, `set(name: string, value: string) -> void`,
 `exists(name: string) -> boolean`, `homeDirectory() -> string`,
@@ -168,19 +230,33 @@ affect only the current process. The interpreter receives program arguments
 after `--` in `zp run file.zp -- arg...`; native programs see their process
 arguments, excluding the executable name.
 
-### `ztime as time`
+### `zp.time as time`
 
-`now() -> number` returns Unix seconds.
+`now() -> number` returns wall-clock Unix seconds. `monotonic() -> number`
+returns seconds from the process's monotonic clock; its value is suitable only
+for measuring elapsed time within the current process and is not a date or
+timestamp. `elapsedSince(startTimestamp: number) -> number` returns elapsed
+monotonic seconds and rejects non-finite values and timestamps later than the
+current monotonic reading.
 `format(timestamp: number, pattern: string) -> string` and
 `parse(value: string, pattern: string) -> number` use the host C++
 `strftime`/`get_time` format directives and local time zone.
 `year`, `month`, `day`, `hour`, `minute`, and `second` each take a timestamp
 `number` and return a `number` component.
 `sleep(milliseconds: number) -> void` blocks the current thread and rejects negative values.
-Native Windows x64 timestamps and numeric results must be representable as
-integers.
+Native Windows x64 supports double-precision timestamps. `sleep` requires an
+integral millisecond count.
 
-### `zargs as args`
+```zp
+use zp.time as time
+start {
+    let started: number = time.monotonic()
+    time.sleep(10)
+    let elapsed: number = time.elapsedSince(started)
+} stop
+```
+
+### `zp.args as args`
 
 `count() -> number`, `get(index: number) -> string`,
 `has(value: string) -> boolean`, and `all() -> string[]`. Indexing is zero-based and excludes the executable name.
@@ -188,7 +264,7 @@ An out-of-range index raises a runtime error. Interpreter arguments are
 provided after `--` to `zp run`; native arguments come from the process command
 line.
 
-### `zlog as log`
+### `zp.log as log`
 
 `debug(message: string) -> void`, `info(message: string) -> void`,
 `warning(message: string) -> void`, `error(message: string) -> void`,
@@ -207,7 +283,7 @@ raise runtime errors unless a function explicitly returns a status or
 validation result. Native support is per operation; see the support summary
 and integration tests before relying on a platform-specific call.
 
-### `zjson as json`
+### `zp.json as json`
 
 | Function | Signature | Purpose |
 |---|---|---|
@@ -227,14 +303,14 @@ JSON, invalid pointers, missing values, type mismatches, and invalid indexes.
 Values cross the API as JSON strings; Z+ does not expose a dynamic JSON object.
 
 ```zp
-use zjson as json
+use zp.json as json
 start {
     let name: string = json.getString("{\"name\":\"Mira\"}", "/name")
     say(name)
 } stop
 ```
 
-### `zfilesystem as fs`
+### `zp.filesystem as fs`
 
 `copyFile(source: string, destination: string, overwrite: boolean) -> boolean`,
 `moveFile(source: string, destination: string, overwrite: boolean) -> boolean`,
@@ -250,7 +326,7 @@ success. `scheduleDeleteOnReboot` is Windows-specific. The remaining APIs use
 the host filesystem; native support follows the packaged runtime's platform
 coverage.
 
-### `zprocess as process`
+### `zp.process as process`
 
 `run(executable: string, arguments: string[], workingDirectory: string,
 timeoutMilliseconds: number) -> string` starts a child process and returns its
@@ -258,12 +334,12 @@ captured output. Invalid arguments, process startup failures, and timeouts are
 runtime errors. Use a fully qualified executable path when portability or
 search-path behavior matters.
 
-### `zcrypto as crypto`
+### `zp.crypto as crypto`
 
 `sha256File(path: string) -> string` returns the lowercase SHA-256 digest of a
 file. File access and hashing failures are runtime errors.
 
-### `zhttp as http`
+### `zp.http as http`
 
 | Function | Signature |
 |---|---|
@@ -287,12 +363,12 @@ as JSON strings. HTTP headers are limited to 16 KiB and 100 fields; client
 request bodies are limited to 16 MiB. Networking support depends on the
 platform runtime.
 
-### `zweb as web`
+### `zp.web as web`
 
-`zweb` is the unified public web module for HTTP/1.x, route tables,
+`zp.web` is the unified public web module for HTTP/1.x, route tables,
 URL-encoded and multipart forms, validation, cookies, in-memory sessions,
 declarative middleware, templates, JSON responses, and safe static files.
-Existing `zhttp` and `zjson` imports remain supported.
+Existing `zp.http` and `zp.json` imports remain supported.
 
 | Area | Public operations |
 |---|---|
@@ -350,7 +426,7 @@ See the [ZWeb API guide](../docs/ZWEB.md),
 [backend runtime guide](../docs/BACKEND.md), and runnable
 [`examples/zweb/`](../examples/zweb/) programs.
 
-### `zsqlite as sqlite`
+### `zp.sqlite as sqlite`
 
 `open(path: string) -> number`, `close(database: number) -> void`,
 `execute(database: number, sql: string, parametersJson: string) -> number`,
@@ -363,7 +439,7 @@ Database handles and SQL failures are reported as runtime errors. Parameters
 are supplied as a JSON array, and query results are JSON text. The interpreter
 and Windows x64 runtime are covered by SQLite integration tests.
 
-### `zregistry as registry`
+### `zp.registry as registry`
 
 `readString(keyPath: string, valueName: string) -> string`,
 `valueKind(keyPath: string, valueName: string) -> string`,
@@ -374,7 +450,7 @@ These APIs access the Windows registry and are unavailable on other platforms.
 Access and type failures are runtime errors; write/delete return whether an
 operation changed a value.
 
-### `zsystem as system`
+### `zp.system as system`
 
 `platform() -> string`, `architecture() -> string`, `osVersion() -> string`,
 `executablePath() -> string`, `availableSpace(path: string) -> number`,
@@ -389,11 +465,11 @@ System-information and filesystem queries use the host platform. Folder
 selection, message boxes, and shortcut operations are platform-dependent
 (Windows UI/shell integrations); unsupported operations report runtime errors.
 
-`zaudio` and `zphysics` provide the APIs documented in
+`zp.audio` and `zp.physics` provide the APIs documented in
 [AUDIO.md](../docs/AUDIO.md) and [PHYSICS.md](../docs/PHYSICS.md).
-`zgraphics` is documented in [ZGraphics](../ZGraphics/README.md), and
-`zmemory.management` in [managed memory](../docs/memory-management.md).
-`stdlib/math/math.zh` retains the source-level `abs`, `min`, `max`, and
+`zp.graphics` is documented in [ZGraphics](../ZPGraphics/README.md), and
+`zp.memory.management` in [managed memory](../docs/memory-management.md).
+`stdlib/zp/math/legacy.zh` retains the source-level `abs`, `min`, `max`, and
 `clamp` helpers.
 
 ## User modules and runtime errors
@@ -421,9 +497,10 @@ stable error codes are not currently part of the language API.
 
 ## Compatibility and backend support
 
-The `collections`, `graphics`, `io`, `math`, and `memory` directories are
-legacy compatibility locations, not additional complete modules. Import the
-documented `z...` module names for supported APIs.
+All official standard-library modules live under `stdlib/zp/`. The former
+`z...` names are compatibility aliases resolved by the compiler and emit a
+deprecation warning. The bare `math` compatibility name refers to the
+source-level helper module; use `zp.math.legacy` for that API.
 
 The interpreter and Windows x64 native runtime are the primary tested
 execution targets. Runtime coverage is module-specific: CTest includes
@@ -437,13 +514,13 @@ certified by the Windows test suite.
 
 | Module | Interpreter | Windows x64 native | Linux native |
 |---|---|---|---|
-| `zmath` | Double-precision | Integer results only; fractional results and constants error | Unsupported |
-| `zstring` | Yes | Yes; byte-oriented strings | Unsupported |
-| `zrandom` | Yes | Integer/bool/array APIs; `number` errors | Unsupported |
-| `zcollections` | Yes | Numeric arrays; integer numbers | Unsupported |
-| `zfile`, `zpath`, `zenv`, `ztime`, `zargs`, `zlog` | Yes | Yes, with integer-only native numbers | Unsupported |
-| `zaudio`, `zgraphics`, `zphysics` | Yes | Windows x64 runtime integrations; see the linked module documentation | Platform-specific |
-| `zjson`, `zhttp`, `zsqlite`, installer/system modules | Runtime bindings exist; see module API and tests | Runtime and platform coverage is per operation | Platform-specific |
+| `zp.math` | Double-precision | Double-precision | Unsupported |
+| `zp.string` | Unicode-valid UTF-8 | Unicode-valid UTF-8 | Unsupported |
+| `zp.random` | Yes | Integer/bool/array APIs; `number` errors | Unsupported |
+| `zp.collections` | Yes | Numeric arrays | Unsupported |
+| `zp.file`, `zp.path`, `zp.env`, `zp.time`, `zp.args`, `zp.log` | Yes | Yes; APIs requiring integral units validate them | Unsupported |
+| `zp.audio`, `zp.graphics`, `zp.physics` | Yes | Windows x64 runtime integrations; see the linked module documentation | Platform-specific |
+| `zp.json`, `zp.http`, `zp.sqlite`, installer/system modules | Runtime bindings exist; see module API and tests | Runtime and platform coverage is per operation | Platform-specific |
 
 Native standard-library calls use the packaged `zgraphics_runtime.dll`; keep
 it beside the generated executable. The API wrappers do not add a C++ source

@@ -1,0 +1,52 @@
+start {
+pub class Result<T> {
+    values: T[]
+    errors: string[]
+
+    fn validate() {
+        let valueCount: number = length(this.values)
+        let errorCount: number = length(this.errors)
+        if valueCount == 1 and errorCount == 0 {
+            return
+        } end if
+        if valueCount == 0 and errorCount == 1 {
+            return
+        } end if
+        throw "Result must contain exactly one value or one error"
+    } end fn
+
+    fn isSuccess() -> boolean {
+        this.validate()
+        return length(this.values) == 1
+    } end fn
+
+    fn isFailure() -> boolean {
+        this.validate()
+        return length(this.errors) == 1
+    } end fn
+
+    fn unwrap() -> T {
+        this.validate()
+        if length(this.errors) == 1 {
+            throw this.errors[0]
+        } end if
+        return this.values[0]
+    } end fn
+
+    fn unwrapOr(fallback: T) -> T {
+        this.validate()
+        if length(this.errors) == 1 {
+            return fallback
+        } end if
+        return this.values[0]
+    } end fn
+
+    fn errorMessage() -> string {
+        this.validate()
+        if length(this.values) == 1 {
+            throw "cannot read an error message from a successful Result"
+        } end if
+        return this.errors[0]
+    } end fn
+} end class
+} stop

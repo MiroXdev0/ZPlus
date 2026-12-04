@@ -1,0 +1,11 @@
+start {
+    let first: number = 2
+    let second: number = 3
+    let combine: fn(number): number =
+        fn(value: number): number {
+            return first * 100 + second * 10 + value
+        } end fn
+    first = 9
+    second = 8
+    say(combine(1))
+} stop

@@ -1,0 +1,13 @@
+start {
+    pub fn commands(output: string): string {
+        if (output == "-h") {
+            output = "-help-"
+        } else if (output == "exit"){
+            printz("exit");
+        } else{
+            printz("Invalid!\n");
+        } end if
+
+        return output;
+    } end fn
+} stop

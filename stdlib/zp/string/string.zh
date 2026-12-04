@@ -8,6 +8,12 @@ pub fn lower(value: string): string {
 pub fn trim(value: string): string {
     return __zstdlib_string_trim(value)
 } end fn
+pub fn trimStart(value: string): string {
+    return __zstdlib_string_trimStart(value)
+} end fn
+pub fn trimEnd(value: string): string {
+    return __zstdlib_string_trimEnd(value)
+} end fn
 pub fn split(value: string, delimiter: string): string[] {
     return __zstdlib_string_split(value, delimiter)
 } end fn
@@ -15,6 +21,9 @@ pub fn join(values: string[], separator: string): string {
     return __zstdlib_string_join(values, separator)
 } end fn
 pub fn replace(value: string, search: string, replacement: string): string {
+    return __zstdlib_string_replace(value, search, replacement)
+} end fn
+pub fn replaceAll(value: string, search: string, replacement: string): string {
     return __zstdlib_string_replace(value, search, replacement)
 } end fn
 pub fn contains(value: string, search: string): boolean {
@@ -32,10 +41,205 @@ pub fn substring(value: string, offset: number, size: number): string {
 pub fn length(value: string): number {
     return __zstdlib_string_length(value)
 } end fn
+pub fn indexOf(value: string, search: string): number {
+    return __zstdlib_string_indexOf(value, search)
+} end fn
+pub fn lastIndexOf(value: string, search: string): number {
+    return __zstdlib_string_lastIndexOf(value, search)
+} end fn
 pub fn reverse(value: string): string {
     return __zstdlib_string_reverse(value)
 } end fn
 pub fn repeat(value: string, repetitions: number): string {
     return __zstdlib_string_repeat(value, repetitions)
 } end fn
+pub fn slice(value: string, offset: number, finish: number): string {
+    return __zstdlib_string_slice(value, offset, finish)
+} end fn
+pub fn count(value: string, search: string): number {
+    return __zstdlib_string_count(value, search)
+} end fn
+pub fn padStart(value: string, targetLength: number, padding: string): string {
+    return __zstdlib_string_padStart(value, targetLength, padding)
+} end fn
+pub fn padEnd(value: string, targetLength: number, padding: string): string {
+    return __zstdlib_string_padEnd(value, targetLength, padding)
+} end fn
+pub fn insert(value: string, codePointIndex: number, insertion: string): string {
+    return __zstdlib_string_insert(value, codePointIndex, insertion)
+} end fn
+pub fn remove(value: string, codePointIndex: number, amount: number): string {
+    return __zstdlib_string_remove(value, codePointIndex, amount)
+} end fn
+pub fn compare(left: string, right: string): number {
+    return __zstdlib_string_compare(left, right)
+} end fn
+pub fn equalsIgnoreCase(left: string, right: string): boolean {
+    return __zstdlib_string_equalsIgnoreCase(left, right)
+} end fn
+pub fn isWhitespace(value: string): boolean {
+    return __zstdlib_string_isWhitespace(value)
+} end fn
+pub fn isNumeric(value: string): boolean {
+    return __zstdlib_string_isNumeric(value)
+} end fn
+pub fn isAlphabetic(value: string): boolean {
+    return __zstdlib_string_isAlphabetic(value)
+} end fn
+pub fn isEmpty(value: string): boolean {
+    return __zstdlib_string_length(value) == 0
+} end fn
+pub fn byteLength(value: string): number {
+    return __zstdlib_string_byteLength(value)
+} end fn
+pub fn isValidUtf8(value: string): boolean {
+    return __zstdlib_string_isValidUtf8(value)
+} end fn
+pub fn byteOffsetOf(value: string, codePointIndex: number): number {
+    return __zstdlib_string_byteOffsetOf(value, codePointIndex)
+} end fn
+pub fn codePointAt(value: string, codePointIndex: number): number {
+    return __zstdlib_string_codePointAt(value, codePointIndex)
+} end fn
+pub fn fromCodePoint(codePoint: number): string {
+    return __zstdlib_string_fromCodePoint(codePoint)
+} end fn
+pub fn isAscii(value: string): boolean {
+    return __zstdlib_string_isAscii(value)
+} end fn
+pub fn toAscii(value: string): string {
+    return __zstdlib_string_toAscii(value)
+} end fn
+pub fn normalize(value: string, form: string): string {
+    return __zstdlib_string_normalize(value, form)
+} end fn
+pub fn normalizeNFC(value: string): string {
+    return normalize(value, "NFC")
+} end fn
+pub fn normalizeNFD(value: string): string {
+    return normalize(value, "NFD")
+} end fn
+pub fn normalizeNFKC(value: string): string {
+    return normalize(value, "NFKC")
+} end fn
+pub fn normalizeNFKD(value: string): string {
+    return normalize(value, "NFKD")
+} end fn
+pub fn regexMatches(value: string, pattern: string): boolean {
+    return __zstdlib_string_regexMatches(value, pattern)
+} end fn
+pub fn regexFind(value: string, pattern: string): string {
+    return __zstdlib_string_regexFind(value, pattern)
+} end fn
+pub fn regexGroup(value: string, pattern: string, groupIndex: number): string {
+    return __zstdlib_string_regexGroup(value, pattern, groupIndex)
+} end fn
+pub fn regexReplace(value: string, pattern: string, replacement: string): string {
+    return __zstdlib_string_regexReplace(value, pattern, replacement)
+} end fn
+pub fn regexReplaceFirst(value: string, pattern: string, replacement: string): string {
+    return __zstdlib_string_regexReplaceFirst(value, pattern, replacement)
+} end fn
+pub fn hexEncode(value: string): string {
+    return __zstdlib_string_hexEncode(value)
+} end fn
+pub fn hexDecode(value: string): string {
+    return __zstdlib_string_hexDecode(value)
+} end fn
+pub fn base64Encode(value: string): string {
+    return __zstdlib_string_base64Encode(value)
+} end fn
+pub fn base64Decode(value: string): string {
+    return __zstdlib_string_base64Decode(value)
+} end fn
+pub fn urlEncode(value: string): string {
+    return __zstdlib_string_urlEncode(value)
+} end fn
+pub fn urlDecode(value: string): string {
+    return __zstdlib_string_urlDecode(value)
+} end fn
+pub fn jsonEscape(value: string): string {
+    return __zstdlib_string_jsonEscape(value)
+} end fn
+pub fn jsonUnescape(value: string): string {
+    return __zstdlib_string_jsonUnescape(value)
+} end fn
+pub fn formatNumber(value: number, precision: number): string {
+    return __zstdlib_string_formatNumber(value, precision)
+} end fn
+pub fn formatInteger(value: number, base: number): string {
+    return __zstdlib_string_formatInteger(value, base)
+} end fn
+
+pub class StringBuilder {
+    parts: string[]
+    partCount: number = 0
+    totalLength: number = 0
+
+    fn append(value: string) {
+        push(this.parts, value)
+        this.partCount = this.partCount + 1
+        this.totalLength = this.totalLength + __zstdlib_string_length(value)
+    } end fn
+
+    fn appendNumber(value: number) {
+        let converted: string = to_string(value)
+        push(this.parts, converted)
+        this.partCount = this.partCount + 1
+        this.totalLength = this.totalLength + __zstdlib_string_length(converted)
+    } end fn
+
+    fn appendBoolean(value: boolean) {
+        if value {
+            push(this.parts, "true")
+            this.totalLength = this.totalLength + 4
+        } else {
+            push(this.parts, "false")
+            this.totalLength = this.totalLength + 5
+        } end if
+        this.partCount = this.partCount + 1
+    } end fn
+
+    fn appendCodePoint(value: number) {
+        let converted: string = fromCodePoint(value)
+        push(this.parts, converted)
+        this.partCount = this.partCount + 1
+        this.totalLength = this.totalLength + 1
+    } end fn
+
+    fn insertPart(index: number, value: string) {
+        if index < 0 or index > this.partCount or index != __zstdlib_math_floor(index) {
+            throw "StringBuilder insertion index is outside the parts"
+        } end if
+        let newParts: string[] = []
+        for partIndex in 0..this.partCount {
+            if partIndex == index {
+                push(newParts, value)
+            } end if
+            if partIndex < this.partCount {
+                push(newParts, this.parts[partIndex])
+            } end if
+        } end for
+        if index == this.partCount {
+            push(newParts, value)
+        } end if
+        this.parts = newParts
+        this.partCount = this.partCount + 1
+        this.totalLength = this.totalLength + __zstdlib_string_length(value)
+    } end fn
+
+    fn clear() {
+        this.parts = []
+        this.partCount = 0
+        this.totalLength = 0
+    } end fn
+
+    fn length() -> number {
+        return this.totalLength
+    } end fn
+
+    fn build() -> string {
+        return join(this.parts, "")
+    } end fn
+} end class
 } stop

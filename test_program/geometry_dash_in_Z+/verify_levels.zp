@@ -1,0 +1,33 @@
+use "game/levels.zh" as levels
+
+start {
+    let valid: boolean = true
+    let verified: number = 0
+    for level in 0..5 {
+        let positions: number[] = levels.obstacleX(level)
+        let kinds: number[] = levels.obstacleKind(level)
+        let count: number = 0
+        let previous: number = -1
+        let last: number = 0
+        let safeGap: number = levels.maxSpeed(level) * 37
+        for position in positions {
+            if previous >= 0 {
+                let gap: number = position - previous
+                if safeGap > gap { valid = false } else { } end if
+            } else { } end if
+            if position <= previous { valid = false } else { } end if
+            if kinds[count] < 0 or kinds[count] > 2 { valid = false } else { } end if
+            previous = position
+            last = position
+            count += 1
+        } end for
+        if count < 10 { valid = false } else { } end if
+        if levels.length(level) <= last { valid = false } else { } end if
+        verified += 1
+    } end for
+    if valid and verified == 5 {
+        printz("verified five authored levels: ordered obstacles, matching kinds, safe spacing, and reachable endings\n")
+    } else {
+        printz("level layout verification failed\n")
+    } end if
+} stop

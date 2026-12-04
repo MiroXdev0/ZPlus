@@ -2,6 +2,7 @@
 
 #include "Http.hpp"
 #include "Json.hpp"
+#include "TextEncoding.hpp"
 
 #include <algorithm>
 #include <array>
@@ -36,40 +37,8 @@ std::string trim(std::string_view value) {
     return std::string(value.substr(first, last - first + 1));
 }
 
-int hexValue(char ch) {
-    if (ch >= '0' && ch <= '9') return ch - '0';
-    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
-    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
-    return -1;
-}
-
 std::string decode(std::string_view value, bool plusAsSpace) {
-    std::string result;
-    result.reserve(value.size());
-    for (std::size_t index = 0; index < value.size(); ++index) {
-        if (value[index] == '%') {
-            if (index + 2 >= value.size()) {
-                throw std::invalid_argument("malformed percent escape in web value");
-            }
-            const int high = hexValue(value[index + 1]);
-            const int lowValue = hexValue(value[index + 2]);
-            if (high < 0 || lowValue < 0) {
-                throw std::invalid_argument("malformed percent escape in web value");
-            }
-            result.push_back(static_cast<char>((high << 4) | lowValue));
-            index += 2;
-        } else if (plusAsSpace && value[index] == '+') {
-            result.push_back(' ');
-        } else {
-            result.push_back(value[index]);
-        }
-    }
-    return result;
-}
-
-bool unreserved(unsigned char ch) {
-    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-        (ch >= '0' && ch <= '9') || ch == '-' || ch == '.' || ch == '_' || ch == '~';
+    return zplus::encoding::percentDecode(value, plusAsSpace);
 }
 
 bool validToken(std::string_view value) {
@@ -268,19 +237,7 @@ std::string readStaticFile(const std::filesystem::path& file, std::int64_t maxim
 } // namespace
 
 std::string urlEncode(const std::string& value) {
-    constexpr char hex[] = "0123456789ABCDEF";
-    std::string result;
-    result.reserve(value.size());
-    for (const unsigned char ch : value) {
-        if (unreserved(ch)) {
-            result.push_back(static_cast<char>(ch));
-        } else {
-            result.push_back('%');
-            result.push_back(hex[ch >> 4]);
-            result.push_back(hex[ch & 0x0f]);
-        }
-    }
-    return result;
+    return zplus::encoding::percentEncode(value);
 }
 
 std::string urlDecode(const std::string& value) {

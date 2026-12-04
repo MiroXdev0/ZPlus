@@ -1,0 +1,10 @@
+start {
+    fn makeReader(value: number): fn(): number {
+        return fn(): number {
+            return value
+        } end fn
+    } end fn
+
+    let read: fn(): number = makeReader(42)
+    say(read())
+} stop

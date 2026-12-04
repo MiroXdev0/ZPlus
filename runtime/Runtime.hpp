@@ -7,67 +7,33 @@
 
 namespace zplus::runtime {
 
-// ============================================================
-// Runtime
-// ============================================================
-//
-// Executes Z+ IR produced by IRBuilder.
-//
-// Supported entry points:
-//
-//     main()
-//     start()
-//
-// If neither exists, the first function in the module is used.
-//
-// ============================================================
 
 class Runtime {
 
 public:
 
-    // --------------------------------------------------------
-    // Constructor
-    // --------------------------------------------------------
 
     Runtime() = default;
 
-    // --------------------------------------------------------
-    // Initialize runtime
-    // --------------------------------------------------------
 
     void initialize();
 
-    // --------------------------------------------------------
-    // Execute IR module
-    // --------------------------------------------------------
 
+    // Entry priority: main(), generated entry, start(), then the first function.
     int execute(
         const zplus::ir::Module& module,
         const std::vector<std::string>& arguments = {}
     );
 
-    // --------------------------------------------------------
-    // Execute textual bytecode
-    // --------------------------------------------------------
 
+    // Legacy textual bytecode entry point.
     int executeBytecode(
         const std::string& bytecode
     );
 };
 
 
-// ============================================================
-// Convenience functions
-// ============================================================
-//
-// These let existing code use:
-//
-//     zplus::runtime::execute(module)
-//
-// without needing to manually create Runtime.
-//
-
+// Convenience wrapper for callers that do not need a Runtime instance.
 int execute(
     const zplus::ir::Module& module
 );

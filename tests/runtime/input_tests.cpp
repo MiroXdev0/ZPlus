@@ -15,6 +15,9 @@ extern "C" const char* zpi_read_managed() noexcept;
 extern "C" const char* zpi_string_data(const char* value) noexcept;
 extern "C" std::int64_t zpi_push_roots(
     const std::uintptr_t* slots, std::size_t count) noexcept;
+extern "C" std::int64_t zpi_push_roots_masked(
+    const std::uintptr_t* slots, const std::uint8_t* mask,
+    std::size_t count) noexcept;
 extern "C" std::int64_t zpi_pop_roots() noexcept;
 extern "C" std::int64_t zpi_collect_strings() noexcept;
 extern "C" std::int64_t zpi_managed_string_count() noexcept;
@@ -130,11 +133,23 @@ void testManagedReadStringsSurviveAndCollect() {
                 "managed input heap grew with reassigned strings");
     }
 
-    roots[0] = 0;
-    require(zpi_collect_strings() == 1,
-            "unreferenced managed input string was not reclaimed");
     require(zpi_pop_roots() == 0,
             "native input test root stack was unbalanced");
+    roots[0] = reinterpret_cast<std::uintptr_t>(held);
+    roots[1] = 0;
+    const std::uint8_t rootMask[] = {1, 0};
+    require(zpi_push_roots_masked(roots, rootMask, 2) == 0,
+            "could not install masked native input roots");
+    roots[1] = reinterpret_cast<std::uintptr_t>(zpi_read_managed());
+    require(zpi_collect_strings() == 1,
+            "masked native input roots retained an excluded string");
+    require(zpi_managed_string_count() == 1,
+            "masked native input collection retained an excluded string");
+    require(std::string_view(zpi_string_data(held)) ==
+                "held across reassignment",
+            "masked native input collection reclaimed a retained string");
+    require(zpi_pop_roots() == 0,
+            "masked native input root stack was unbalanced");
     require(zpi_memory_shutdown() == 0,
             "native input managed heap did not shut down cleanly");
     zpi_set_exception_slot(nullptr);

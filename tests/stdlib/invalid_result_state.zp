@@ -1,0 +1,6 @@
+use zp.result
+
+start {
+    let invalid = Result<number>([], [])
+    invalid.isSuccess()
+} stop

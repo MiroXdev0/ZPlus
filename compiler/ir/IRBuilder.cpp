@@ -12,26 +12,15 @@ namespace zplus::ir {
 
 namespace {
 
-// ============================================================
-// AST cast helper
-// ============================================================
 
 template <typename T, typename U>
 const T* as(const U* node) {
     return dynamic_cast<const T*>(node);
 }
 
-// ============================================================
-// Terminator detection
-// ============================================================
 
 bool isTerminator(const Instruction& instruction) {
-    return
-        instruction.opcode == "br" ||
-        instruction.opcode == "condbr" ||
-        instruction.opcode == "switch" ||
-        instruction.opcode == "ret" ||
-        instruction.opcode == "throw";
+    return isTerminatorOpcode(instruction.opcode());
 }
 
 
@@ -64,8 +53,26 @@ zplus::semantic::Type irType(const zplus::ast::Type* type) {
         }
         case zplus::ast::Type::Kind::Array:
             return Type::array(irType(type->elementType.get()));
+        case zplus::ast::Type::Kind::Optional:
+            return type->elementType
+                ? Type::optional(irType(type->elementType.get()))
+                : zplus::semantic::Type(
+                    zplus::semantic::TypeKind::Optional);
         case zplus::ast::Type::Kind::Pointer:
             return Type::pointer(irType(type->elementType.get()));
+        case zplus::ast::Type::Kind::Function: {
+            std::vector<Type> parameters;
+            parameters.reserve(type->parameters.size());
+            for (const auto& parameter : type->parameters) {
+                parameters.push_back(parameter
+                    ? irType(parameter.get())
+                    : Type::unknown());
+            }
+            const Type returnType = type->returnType
+                ? irType(type->returnType.get())
+                : Type::voidType();
+            return Type::function(std::move(parameters), returnType);
+        }
         default: return Type::unknown();
     }
 }
@@ -225,7 +232,7 @@ void specializeGenericModule(Module& module) {
 
         for (auto& block : function.blocks) {
             for (auto& instruction : block.instructions) {
-                if (instruction.opcode == "struct_new" &&
+                if (instruction.opcode() == Opcode::StructNew &&
                     !instruction.operands.empty()) {
                     const std::string baseName = instruction.operands.front().name;
                     const StructType* target = module.findStructType(baseName);
@@ -277,7 +284,7 @@ void specializeGenericModule(Module& module) {
                     }
                 }
 
-                if (instruction.opcode != "call" ||
+                if (instruction.opcode() != Opcode::Call ||
                     instruction.operands.empty() ||
                     instruction.operands.front().kind != Value::Kind::Identifier) {
                     continue;
@@ -320,7 +327,7 @@ void specializeGenericModule(Module& module) {
         for (auto& block : function.blocks) {
             for (auto& instruction : block.instructions) {
                 instruction.calleeFunctionIndex = kInvalidFunctionIndex;
-                if (instruction.opcode != "call" ||
+                if (instruction.opcode() != Opcode::Call ||
                     instruction.operands.empty()) {
                     continue;
                 }
@@ -335,72 +342,69 @@ void specializeGenericModule(Module& module) {
     }
 }
 
-// ============================================================
-// Binary operators
-// ============================================================
 
-std::string binaryOpcode(zplus::TokenType type) {
+Opcode binaryOpcode(zplus::TokenType type) {
 
     switch (type) {
 
         case zplus::TokenType::Plus:
-            return "add";
+            return Opcode::Add;
 
         case zplus::TokenType::Minus:
-            return "sub";
+            return Opcode::Sub;
 
         case zplus::TokenType::Star:
-            return "mul";
+            return Opcode::Mul;
 
         case zplus::TokenType::Slash:
-            return "div";
+            return Opcode::Div;
 
         case zplus::TokenType::Percent:
-            return "mod";
+            return Opcode::Mod;
 
         case zplus::TokenType::EqualEqual:
-            return "cmp_eq";
+            return Opcode::CmpEq;
 
         case zplus::TokenType::NotEqual:
-            return "cmp_ne";
+            return Opcode::CmpNe;
 
         case zplus::TokenType::Less:
-            return "cmp_lt";
+            return Opcode::CmpLt;
 
         case zplus::TokenType::LessEqual:
-            return "cmp_le";
+            return Opcode::CmpLe;
 
         case zplus::TokenType::Greater:
-            return "cmp_gt";
+            return Opcode::CmpGt;
 
         case zplus::TokenType::GreaterEqual:
-            return "cmp_ge";
+            return Opcode::CmpGe;
 
         case zplus::TokenType::AndAnd:
         case zplus::TokenType::And:
-            return "and";
+            return Opcode::And;
 
         case zplus::TokenType::OrOr:
         case zplus::TokenType::Or:
-            return "or";
+            return Opcode::Or;
 
         case zplus::TokenType::BitAnd:
-            return "bitand";
+            return Opcode::BitAnd;
 
         case zplus::TokenType::BitOr:
-            return "bitor";
+            return Opcode::BitOr;
 
         case zplus::TokenType::BitXor:
-            return "bitxor";
+            return Opcode::BitXor;
 
         case zplus::TokenType::LeftShift:
-            return "shl";
+            return Opcode::ShiftLeft;
 
         case zplus::TokenType::RightShift:
-            return "shr";
+            return Opcode::ShiftRight;
 
         case zplus::TokenType::Is:
-            return "is";
+            return Opcode::Is;
 
         default:
             throw std::runtime_error(
@@ -410,46 +414,42 @@ std::string binaryOpcode(zplus::TokenType type) {
 }
 
 
-// ============================================================
-// Assignment operators
-// ============================================================
-
-std::string assignmentOpcode(zplus::TokenType type) {
+Opcode assignmentOpcode(zplus::TokenType type) {
 
     switch (type) {
 
         case zplus::TokenType::Equal:
-            return "store";
+            return Opcode::Store;
 
         case zplus::TokenType::PlusEqual:
-            return "add_assign";
+            return Opcode::AddAssign;
 
         case zplus::TokenType::MinusEqual:
-            return "sub_assign";
+            return Opcode::SubAssign;
 
         case zplus::TokenType::StarEqual:
-            return "mul_assign";
+            return Opcode::MulAssign;
 
         case zplus::TokenType::SlashEqual:
-            return "div_assign";
+            return Opcode::DivAssign;
 
         case zplus::TokenType::PercentEqual:
-            return "mod_assign";
+            return Opcode::ModAssign;
 
         case zplus::TokenType::AndEqual:
-            return "and_assign";
+            return Opcode::AndAssign;
 
         case zplus::TokenType::OrEqual:
-            return "or_assign";
+            return Opcode::OrAssign;
 
         case zplus::TokenType::XorEqual:
-            return "xor_assign";
+            return Opcode::XorAssign;
 
         case zplus::TokenType::LeftShiftEqual:
-            return "shl_assign";
+            return Opcode::ShiftLeftAssign;
 
         case zplus::TokenType::RightShiftEqual:
-            return "shr_assign";
+            return Opcode::ShiftRightAssign;
 
         default:
             throw std::runtime_error(
@@ -479,7 +479,7 @@ void assignRuntimeSlots(Module& module) {
         for (auto& block : currentFunction.blocks) {
             for (auto& instruction : block.instructions) {
                 addLocal(instruction.result);
-                if (instruction.opcode == "alloc" &&
+                if (instruction.opcode() == Opcode::Alloc &&
                     !instruction.operands.empty() &&
                     !globalSlots.contains(instruction.operands[0].name)) {
                     addLocal(instruction.operands[0].name);
@@ -523,7 +523,7 @@ void assignRuntimeSlots(Module& module) {
     for (auto& callerFunction : module.functions) {
         for (auto& block : callerFunction.blocks) {
             for (auto& instruction : block.instructions) {
-                if (instruction.opcode != "call" ||
+                if (instruction.opcode() != Opcode::Call ||
                     instruction.operands.empty()) {
                     continue;
                 }
@@ -546,10 +546,6 @@ void assignRuntimeSlots(Module& module) {
 
 } // namespace
 
-
-// ============================================================
-// Build module
-// ============================================================
 
 Module IRBuilder::build(
     const zplus::ast::Program& program
@@ -587,10 +583,6 @@ Module IRBuilder::build(
     return module;
 }
 
-
-// ============================================================
-// Program
-// ============================================================
 
 void IRBuilder::buildProgram(
     const zplus::ast::Program& program,
@@ -808,7 +800,7 @@ void IRBuilder::buildProgram(
     BasicBlock* currentBlock =
         &entry;
     const std::string topLevelScope = nextLabel("scope");
-    Instruction topLevelScopePush{"scope_push"};
+    Instruction topLevelScopePush{Opcode::ScopePush};
     topLevelScopePush.scopeId = topLevelScope;
     topLevelScopePush.scopeDepth = deferScopeIds_.size();
     currentBlock->emit(std::move(topLevelScopePush));
@@ -842,7 +834,6 @@ void IRBuilder::buildProgram(
             continue;
         }
 
-        // Functions live at module level.
         if (const auto* function =
                 as<zplus::ast::FunctionDeclaration>(
                     statement.get())) {
@@ -876,11 +867,11 @@ void IRBuilder::buildProgram(
         !blockTerminated(currentBlock)
     ) {
 
-        Instruction topLevelScopePop{"scope_pop"};
+        Instruction topLevelScopePop{Opcode::ScopePop};
         topLevelScopePop.scopeId = topLevelScope;
         currentBlock->emit(std::move(topLevelScopePop));
         currentBlock->emit(
-            Instruction{"ret"}
+            Instruction{Opcode::Ret}
         );
     }
     deferScopeIds_.pop_back();
@@ -903,15 +894,11 @@ void IRBuilder::buildProgram(
         }
 
         if (initializerBlock && !blockTerminated(initializerBlock)) {
-            initializerBlock->emit(Instruction{"ret"});
+            initializerBlock->emit(Instruction{Opcode::Ret});
         }
     }
 }
 
-
-// ============================================================
-// Statement dispatch
-// ============================================================
 
 void IRBuilder::buildStatement(
     const zplus::ast::Statement& statement,
@@ -1218,10 +1205,6 @@ void IRBuilder::buildStatement(
 }
 
 
-// ============================================================
-// start
-// ============================================================
-
 void IRBuilder::buildStart(
     const zplus::ast::StartStatement& statement,
     Module& module,
@@ -1238,10 +1221,6 @@ void IRBuilder::buildStart(
     buildScopedStatements(statement.body, module, function, block);
 }
 
-
-// ============================================================
-// Variable
-// ============================================================
 
 void IRBuilder::buildVariable(
     const zplus::ast::VariableDeclaration& statement,
@@ -1267,7 +1246,7 @@ void IRBuilder::buildVariable(
                : statement.internalName);
     Value target{variableName, Value::Kind::Identifier};
     target.type = resolvedType(statement, statement.type.get());
-    currentBlock->emit(Instruction{"alloc", {}, {target}});
+    currentBlock->emit(Instruction{Opcode::Alloc, {}, {target}});
 
     if (statement.initializer) {
 
@@ -1287,7 +1266,7 @@ void IRBuilder::buildVariable(
 
         currentBlock->emit(
             Instruction{
-                "store",
+                Opcode::Store,
                 {},
                 {
                     target,
@@ -1300,7 +1279,7 @@ void IRBuilder::buildVariable(
         if (structure && std::all_of(
                 structure->fields.begin(), structure->fields.end(),
                 [](const StructField& field) { return field.hasDefault; })) {
-            Instruction instruction{"struct_new", nextTemporary()};
+            Instruction instruction{Opcode::StructNew, nextTemporary()};
             instruction.resultType = target.type;
             instruction.genericTypeArguments = target.type.arguments;
             Value structType{structure->name};
@@ -1311,7 +1290,7 @@ void IRBuilder::buildVariable(
             }
             const Value value{instruction.result};
             currentBlock->emit(std::move(instruction));
-            currentBlock->emit(Instruction{"store", {}, {target, value}});
+            currentBlock->emit(Instruction{Opcode::Store, {}, {target, value}});
         }
     }
 
@@ -1319,7 +1298,7 @@ void IRBuilder::buildVariable(
 
         currentBlock->emit(
             Instruction{
-                "freeze",
+                Opcode::Freeze,
                 {},
                 {
                     Value{statement.name}
@@ -1329,10 +1308,6 @@ void IRBuilder::buildVariable(
     }
 }
 
-
-// ============================================================
-// Expression statement
-// ============================================================
 
 void IRBuilder::buildExpressionStatement(
     const zplus::ast::ExpressionStatement& statement,
@@ -1356,10 +1331,6 @@ void IRBuilder::buildExpressionStatement(
     );
 }
 
-
-// ============================================================
-// Return
-// ============================================================
 
 void IRBuilder::buildReturn(
     const zplus::ast::ReturnStatement& statement,
@@ -1394,7 +1365,7 @@ void IRBuilder::buildReturn(
 
     for (auto scope = deferScopeIds_.rbegin();
          scope != deferScopeIds_.rend(); ++scope) {
-        Instruction scopePop{"scope_pop"};
+        Instruction scopePop{Opcode::ScopePop};
         scopePop.scopeId = *scope;
         currentBlock->emit(std::move(scopePop));
     }
@@ -1402,7 +1373,7 @@ void IRBuilder::buildReturn(
     if (statement.hasValue && statement.value) {
         currentBlock->emit(
             Instruction{
-                "ret",
+                Opcode::Ret,
                 {},
                 {value}
             }
@@ -1411,7 +1382,7 @@ void IRBuilder::buildReturn(
     } else {
 
         currentBlock->emit(
-            Instruction{"ret"}
+            Instruction{Opcode::Ret}
         );
     }
 }
@@ -1428,7 +1399,7 @@ void IRBuilder::buildThrow(
     if (!currentBlock) {
         throw std::runtime_error("throw expression lost its basic block");
     }
-    Instruction instruction{"throw", {}, {value}};
+    Instruction instruction{Opcode::Throw, {}, {value}};
     instruction.location = statement.location;
     currentBlock->emit(std::move(instruction));
 }
@@ -1448,15 +1419,15 @@ void IRBuilder::buildTry(
         ? statement.catchName
         : statement.catchBindingName;
     const auto branchTo = [](BasicBlock& from, const std::string& label) {
-        from.emit(Instruction{"br", {}, {Value{label, Value::Kind::Identifier}}});
+        from.emit(Instruction{Opcode::Branch, {}, {Value{label, Value::Kind::Identifier}}});
     };
 
     branchTo(*currentBlock, tryBlock.label);
     currentBlock = &tryBlock;
     currentLocation_ = statement.location;
     currentBlock->emit(Instruction{
-        "alloc", {}, {Value{catchName, Value::Kind::Identifier}}});
-    Instruction begin{"try_push", {}, {
+        Opcode::Alloc, {}, {Value{catchName, Value::Kind::Identifier}}});
+    Instruction begin{Opcode::TryPush, {}, {
         Value{catchBlock.label, Value::Kind::Identifier},
         Value{catchName, Value::Kind::Identifier}
     }};
@@ -1466,7 +1437,7 @@ void IRBuilder::buildTry(
     buildScopedStatements(statement.tryBody, module, function, currentBlock);
     if (currentBlock && !blockTerminated(currentBlock)) {
         currentBlock->emit(Instruction{
-            "try_pop", {}, {Value{catchBlock.label, Value::Kind::Identifier}}});
+            Opcode::TryPop, {}, {Value{catchBlock.label, Value::Kind::Identifier}}});
         branchTo(*currentBlock, mergeBlock.label);
     }
 
@@ -1496,7 +1467,22 @@ void IRBuilder::buildDefer(
         throw std::runtime_error("defer requires one function call");
     }
 
-    Value callee = buildExpression(*call->callee, module, function, currentBlock);
+    Value callee;
+    if (const auto* identifier =
+            as<zplus::ast::Identifier>(call->callee.get())) {
+        const std::string resolved =
+            identifier->bindingName.empty()
+                ? identifier->name
+                : identifier->bindingName;
+        const std::string functionName = module.resolveFunction(resolved);
+        if (module.findFunction(functionName)) {
+            callee = Value{functionName, Value::Kind::Identifier};
+        } else {
+            callee = buildExpression(*call->callee, module, function, currentBlock);
+        }
+    } else {
+        callee = buildExpression(*call->callee, module, function, currentBlock);
+    }
     if (!currentBlock) {
         throw std::runtime_error("deferred call lost its basic block");
     }
@@ -1513,7 +1499,7 @@ void IRBuilder::buildDefer(
             throw std::runtime_error("deferred argument lost its basic block");
         }
     }
-    Instruction instruction{"defer_push", {}, std::move(operands)};
+    Instruction instruction{Opcode::DeferPush, {}, std::move(operands)};
     instruction.location = statement.location;
     if (deferScopeIds_.empty()) {
         throw std::runtime_error("defer has no enclosing scope");
@@ -1531,7 +1517,7 @@ void IRBuilder::buildScopedStatements(
 ) const {
     if (!currentBlock) return;
     const std::string scopeId = nextLabel("scope");
-    Instruction scopePush{"scope_push"};
+    Instruction scopePush{Opcode::ScopePush};
     scopePush.scopeId = scopeId;
     scopePush.scopeDepth = deferScopeIds_.size();
     currentBlock->emit(std::move(scopePush));
@@ -1543,7 +1529,7 @@ void IRBuilder::buildScopedStatements(
         if (!currentBlock || blockTerminated(currentBlock)) break;
     }
     if (currentBlock && !blockTerminated(currentBlock)) {
-        Instruction scopePop{"scope_pop"};
+        Instruction scopePop{Opcode::ScopePop};
         scopePop.scopeId = scopeId;
         currentBlock->emit(std::move(scopePop));
     }
@@ -1551,10 +1537,6 @@ void IRBuilder::buildScopedStatements(
     --deferScopeDepth_;
 }
 
-
-// ============================================================
-// If
-// ============================================================
 
 void IRBuilder::buildIf(
     const zplus::ast::IfStatement& statement,
@@ -1609,7 +1591,7 @@ void IRBuilder::buildIf(
 
     currentBlock->emit(
         Instruction{
-            "condbr",
+            Opcode::ConditionalBranch,
             {},
             {
                 condition,
@@ -1624,10 +1606,6 @@ void IRBuilder::buildIf(
     );
 
 
-    // --------------------------------------------------------
-    // Then
-    // --------------------------------------------------------
-
     BasicBlock* thenCurrent = &thenBlock;
     buildScopedStatements(
         statement.thenBody, module, function, thenCurrent);
@@ -1639,7 +1617,7 @@ void IRBuilder::buildIf(
 
         thenCurrent->emit(
             Instruction{
-                "br",
+                Opcode::Branch,
                 {},
                 {
                     Value{endBlock.label}
@@ -1648,10 +1626,6 @@ void IRBuilder::buildIf(
         );
     }
 
-
-    // --------------------------------------------------------
-    // Else
-    // --------------------------------------------------------
 
     if (elseBlock) {
 
@@ -1666,7 +1640,7 @@ void IRBuilder::buildIf(
 
             elseCurrent->emit(
                 Instruction{
-                    "br",
+                    Opcode::Branch,
                     {},
                     {
                         Value{endBlock.label}
@@ -1680,10 +1654,6 @@ void IRBuilder::buildIf(
         &endBlock;
 }
 
-
-// ============================================================
-// While
-// ============================================================
 
 void IRBuilder::buildWhile(
     const zplus::ast::WhileStatement& statement,
@@ -1719,7 +1689,7 @@ void IRBuilder::buildWhile(
 
     currentBlock->emit(
         Instruction{
-            "br",
+            Opcode::Branch,
             {},
             {
                 Value{conditionBlock.label}
@@ -1727,10 +1697,6 @@ void IRBuilder::buildWhile(
         }
     );
 
-
-    // --------------------------------------------------------
-    // Condition
-    // --------------------------------------------------------
 
     BasicBlock* conditionCurrent =
         &conditionBlock;
@@ -1749,22 +1715,28 @@ void IRBuilder::buildWhile(
         );
     }
 
-    conditionCurrent->emit(
-        Instruction{
-            "condbr",
-            {},
-            {
-                condition,
-                Value{bodyBlock.label},
-                Value{endBlock.label}
-            }
-        }
-    );
+    const auto* literalCondition =
+        dynamic_cast<const zplus::ast::Literal*>(statement.condition.get());
+    const bool conditionIsConstantTrue =
+        literalCondition &&
+        literalCondition->kind == zplus::ast::Literal::Kind::Boolean &&
+        literalCondition->value == "true";
+    if (conditionIsConstantTrue) {
+        conditionCurrent->emit(
+            Instruction{Opcode::Branch, {}, {Value{bodyBlock.label}}});
+    } else {
+        conditionCurrent->emit(
+            Instruction{
+                Opcode::ConditionalBranch,
+                {},
+                {
+                    condition,
+                    Value{bodyBlock.label},
+                    Value{endBlock.label}
+                }
+            });
+    }
 
-
-    // --------------------------------------------------------
-    // Loop context
-    // --------------------------------------------------------
 
     breakTargets_.push_back(
         endBlock.label
@@ -1777,10 +1749,6 @@ void IRBuilder::buildWhile(
     );
 
 
-    // --------------------------------------------------------
-    // Body
-    // --------------------------------------------------------
-
     BasicBlock* bodyCurrent = &bodyBlock;
     buildScopedStatements(statement.body, module, function, bodyCurrent);
 
@@ -1791,7 +1759,7 @@ void IRBuilder::buildWhile(
 
         bodyCurrent->emit(
             Instruction{
-                "br",
+                Opcode::Branch,
                 {},
                 {
                     Value{conditionBlock.label}
@@ -1806,40 +1774,17 @@ void IRBuilder::buildWhile(
     loopScopeDepths_.pop_back();
     breakScopeDepths_.pop_back();
 
-    currentBlock =
-        &endBlock;
+    const bool bodyReturns =
+        bodyCurrent &&
+        !bodyCurrent->instructions.empty() &&
+        bodyCurrent->instructions.back().opcode() == Opcode::Ret;
+    if (conditionIsConstantTrue && bodyReturns) {
+        currentBlock = nullptr;
+    } else {
+        currentBlock = &endBlock;
+    }
 }
 
-
-// ============================================================
-// Repeat
-// ============================================================
-//
-// repeat (N):
-//
-//     body
-//
-// end
-//
-// becomes:
-//
-//     counter = N
-//
-// repeat.cond:
-//     cmp_gt counter, 0
-//     condbr cmp, repeat.body, repeat.end
-//
-// repeat.body:
-//     body
-//     dec counter
-//     br repeat.cond
-//
-// repeat.end:
-//
-// IMPORTANT:
-// N does NOT get expanded into N IR instructions.
-// repeat (1000000) still creates only 3 blocks.
-//
 
 void IRBuilder::buildRepeat(
     const zplus::ast::RepeatStatement& statement,
@@ -1848,6 +1793,7 @@ void IRBuilder::buildRepeat(
     BasicBlock*& currentBlock
 ) const {
 
+    // Repeat counts become a counter loop; the count is not unrolled.
     if (
         !currentBlock ||
         !statement.count
@@ -1870,21 +1816,13 @@ void IRBuilder::buildRepeat(
     }
 
 
-    // --------------------------------------------------------
-    // Counter
-    // --------------------------------------------------------
-
     const std::string counter =
         nextTemporary();
 
-    Instruction counterMove{"mov", counter, {count}};
+    Instruction counterMove{Opcode::Move, counter, {count}};
     counterMove.resultType = zplus::semantic::Type::number();
     currentBlock->emit(std::move(counterMove));
 
-
-    // --------------------------------------------------------
-    // Blocks
-    // --------------------------------------------------------
 
     BasicBlock& conditionBlock =
         createBlock(
@@ -1907,7 +1845,7 @@ void IRBuilder::buildRepeat(
 
     currentBlock->emit(
         Instruction{
-            "br",
+            Opcode::Branch,
             {},
             {
                 Value{conditionBlock.label}
@@ -1915,10 +1853,6 @@ void IRBuilder::buildRepeat(
         }
     );
 
-
-    // --------------------------------------------------------
-    // Condition
-    // --------------------------------------------------------
 
     const std::string comparison =
         nextTemporary();
@@ -1928,13 +1862,13 @@ void IRBuilder::buildRepeat(
     Value zero{"0", Value::Kind::Number};
     zero.type = zplus::semantic::Type::number();
     Instruction comparisonInstruction{
-        "cmp_gt", comparison, {counterValue, zero}};
+        Opcode::CmpGt, comparison, {counterValue, zero}};
     comparisonInstruction.resultType = zplus::semantic::Type::boolean();
     conditionBlock.emit(std::move(comparisonInstruction));
 
     conditionBlock.emit(
         Instruction{
-            "condbr",
+            Opcode::ConditionalBranch,
             {},
             {
                 Value{comparison},
@@ -1944,10 +1878,6 @@ void IRBuilder::buildRepeat(
         }
     );
 
-
-    // --------------------------------------------------------
-    // Loop context
-    // --------------------------------------------------------
 
     breakTargets_.push_back(
         endBlock.label
@@ -1960,17 +1890,9 @@ void IRBuilder::buildRepeat(
     );
 
 
-    // --------------------------------------------------------
-    // Body
-    // --------------------------------------------------------
-
     BasicBlock* bodyCurrent = &bodyBlock;
     buildScopedStatements(statement.body, module, function, bodyCurrent);
 
-
-    // --------------------------------------------------------
-    // Decrement
-    // --------------------------------------------------------
 
     if (
         bodyCurrent &&
@@ -1979,7 +1901,7 @@ void IRBuilder::buildRepeat(
 
         bodyCurrent->emit(
             Instruction{
-                "dec",
+                Opcode::Dec,
                 {},
                 {
                     Value{counter}
@@ -1989,7 +1911,7 @@ void IRBuilder::buildRepeat(
 
         bodyCurrent->emit(
             Instruction{
-                "br",
+                Opcode::Branch,
                 {},
                 {
                     Value{conditionBlock.label}
@@ -2009,10 +1931,6 @@ void IRBuilder::buildRepeat(
 }
 
 
-// ============================================================
-// For
-// ============================================================
-
 void IRBuilder::buildFor(
     const zplus::ast::ForStatement& statement,
     Module& module,
@@ -2024,10 +1942,6 @@ void IRBuilder::buildFor(
         return;
     }
 
-
-    // --------------------------------------------------------
-    // Initializer
-    // --------------------------------------------------------
 
     if (statement.initializer) {
 
@@ -2043,10 +1957,6 @@ void IRBuilder::buildFor(
         }
     }
 
-
-    // --------------------------------------------------------
-    // Blocks
-    // --------------------------------------------------------
 
     BasicBlock& conditionBlock =
         createBlock(
@@ -2075,7 +1985,7 @@ void IRBuilder::buildFor(
 
     currentBlock->emit(
         Instruction{
-            "br",
+            Opcode::Branch,
             {},
             {
                 Value{conditionBlock.label}
@@ -2083,10 +1993,6 @@ void IRBuilder::buildFor(
         }
     );
 
-
-    // --------------------------------------------------------
-    // Condition
-    // --------------------------------------------------------
 
     BasicBlock* conditionCurrent =
         &conditionBlock;
@@ -2109,7 +2015,7 @@ void IRBuilder::buildFor(
 
         conditionCurrent->emit(
             Instruction{
-                "condbr",
+                Opcode::ConditionalBranch,
                 {},
                 {
                     condition,
@@ -2123,7 +2029,7 @@ void IRBuilder::buildFor(
 
         conditionBlock.emit(
             Instruction{
-                "br",
+                Opcode::Branch,
                 {},
                 {
                     Value{bodyBlock.label}
@@ -2132,10 +2038,6 @@ void IRBuilder::buildFor(
         );
     }
 
-
-    // --------------------------------------------------------
-    // Loop context
-    // --------------------------------------------------------
 
     breakTargets_.push_back(
         endBlock.label
@@ -2148,10 +2050,6 @@ void IRBuilder::buildFor(
     );
 
 
-    // --------------------------------------------------------
-    // Body
-    // --------------------------------------------------------
-
     BasicBlock* bodyCurrent = &bodyBlock;
     buildScopedStatements(statement.body, module, function, bodyCurrent);
 
@@ -2163,7 +2061,7 @@ void IRBuilder::buildFor(
 
         bodyCurrent->emit(
             Instruction{
-                "br",
+                Opcode::Branch,
                 {},
                 {
                     Value{incrementBlock.label}
@@ -2172,10 +2070,6 @@ void IRBuilder::buildFor(
         );
     }
 
-
-    // --------------------------------------------------------
-    // Increment
-    // --------------------------------------------------------
 
     BasicBlock* incrementCurrent =
         &incrementBlock;
@@ -2197,7 +2091,7 @@ void IRBuilder::buildFor(
 
         incrementCurrent->emit(
             Instruction{
-                "br",
+                Opcode::Branch,
                 {},
                 {
                     Value{conditionBlock.label}
@@ -2216,10 +2110,6 @@ void IRBuilder::buildFor(
         &endBlock;
 }
 
-
-// ============================================================
-// Break
-// ============================================================
 
 void IRBuilder::buildBreak(
     const zplus::ast::BreakStatement&,
@@ -2243,14 +2133,14 @@ void IRBuilder::buildBreak(
         ? 0
         : breakScopeDepths_.back();
     for (std::size_t i = deferScopeIds_.size(); i > scopeDepth; --i) {
-        Instruction scopePop{"scope_pop"};
+        Instruction scopePop{Opcode::ScopePop};
         scopePop.scopeId = deferScopeIds_[i - 1];
         currentBlock->emit(std::move(scopePop));
     }
 
     currentBlock->emit(
         Instruction{
-            "br",
+            Opcode::Branch,
             {},
             {
                 Value{
@@ -2261,10 +2151,6 @@ void IRBuilder::buildBreak(
     );
 }
 
-
-// ============================================================
-// Continue
-// ============================================================
 
 void IRBuilder::buildContinue(
     const zplus::ast::ContinueStatement&,
@@ -2288,14 +2174,14 @@ void IRBuilder::buildContinue(
         ? 0
         : loopScopeDepths_.back();
     for (std::size_t i = deferScopeIds_.size(); i > scopeDepth; --i) {
-        Instruction scopePop{"scope_pop"};
+        Instruction scopePop{Opcode::ScopePop};
         scopePop.scopeId = deferScopeIds_[i - 1];
         currentBlock->emit(std::move(scopePop));
     }
 
     currentBlock->emit(
         Instruction{
-            "br",
+            Opcode::Branch,
             {},
             {
                 Value{
@@ -2306,10 +2192,6 @@ void IRBuilder::buildContinue(
     );
 }
 
-
-// ============================================================
-// Function
-// ============================================================
 
 void IRBuilder::buildFunction(
     const zplus::ast::FunctionDeclaration& statement,
@@ -2334,6 +2216,10 @@ void IRBuilder::buildFunction(
     if (!function.blocks.empty()) {
         return;
     }
+    if (statement.body.empty()) {
+        function.external = true;
+        return;
+    }
 
     const std::size_t receiverOffset = statement.ownerClass.empty() ? 0 : 1;
 
@@ -2355,7 +2241,7 @@ void IRBuilder::buildFunction(
         BasicBlock& helperEntry = helper.createBlock("entry");
         BasicBlock* helperBlock = &helperEntry;
         for (const auto& previous : helper.parameters) {
-            helperBlock->emit(Instruction{"param", {}, {Value{previous.name}}});
+            helperBlock->emit(Instruction{Opcode::Param, {}, {Value{previous.name}}});
         }
 
         const Value defaultValue = buildExpression(
@@ -2369,7 +2255,7 @@ void IRBuilder::buildFunction(
                 "default argument expression did not produce a return value"
             );
         }
-        helperBlock->emit(Instruction{"ret", {}, {defaultValue}});
+        helperBlock->emit(Instruction{Opcode::Ret, {}, {defaultValue}});
     }
 
     BasicBlock& entry = function.createBlock("entry");
@@ -2379,7 +2265,7 @@ void IRBuilder::buildFunction(
         Value receiver{"this", Value::Kind::Identifier};
         receiver.type = zplus::semantic::Type::custom(statement.ownerClass);
         currentBlock->emit(
-            Instruction{"param", {}, {receiver}}
+            Instruction{Opcode::Param, {}, {receiver}}
         );
     }
 
@@ -2396,16 +2282,13 @@ void IRBuilder::buildFunction(
         argument.type = resolvedType(*parameter, parameter->type.get());
         currentBlock->emit(
             Instruction{
-                "param",
+                Opcode::Param,
                 {},
                 {argument}
             }
         );
     }
 
-    // --------------------------------------------------------
-    // Body
-    // --------------------------------------------------------
 
     const std::size_t savedDeferDepth = deferScopeDepth_;
     std::vector<std::string> savedDeferScopeIds =
@@ -2417,17 +2300,13 @@ void IRBuilder::buildFunction(
     deferScopeIds_ = std::move(savedDeferScopeIds);
 
 
-    // --------------------------------------------------------
-    // Implicit return
-    // --------------------------------------------------------
-
     if (
         currentBlock &&
         !blockTerminated(currentBlock)
     ) {
 
         currentBlock->emit(
-            Instruction{"ret"}
+            Instruction{Opcode::Ret}
         );
     }
 }
@@ -2528,10 +2407,6 @@ void IRBuilder::prepareFunction(
 }
 
 
-// ============================================================
-// Switch
-// ============================================================
-
 void IRBuilder::buildSwitch(
     const zplus::ast::SwitchStatement& statement,
     Module& module,
@@ -2596,12 +2471,8 @@ void IRBuilder::buildSwitch(
     }
 
 
-    // --------------------------------------------------------
-    // Switch instruction
-    // --------------------------------------------------------
-
     Instruction instruction{
-        "switch"
+        Opcode::Switch
     };
 
     instruction.operands.push_back(
@@ -2661,19 +2532,11 @@ void IRBuilder::buildSwitch(
     );
 
 
-    // --------------------------------------------------------
-    // Case context
-    // --------------------------------------------------------
-
     breakTargets_.push_back(
         endBlock.label
     );
     breakScopeDepths_.push_back(deferScopeDepth_);
 
-
-    // --------------------------------------------------------
-    // Cases
-    // --------------------------------------------------------
 
     for (std::size_t i = 0;
          i < statement.cases.size();
@@ -2694,7 +2557,7 @@ void IRBuilder::buildSwitch(
 
             caseCurrent->emit(
                 Instruction{
-                    "br",
+                    Opcode::Branch,
                     {},
                     {
                         Value{endBlock.label}
@@ -2704,10 +2567,6 @@ void IRBuilder::buildSwitch(
         }
     }
 
-
-    // --------------------------------------------------------
-    // Default
-    // --------------------------------------------------------
 
     if (defaultBlock) {
 
@@ -2722,7 +2581,7 @@ void IRBuilder::buildSwitch(
 
             defaultCurrent->emit(
                 Instruction{
-                    "br",
+                    Opcode::Branch,
                     {},
                     {
                         Value{endBlock.label}
@@ -2740,10 +2599,6 @@ void IRBuilder::buildSwitch(
         &endBlock;
 }
 
-
-// ============================================================
-// Struct
-// ============================================================
 
 void IRBuilder::buildStruct(
     const zplus::ast::StructDeclaration& statement,
@@ -2792,10 +2647,6 @@ void IRBuilder::buildStruct(
     module.types.push_back("struct:" + statement.name);
 }
 
-
-// ============================================================
-// Class
-// ============================================================
 
 void IRBuilder::buildClass(
     const zplus::ast::ClassDeclaration& statement,
@@ -2867,10 +2718,6 @@ void IRBuilder::buildClass(
 }
 
 
-// ============================================================
-// Enum
-// ============================================================
-
 void IRBuilder::buildEnum(
     const zplus::ast::EnumDeclaration& statement,
     Module& module
@@ -2914,10 +2761,6 @@ void IRBuilder::buildEnum(
     }
 }
 
-
-// ============================================================
-// Namespace
-// ============================================================
 
 void IRBuilder::buildNamespace(
     const zplus::ast::NamespaceDeclaration& statement,
@@ -2980,10 +2823,6 @@ void IRBuilder::buildNamespace(
 }
 
 
-// ============================================================
-// Import
-// ============================================================
-
 void IRBuilder::buildImport(
     const zplus::ast::ImportDeclaration& statement,
     Module& module
@@ -2995,9 +2834,7 @@ void IRBuilder::buildImport(
         );
     }
 
-    Instruction instruction{
-        "import"
-    };
+    Instruction instruction{Opcode::Import};
 
     instruction.operands.push_back(
         Value{
@@ -3020,10 +2857,6 @@ void IRBuilder::buildImport(
 }
 
 
-// ============================================================
-// Export
-// ============================================================
-
 void IRBuilder::buildExport(
     const zplus::ast::ExportDeclaration& statement,
     Module& module,
@@ -3043,10 +2876,6 @@ void IRBuilder::buildExport(
     );
 }
 
-
-// ============================================================
-// Expression dispatch
-// ============================================================
 
 Value IRBuilder::buildExpression(
     const zplus::ast::Expression& expression,
@@ -3083,7 +2912,7 @@ Value IRBuilder::buildExpression(
     if (const auto* literal = as<zplus::ast::Literal>(&expression)) {
         result = buildLiteral(*literal);
     } else if (const auto* identifier = as<zplus::ast::Identifier>(&expression)) {
-        result = buildIdentifier(*identifier);
+        result = buildIdentifier(*identifier, module, function, currentBlock);
         result.name = module.resolveVariable(
             module.resolveFunction(result.name)
         );
@@ -3095,6 +2924,8 @@ Value IRBuilder::buildExpression(
         result = buildAssignment(*assignment, module, function, currentBlock);
     } else if (const auto* conditional = as<zplus::ast::ConditionalExpression>(&expression)) {
         result = buildConditional(*conditional, module, function, currentBlock);
+    } else if (const auto* lambda = as<zplus::ast::LambdaExpression>(&expression)) {
+        result = buildLambda(*lambda, module, function, currentBlock);
     } else if (const auto* call = as<zplus::ast::CallExpression>(&expression)) {
         result = buildCall(*call, module, function, currentBlock);
     } else if (const auto* index = as<zplus::ast::IndexExpression>(&expression)) {
@@ -3121,7 +2952,7 @@ Value IRBuilder::buildExpression(
                 instruction.resultType = result.type;
                 instruction.resultTypeIsResolved = true;
             }
-            if (instruction.opcode == "alloc" &&
+            if (instruction.opcode() == Opcode::Alloc &&
                 !instruction.operands.empty() &&
                 instruction.operands[0].name == result.name) {
                 instruction.operands[0].type = result.type;
@@ -3131,10 +2962,6 @@ Value IRBuilder::buildExpression(
     return result;
 }
 
-
-// ============================================================
-// Literal
-// ============================================================
 
 Value IRBuilder::buildLiteral(
     const zplus::ast::Literal& expression
@@ -3171,12 +2998,11 @@ Value IRBuilder::buildLiteral(
 }
 
 
-// ============================================================
-// Identifier
-// ============================================================
-
 Value IRBuilder::buildIdentifier(
-    const zplus::ast::Identifier& expression
+    const zplus::ast::Identifier& expression,
+    Module& module,
+    Function& function,
+    BasicBlock*& currentBlock
 ) const {
 
     if (expression.name.empty()) {
@@ -3185,18 +3011,30 @@ Value IRBuilder::buildIdentifier(
         );
     }
 
-    return Value{
+    const std::string binding =
         expression.bindingName.empty()
             ? expression.name
-            : expression.bindingName,
-        Value::Kind::Identifier
-    };
+            : expression.bindingName;
+    if (expression.resolvedType &&
+        expression.resolvedType->kind ==
+            zplus::semantic::TypeKind::Function &&
+        module.findFunction(expression.name)) {
+        if (!currentBlock) {
+            throw std::runtime_error("function reference lost its basic block");
+        }
+        const std::string result = nextTemporary();
+        Instruction instruction{Opcode::FunctionRef, result};
+        instruction.resultType = *expression.resolvedType;
+        instruction.operands.push_back(
+            Value{module.resolveFunction(expression.name),
+                  Value::Kind::Identifier});
+        currentBlock->emit(std::move(instruction));
+        return Value{result, Value::Kind::Identifier};
+    }
+    return Value{module.resolveVariable(binding),
+                 Value::Kind::Identifier};
 }
 
-
-// ============================================================
-// Unary
-// ============================================================
 
 Value IRBuilder::buildUnary(
     const zplus::ast::UnaryExpression& expression,
@@ -3228,43 +3066,43 @@ Value IRBuilder::buildUnary(
     const std::string result =
         nextTemporary();
 
-    std::string opcode;
+    Opcode opcode;
 
     switch (expression.operatorType) {
 
         case zplus::TokenType::Plus:
-            opcode = "pos";
+            opcode = Opcode::Pos;
             break;
 
         case zplus::TokenType::Minus:
-            opcode = "neg";
+            opcode = Opcode::Neg;
             break;
 
         case zplus::TokenType::Exclamation:
         case zplus::TokenType::Not:
-            opcode = "not";
+            opcode = Opcode::Not;
             break;
 
         case zplus::TokenType::BitNot:
-            opcode = "bitnot";
+            opcode = Opcode::BitNot;
             break;
 
         case zplus::TokenType::Star:
-            opcode = "load";
+            opcode = Opcode::Load;
             break;
 
         case zplus::TokenType::PlusPlus:
             opcode =
                 expression.prefix
-                    ? "pre_inc"
-                    : "post_inc";
+                    ? Opcode::PreInc
+                    : Opcode::PostInc;
             break;
 
         case zplus::TokenType::MinusMinus:
             opcode =
                 expression.prefix
-                    ? "pre_dec"
-                    : "post_dec";
+                    ? Opcode::PreDec
+                    : Opcode::PostDec;
             break;
 
         default:
@@ -3289,9 +3127,109 @@ Value IRBuilder::buildUnary(
 }
 
 
-// ============================================================
-// Binary
-// ============================================================
+Value IRBuilder::buildLambda(
+    const zplus::ast::LambdaExpression& expression,
+    Module& module,
+    Function& function,
+    BasicBlock*& currentBlock
+) const {
+    const std::string lambdaName =
+        "__zp_lambda_" + std::to_string(lambdaCounter_++);
+
+    std::vector<zplus::semantic::Type> captureTypes =
+        expression.captureTypes;
+    std::vector<zplus::semantic::Type> parameterTypes;
+    for (const auto& parameter : expression.parameters) {
+        parameterTypes.push_back(parameter
+            ? parameter->resolvedType.value_or(
+                  parameter->type
+                      ? resolvedType(*parameter->type)
+                      : zplus::semantic::Type::unknown())
+            : zplus::semantic::Type::unknown());
+    }
+    zplus::semantic::Type returnType = expression.returnType
+        ? resolvedType(*expression.returnType)
+        : zplus::semantic::Type::voidType();
+
+    Function& lambdaFunction = module.createFunction(lambdaName);
+    lambdaFunction.location = expression.location;
+    lambdaFunction.returnType = returnType;
+    lambdaFunction.requiredParameterCount =
+        expression.parameters.size();
+
+    for (std::size_t index = 0; index < expression.captures.size(); ++index) {
+        Parameter capture;
+        capture.name = index < expression.captureBindings.size()
+            ? expression.captureBindings[index]
+            : expression.captures[index];
+        capture.type = index < captureTypes.size()
+            ? captureTypes[index]
+            : zplus::semantic::Type::unknown();
+        lambdaFunction.parameters.push_back(std::move(capture));
+    }
+    for (const auto& parameter : expression.parameters) {
+        if (!parameter) continue;
+        Parameter lambdaParameter;
+        lambdaParameter.name = parameter->bindingName.empty()
+            ? parameter->name
+            : parameter->bindingName;
+        lambdaParameter.type = parameter->resolvedType.value_or(
+            parameter->type ? resolvedType(*parameter->type)
+                            : zplus::semantic::Type::unknown());
+        lambdaFunction.parameters.push_back(std::move(lambdaParameter));
+    }
+
+    BasicBlock& lambdaEntry = lambdaFunction.createBlock("entry");
+    BasicBlock* lambdaBlock = &lambdaEntry;
+    for (const Parameter& lambdaParameter : lambdaFunction.parameters) {
+        lambdaBlock->emit(Instruction{
+            Opcode::Param,
+            {},
+            {Value{lambdaParameter.name, Value::Kind::Identifier}}
+        });
+    }
+
+    const std::size_t savedDeferDepth = deferScopeDepth_;
+    std::vector<std::string> savedDeferScopeIds =
+        std::move(deferScopeIds_);
+    deferScopeDepth_ = 0;
+    deferScopeIds_.clear();
+    for (const auto& lambdaStatement : expression.body) {
+        if (!lambdaStatement || !lambdaBlock) continue;
+        buildStatement(*lambdaStatement, module, lambdaFunction, lambdaBlock);
+        if (blockTerminated(lambdaBlock)) break;
+    }
+    deferScopeDepth_ = savedDeferDepth;
+    deferScopeIds_ = std::move(savedDeferScopeIds);
+    if (lambdaBlock && !blockTerminated(lambdaBlock)) {
+        lambdaBlock->emit(Instruction{returnType.kind == zplus::semantic::TypeKind::Void
+            ? Opcode::Ret
+            : Opcode::Ret});
+    }
+    const std::string result = nextTemporary();
+    Instruction closure{Opcode::ClosureCreate, result};
+    const std::size_t scopeDepthBase =
+        function.name == kTopLevelEntryName
+            ? 2
+            : function.name.starts_with("__zp_lambda_") ? 0 : 1;
+    closure.scopeDepth = deferScopeDepth_ > scopeDepthBase
+        ? deferScopeDepth_ - scopeDepthBase
+        : 0;
+    closure.resultType = zplus::semantic::Type::function(
+        std::move(parameterTypes), returnType);
+    closure.operands.push_back(
+        Value{lambdaName, Value::Kind::Identifier});
+    for (const std::string& capture : expression.captures) {
+        closure.operands.push_back(
+            Value{capture, Value::Kind::Identifier});
+    }
+    if (!currentBlock) {
+        throw std::runtime_error("lambda expression lost its basic block");
+    }
+    currentBlock->emit(std::move(closure));
+    return Value{result};
+}
+
 
 Value IRBuilder::buildBinary(
     const zplus::ast::BinaryExpression& expression,
@@ -3332,14 +3270,14 @@ Value IRBuilder::buildBinary(
         }
 
         const std::string result = nextTemporary();
-        currentBlock->emit(Instruction{"alloc", {}, {Value{result}}});
+        currentBlock->emit(Instruction{Opcode::Alloc, {}, {Value{result}}});
 
         BasicBlock& rightBlock = createBlock(function, "logic.right");
         BasicBlock& shortBlock = createBlock(function, "logic.short");
         BasicBlock& endBlock = createBlock(function, "logic.end");
 
         currentBlock->emit(Instruction{
-            "condbr",
+            Opcode::ConditionalBranch,
             {},
             {
                 left,
@@ -3349,14 +3287,14 @@ Value IRBuilder::buildBinary(
         });
 
         shortBlock.emit(Instruction{
-            "store",
+            Opcode::Store,
             {},
             {
                 Value{result, Value::Kind::Identifier},
                 Value{isOr ? "true" : "false", Value::Kind::Boolean}
             }
         });
-        shortBlock.emit(Instruction{"br", {}, {Value{endBlock.label}}});
+        shortBlock.emit(Instruction{Opcode::Branch, {}, {Value{endBlock.label}}});
 
         BasicBlock* rightCurrent = &rightBlock;
         const Value right = buildExpression(
@@ -3371,14 +3309,14 @@ Value IRBuilder::buildBinary(
             );
         }
         rightCurrent->emit(Instruction{
-            "store",
+            Opcode::Store,
             {},
             {
                 Value{result, Value::Kind::Identifier},
                 right
             }
         });
-        rightCurrent->emit(Instruction{"br", {}, {Value{endBlock.label}}});
+        rightCurrent->emit(Instruction{Opcode::Branch, {}, {Value{endBlock.label}}});
 
         currentBlock = &endBlock;
         return Value{result};
@@ -3430,10 +3368,6 @@ Value IRBuilder::buildBinary(
 }
 
 
-// ============================================================
-// Assignment
-// ============================================================
-
 Value IRBuilder::buildAssignment(
     const zplus::ast::AssignmentExpression& expression,
     Module& module,
@@ -3482,7 +3416,7 @@ Value IRBuilder::buildAssignment(
             );
         } else {
             const std::string currentValueName = nextTemporary();
-            Instruction load{"index", currentValueName, {object, index}};
+            Instruction load{Opcode::Index, currentValueName, {object, index}};
             load.resultType = indexTarget->resolvedType.value_or(
                 zplus::semantic::Type::unknown());
             currentBlock->emit(std::move(load));
@@ -3493,18 +3427,18 @@ Value IRBuilder::buildAssignment(
                 function,
                 currentBlock
             );
-            std::string opcode;
+            Opcode opcode;
             switch (expression.operatorType) {
-                case zplus::TokenType::PlusEqual: opcode = "add"; break;
-                case zplus::TokenType::MinusEqual: opcode = "sub"; break;
-                case zplus::TokenType::StarEqual: opcode = "mul"; break;
-                case zplus::TokenType::SlashEqual: opcode = "div"; break;
-                case zplus::TokenType::PercentEqual: opcode = "mod"; break;
-                case zplus::TokenType::AndEqual: opcode = "bitand"; break;
-                case zplus::TokenType::OrEqual: opcode = "bitor"; break;
-                case zplus::TokenType::XorEqual: opcode = "bitxor"; break;
-                case zplus::TokenType::LeftShiftEqual: opcode = "shl"; break;
-                case zplus::TokenType::RightShiftEqual: opcode = "shr"; break;
+                case zplus::TokenType::PlusEqual: opcode = Opcode::Add; break;
+                case zplus::TokenType::MinusEqual: opcode = Opcode::Sub; break;
+                case zplus::TokenType::StarEqual: opcode = Opcode::Mul; break;
+                case zplus::TokenType::SlashEqual: opcode = Opcode::Div; break;
+                case zplus::TokenType::PercentEqual: opcode = Opcode::Mod; break;
+                case zplus::TokenType::AndEqual: opcode = Opcode::BitAnd; break;
+                case zplus::TokenType::OrEqual: opcode = Opcode::BitOr; break;
+                case zplus::TokenType::XorEqual: opcode = Opcode::BitXor; break;
+                case zplus::TokenType::LeftShiftEqual: opcode = Opcode::ShiftLeft; break;
+                case zplus::TokenType::RightShiftEqual: opcode = Opcode::ShiftRight; break;
                 default:
                     throw std::runtime_error("unsupported indexed assignment operator");
             }
@@ -3519,7 +3453,7 @@ Value IRBuilder::buildAssignment(
             throw std::runtime_error("indexed assignment value lost its block");
         }
         currentBlock->emit(Instruction{
-            "index_store",
+            Opcode::IndexStore,
             {},
             {object, index, assignedValue}
         });
@@ -3567,22 +3501,22 @@ Value IRBuilder::buildAssignment(
         if (expression.operatorType != zplus::TokenType::Equal) {
             const std::string currentValue = nextTemporary();
             Instruction load{
-                "member", currentValue, {object, Value{memberTarget->member}}};
+                Opcode::Member, currentValue, {object, Value{memberTarget->member}}};
             load.resultType = memberTarget->resolvedType.value_or(
                 zplus::semantic::Type::unknown());
             currentBlock->emit(std::move(load));
-            std::string opcode;
+            Opcode opcode;
             switch (expression.operatorType) {
-                case zplus::TokenType::PlusEqual: opcode = "add"; break;
-                case zplus::TokenType::MinusEqual: opcode = "sub"; break;
-                case zplus::TokenType::StarEqual: opcode = "mul"; break;
-                case zplus::TokenType::SlashEqual: opcode = "div"; break;
-                case zplus::TokenType::PercentEqual: opcode = "mod"; break;
-                case zplus::TokenType::AndEqual: opcode = "bitand"; break;
-                case zplus::TokenType::OrEqual: opcode = "bitor"; break;
-                case zplus::TokenType::XorEqual: opcode = "bitxor"; break;
-                case zplus::TokenType::LeftShiftEqual: opcode = "shl"; break;
-                case zplus::TokenType::RightShiftEqual: opcode = "shr"; break;
+                case zplus::TokenType::PlusEqual: opcode = Opcode::Add; break;
+                case zplus::TokenType::MinusEqual: opcode = Opcode::Sub; break;
+                case zplus::TokenType::StarEqual: opcode = Opcode::Mul; break;
+                case zplus::TokenType::SlashEqual: opcode = Opcode::Div; break;
+                case zplus::TokenType::PercentEqual: opcode = Opcode::Mod; break;
+                case zplus::TokenType::AndEqual: opcode = Opcode::BitAnd; break;
+                case zplus::TokenType::OrEqual: opcode = Opcode::BitOr; break;
+                case zplus::TokenType::XorEqual: opcode = Opcode::BitXor; break;
+                case zplus::TokenType::LeftShiftEqual: opcode = Opcode::ShiftLeft; break;
+                case zplus::TokenType::RightShiftEqual: opcode = Opcode::ShiftRight; break;
                 default:
                     throw std::runtime_error(
                         "unsupported compound member assignment operator");
@@ -3595,7 +3529,7 @@ Value IRBuilder::buildAssignment(
             assignedValue = Value{result};
         }
         currentBlock->emit(Instruction{
-            "member_store", {}, {object, Value{memberTarget->member}, assignedValue}
+            Opcode::MemberStore, {}, {object, Value{memberTarget->member}, assignedValue}
         });
         return assignedValue;
     }
@@ -3693,10 +3627,6 @@ Value IRBuilder::buildAssignment(
 }
 
 
-// ============================================================
-// Conditional
-// ============================================================
-
 Value IRBuilder::buildConditional(
     const zplus::ast::ConditionalExpression& expression,
     Module& module,
@@ -3749,7 +3679,7 @@ Value IRBuilder::buildConditional(
 
     currentBlock->emit(
         Instruction{
-            "select",
+            Opcode::Select,
             result,
             {
                 condition,
@@ -3764,10 +3694,6 @@ Value IRBuilder::buildConditional(
     };
 }
 
-
-// ============================================================
-// Call
-// ============================================================
 
 Value IRBuilder::buildCall(
     const zplus::ast::CallExpression& expression,
@@ -3786,9 +3712,25 @@ Value IRBuilder::buildCall(
         as<zplus::ast::MemberExpression>(expression.callee.get());
     const bool instanceMethod =
         memberCallee && memberCallee->requiresReceiver;
-    Value callee = memberCallee && !memberCallee->resolvedName.empty()
-        ? Value{memberCallee->resolvedName, Value::Kind::Identifier}
-        : buildExpression(*expression.callee, module, function, currentBlock);
+    Value callee;
+    if (memberCallee && !memberCallee->resolvedName.empty()) {
+        callee = Value{memberCallee->resolvedName, Value::Kind::Identifier};
+    } else if (const auto* identifier =
+                   as<zplus::ast::Identifier>(expression.callee.get())) {
+        const std::string resolved =
+            identifier->bindingName.empty()
+                ? identifier->name
+                : identifier->bindingName;
+        const std::string functionName =
+            module.resolveFunction(resolved);
+        if (module.findFunction(functionName)) {
+            callee = Value{functionName, Value::Kind::Identifier};
+        } else {
+            callee = buildExpression(*expression.callee, module, function, currentBlock);
+        }
+    } else {
+        callee = buildExpression(*expression.callee, module, function, currentBlock);
+    }
 
     if (!currentBlock) {
         throw std::runtime_error(
@@ -3802,7 +3744,7 @@ Value IRBuilder::buildCall(
     if (callee.kind == Value::Kind::Identifier) {
         const StructType* structure = module.findStructType(callee.name);
         if (structure) {
-            Instruction instruction{"struct_new", result};
+            Instruction instruction{Opcode::StructNew, result};
             instruction.genericTypeArguments = expression.resolvedTypeArguments;
             instruction.resultType = resolvedType(expression);
             Value structType{structure->name};
@@ -3830,7 +3772,7 @@ Value IRBuilder::buildCall(
     }
 
     Instruction instruction{
-        "call",
+        Opcode::Call,
         result
     };
     instruction.location = expression.location;
@@ -3884,7 +3826,7 @@ Value IRBuilder::buildCall(
             }
 
             const std::string defaultResult = nextTemporary();
-            Instruction defaultCall{"call", defaultResult};
+            Instruction defaultCall{Opcode::Call, defaultResult};
             defaultCall.resultType = target->parameters[i].type;
             defaultCall.genericTypeArguments = expression.resolvedTypeArguments;
             defaultCall.operands.push_back(
@@ -3919,10 +3861,6 @@ Value IRBuilder::buildCall(
     };
 }
 
-
-// ============================================================
-// Index
-// ============================================================
 
 Value IRBuilder::buildIndex(
     const zplus::ast::IndexExpression& expression,
@@ -3967,7 +3905,7 @@ Value IRBuilder::buildIndex(
 
     currentBlock->emit(
         Instruction{
-            "index",
+            Opcode::Index,
             result,
             {
                 object,
@@ -3981,10 +3919,6 @@ Value IRBuilder::buildIndex(
     };
 }
 
-
-// ============================================================
-// Member
-// ============================================================
 
 Value IRBuilder::buildMember(
     const zplus::ast::MemberExpression& expression,
@@ -4064,8 +3998,8 @@ Value IRBuilder::buildMember(
     currentBlock->emit(
         Instruction{
             expression.pointerAccess
-                ? "member_ptr"
-                : "member",
+                ? Opcode::MemberPointer
+                : Opcode::Member,
             result,
             {
                 object,
@@ -4079,10 +4013,6 @@ Value IRBuilder::buildMember(
     };
 }
 
-
-// ============================================================
-// Array
-// ============================================================
 
 Value IRBuilder::buildArray(
     const zplus::ast::ArrayExpression& expression,
@@ -4101,7 +4031,7 @@ Value IRBuilder::buildArray(
         nextTemporary();
 
     Instruction instruction{
-        "array",
+        Opcode::Array,
         result
     };
 

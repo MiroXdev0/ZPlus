@@ -1294,6 +1294,7 @@ test("real compiler reports diagnostics from imported .zh files", {
         const result = await executeCompiler(compiler, ["check", entryFile, "--diagnostics=json"]);
         assert.notEqual(result.code, 0);
         const diagnostic = parseDiagnostics(result.stderr).find(item =>
+            item.severity === "error" &&
             item.file && path.resolve(item.file) === path.resolve(moduleFile));
         assert.ok(diagnostic, result.stderr);
         assert.equal(diagnostic.line, 3);
