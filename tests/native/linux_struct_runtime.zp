@@ -1,0 +1,15 @@
+start {
+    struct Counter {
+        value: number
+    } end struct
+
+    let counter = Counter(7)
+    say(counter.value)
+    counter.value += 3
+    say(counter.value)
+    if counter is Counter {
+        say("struct type check passed")
+    } else {
+        say("struct type check failed")
+    } end if
+} stop

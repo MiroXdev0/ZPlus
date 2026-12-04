@@ -35,6 +35,7 @@
 #include <windows.h>
 #include <winnls.h>
 #else
+#include <dlfcn.h>
 #include <locale.h>
 #include <wctype.h>
 #endif
@@ -871,8 +872,67 @@ std::string stringNormalize(const std::string& value, const std::string& form) {
     normalized.resize(static_cast<std::size_t>(written));
     return wideToUtf8(normalized);
 #else
-    (void)form;
-    throw std::runtime_error("Unicode normalization is supported only on Windows targets");
+    int options = 1 << 1;
+    if (form == "NFC") options |= 1 << 3;
+    else if (form == "NFD") options |= 1 << 4;
+    else if (form == "NFKC") options |= (1 << 2) | (1 << 3);
+    else if (form == "NFKD") options |= (1 << 2) | (1 << 4);
+    else throw std::invalid_argument(
+        "normalization form must be NFC, NFD, NFKC, or NFKD");
+
+    struct Utf8procApi {
+        using Map = std::ptrdiff_t (*) (
+            const std::uint8_t*, std::ptrdiff_t, std::uint8_t**, int);
+        using ErrorMessage = const char* (*)(std::ptrdiff_t);
+
+        Utf8procApi() {
+            for (const char* name : {"libutf8proc.so.3", "libutf8proc.so"}) {
+                library = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+                if (library) break;
+            }
+            if (!library) {
+                throw std::runtime_error(
+                    "Unicode normalization requires libutf8proc on Linux");
+            }
+            map = reinterpret_cast<Map>(dlsym(library, "utf8proc_map"));
+            errorMessage = reinterpret_cast<ErrorMessage>(
+                dlsym(library, "utf8proc_errmsg"));
+            if (!map || !errorMessage) {
+                dlclose(library);
+                library = nullptr;
+                throw std::runtime_error(
+                    "libutf8proc is missing required normalization functions");
+            }
+        }
+
+        void* library = nullptr;
+        Map map = nullptr;
+        ErrorMessage errorMessage = nullptr;
+    };
+
+    if (value.size() > static_cast<std::size_t>(
+            std::numeric_limits<std::ptrdiff_t>::max())) {
+        throw std::length_error("string is too large to normalize");
+    }
+    static const Utf8procApi api;
+    std::uint8_t* normalized = nullptr;
+    const auto length = api.map(
+        reinterpret_cast<const std::uint8_t*>(value.data()),
+        static_cast<std::ptrdiff_t>(value.size()), &normalized, options);
+    if (length < 0) {
+        const char* detail = api.errorMessage(length);
+        const std::string message = detail ? detail : "unknown utf8proc error";
+        std::free(normalized);
+        throw std::runtime_error("Unicode normalization failed: " + message);
+    }
+    if (length == 0) {
+        std::free(normalized);
+        return {};
+    }
+    std::string result(reinterpret_cast<const char*>(normalized),
+                       static_cast<std::size_t>(length));
+    std::free(normalized);
+    return result;
 #endif
 }
 

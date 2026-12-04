@@ -10,24 +10,31 @@ NativeAvailability nativeAvailabilityFor(const std::string& name) {
     if (name == "print" || name == "println" || name == "time") {
         return NativeAvailability::InterpreterOnly;
     }
-    if (name == "to_string" ||
-        name == "length" ||
-        name == "push" ||
-        name == "pop" ||
-        name == "clear" ||
-        name == "insert" ||
-        name == "remove" ||
-        name == "contains") {
+    if (name == "to_string") {
         return NativeAvailability::WindowsX64;
     }
-    if (name.rfind("__zmemory_", 0) == 0 ||
-        name.rfind("__zstdlib_", 0) == 0 ||
-        name.rfind("__zjson_", 0) == 0 ||
+    if (name == "length" || name == "push" || name == "pop" ||
+        name == "clear" || name == "insert" || name == "remove" ||
+        name == "contains") {
+        return NativeAvailability::WindowsAndLinuxX64;
+    }
+    if (name.rfind("__zstdlib_collections_", 0) == 0) {
+        return NativeAvailability::WindowsAndLinuxX64;
+    }
+    if (name.rfind("__zmemory_", 0) == 0) {
+        return NativeAvailability::WindowsAndLinuxX64;
+    }
+    if (name.rfind("__zsqlite_", 0) == 0) {
+        return NativeAvailability::WindowsAndLinuxX64;
+    }
+    if (name.rfind("__zstdlib_", 0) == 0 ||
         name.rfind("__zhttp_", 0) == 0 ||
         name.rfind("__zweb_", 0) == 0 ||
-        name.rfind("__zsqlite_", 0) == 0 ||
         name.rfind("__zgraphics_", 0) == 0) {
         return NativeAvailability::WindowsX64;
+    }
+    if (name.rfind("__zjson_", 0) == 0) {
+        return NativeAvailability::WindowsAndLinuxX64;
     }
     if (name.rfind("__zaudio_", 0) == 0 ||
         name.rfind("__zphysics_", 0) == 0 ||

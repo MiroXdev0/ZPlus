@@ -1,0 +1,248 @@
+61270 21:22:23.727354 execve("/usr/bin/timeout", ["timeout", "3s", "./main"], 0x7ffc4b20b6f0 /* 82 vars */) = 0
+61270 21:22:23.728027 brk(NULL)         = 0x5601d8093000
+61270 21:22:23.728198 mmap(NULL, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x7f1ef7f50000
+61270 21:22:23.728312 access("/etc/ld.so.preload", R_OK) = -1 ENOENT (No such file or directory)
+61270 21:22:23.728409 openat(AT_FDCWD, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 3
+61270 21:22:23.728472 fstat(3, {st_mode=S_IFREG|0644, st_size=138422, ...}) = 0
+61270 21:22:23.728533 mmap(NULL, 138422, PROT_READ, MAP_PRIVATE, 3, 0) = 0x7f1ef7f2e000
+61270 21:22:23.728587 close(3)          = 0
+61270 21:22:23.728638 openat(AT_FDCWD, "/usr/lib/x86_64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC) = 3
+61270 21:22:23.728693 read(3, "\177ELF\2\1\1\3\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0\340\241\2\0\0\0\0\0"..., 832) = 832
+61270 21:22:23.728745 pread64(3, "\6\0\0\0\4\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0"..., 840, 64) = 840
+61270 21:22:23.728796 fstat(3, {st_mode=S_IFREG|0755, st_size=2014248, ...}) = 0
+61270 21:22:23.728847 pread64(3, "\6\0\0\0\4\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0"..., 840, 64) = 840
+61270 21:22:23.728895 mmap(NULL, 2055568, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 3, 0) = 0x7f1ef7d38000
+61270 21:22:23.728946 mmap(0x7f1ef7d60000, 1474560, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3, 0x28000) = 0x7f1ef7d60000
+61270 21:22:23.729004 mmap(0x7f1ef7ec8000, 339968, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3, 0x190000) = 0x7f1ef7ec8000
+61270 21:22:23.729059 mmap(0x7f1ef7f1b000, 24576, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3, 0x1e3000) = 0x7f1ef7f1b000
+61270 21:22:23.729122 mmap(0x7f1ef7f21000, 52624, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS, -1, 0) = 0x7f1ef7f21000
+61270 21:22:23.729194 close(3)          = 0
+61270 21:22:23.729247 mmap(NULL, 12288, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x7f1ef7d35000
+61270 21:22:23.729309 arch_prctl(ARCH_SET_FS, 0x7f1ef7d35740) = 0
+61270 21:22:23.729351 set_tid_address(0x7f1ef7d35d68) = 61270
+61270 21:22:23.729396 set_robust_list(0x7f1ef7d35a20, 24) = 0
+61270 21:22:23.729437 rseq({cpu_id_start=0, cpu_id=RSEQ_CPU_ID_UNINITIALIZED, rseq_cs=NULL, flags=0, node_id=0, mm_cid=0, slice_ctrl={request=0, granted=0, __reserved=0}, __reserved=0}, 33, 0, 0x53053053) = 0
+61270 21:22:23.729548 mprotect(0x7f1ef7f1b000, 16384, PROT_READ) = 0
+61270 21:22:23.729627 mprotect(0x5601c1386000, 4096, PROT_READ) = 0
+61270 21:22:23.729682 mprotect(0x7f1ef7f8f000, 8192, PROT_READ) = 0
+61270 21:22:23.729754 prlimit64(0, RLIMIT_STACK, NULL, {rlim_cur=8192*1024, rlim_max=RLIM64_INFINITY}) = 0
+61270 21:22:23.729826 getrandom("\x8e\x8a\xa2\x8a\x58\xa7\xa3\xc1", 8, GRND_NONBLOCK) = 8
+61270 21:22:23.729879 munmap(0x7f1ef7f2e000, 138422) = 0
+61270 21:22:23.729967 brk(NULL)         = 0x5601d8093000
+61270 21:22:23.730007 brk(0x5601d80b4000) = 0x5601d80b4000
+61270 21:22:23.730065 openat(AT_FDCWD, "/usr/lib/locale/locale-archive", O_RDONLY|O_CLOEXEC) = 3
+61270 21:22:23.730120 fstat(3, {st_mode=S_IFREG|0644, st_size=3064432, ...}) = 0
+61270 21:22:23.730174 mmap(NULL, 3064432, PROT_READ, MAP_PRIVATE, 3, 0) = 0x7f1ef7a00000
+61270 21:22:23.730238 close(3)          = 0
+61270 21:22:23.730329 setpgid(0, 0)     = 0
+61270 21:22:23.730372 rt_sigaction(SIGALRM, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.730427 rt_sigaction(SIGINT, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.730480 rt_sigaction(SIGINT, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.730529 rt_sigaction(SIGQUIT, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.730580 rt_sigaction(SIGQUIT, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.730630 rt_sigaction(SIGHUP, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.730693 rt_sigaction(SIGHUP, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.730742 rt_sigaction(SIGTERM, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.730789 rt_sigaction(SIGPIPE, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.730841 rt_sigaction(SIGPIPE, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.730889 rt_sigaction(SIGUSR1, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.730939 rt_sigaction(SIGUSR1, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.730986 rt_sigaction(SIGUSR2, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.731038 rt_sigaction(SIGUSR2, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.731084 rt_sigaction(SIGILL, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.731135 rt_sigaction(SIGILL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.731182 rt_sigaction(SIGTRAP, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.731233 rt_sigaction(SIGTRAP, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.731279 rt_sigprocmask(SIG_BLOCK, ~[], [], 8) = 0
+61270 21:22:23.731329 rt_sigaction(SIGABRT, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.731378 rt_sigprocmask(SIG_SETMASK, [], NULL, 8) = 0
+61270 21:22:23.731423 rt_sigprocmask(SIG_BLOCK, ~[], [], 8) = 0
+61270 21:22:23.731474 rt_sigaction(SIGABRT, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.731521 rt_sigprocmask(SIG_SETMASK, [], NULL, 8) = 0
+61270 21:22:23.731566 rt_sigaction(SIGBUS, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.731617 rt_sigaction(SIGBUS, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.731664 rt_sigaction(SIGFPE, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.731716 rt_sigaction(SIGFPE, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.731773 rt_sigaction(SIGSEGV, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.731837 rt_sigaction(SIGSEGV, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.731886 rt_sigaction(SIGXCPU, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.731937 rt_sigaction(SIGXCPU, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.731985 rt_sigaction(SIGXFSZ, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.732036 rt_sigaction(SIGXFSZ, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.732083 rt_sigaction(SIGSYS, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.732133 rt_sigaction(SIGSYS, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.732180 rt_sigaction(SIGVTALRM, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.732231 rt_sigaction(SIGVTALRM, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.732277 rt_sigaction(SIGPROF, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.732333 rt_sigaction(SIGPROF, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.732381 rt_sigaction(SIGIO, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.732432 rt_sigaction(SIGIO, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.732479 rt_sigaction(SIGPWR, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.732530 rt_sigaction(SIGPWR, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.732577 rt_sigaction(SIGSTKFLT, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.732628 rt_sigaction(SIGSTKFLT, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.732674 rt_sigaction(SIGRT_2, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.732725 rt_sigaction(SIGRT_2, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.732774 rt_sigaction(SIGRT_3, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.732824 rt_sigaction(SIGRT_3, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.732871 rt_sigaction(SIGRT_4, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.732924 rt_sigaction(SIGRT_4, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.732971 rt_sigaction(SIGRT_5, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.733022 rt_sigaction(SIGRT_5, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.733069 rt_sigaction(SIGRT_6, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.733120 rt_sigaction(SIGRT_6, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.733167 rt_sigaction(SIGRT_7, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.733218 rt_sigaction(SIGRT_7, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.733264 rt_sigaction(SIGRT_8, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.733315 rt_sigaction(SIGRT_8, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.733362 rt_sigaction(SIGRT_9, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.733412 rt_sigaction(SIGRT_9, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.733459 rt_sigaction(SIGRT_10, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.733510 rt_sigaction(SIGRT_10, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.733557 rt_sigaction(SIGRT_11, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.733607 rt_sigaction(SIGRT_11, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.733654 rt_sigaction(SIGRT_12, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.733705 rt_sigaction(SIGRT_12, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.733752 rt_sigaction(SIGRT_13, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.733804 rt_sigaction(SIGRT_13, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.733921 rt_sigaction(SIGRT_14, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.734073 rt_sigaction(SIGRT_14, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.734129 rt_sigaction(SIGRT_15, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.734186 rt_sigaction(SIGRT_15, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.734250 rt_sigaction(SIGRT_16, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.734325 rt_sigaction(SIGRT_16, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.734379 rt_sigaction(SIGRT_17, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.734425 rt_sigaction(SIGRT_17, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.734475 rt_sigaction(SIGRT_18, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.734522 rt_sigaction(SIGRT_18, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.734565 rt_sigaction(SIGRT_19, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.734611 rt_sigaction(SIGRT_19, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.734655 rt_sigaction(SIGRT_20, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.734699 rt_sigaction(SIGRT_20, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.734741 rt_sigaction(SIGRT_21, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.734822 rt_sigaction(SIGRT_21, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.734893 rt_sigaction(SIGRT_22, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.734977 rt_sigaction(SIGRT_22, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.735051 rt_sigaction(SIGRT_23, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.735122 rt_sigaction(SIGRT_23, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.735186 rt_sigaction(SIGRT_24, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.735256 rt_sigaction(SIGRT_24, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.735321 rt_sigaction(SIGRT_25, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.735388 rt_sigaction(SIGRT_25, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.735454 rt_sigaction(SIGRT_26, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.735620 rt_sigaction(SIGRT_26, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.735683 rt_sigaction(SIGRT_27, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.735752 rt_sigaction(SIGRT_27, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.735871 rt_sigaction(SIGRT_28, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.735922 rt_sigaction(SIGRT_28, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.735971 rt_sigaction(SIGRT_29, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.736019 rt_sigaction(SIGRT_29, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.736078 rt_sigaction(SIGRT_30, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.736149 rt_sigaction(SIGRT_30, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.736254 rt_sigaction(SIGRT_31, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.736361 rt_sigaction(SIGRT_31, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.736416 rt_sigaction(SIGRT_32, NULL, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.736463 rt_sigaction(SIGRT_32, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.736506 rt_sigaction(SIGTERM, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.736550 rt_sigaction(SIGTTIN, {sa_handler=SIG_IGN, sa_mask=[TTIN], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.736603 rt_sigaction(SIGTTOU, {sa_handler=SIG_IGN, sa_mask=[TTOU], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:23.736654 rt_sigaction(SIGCHLD, {sa_handler=0x5601c137e100, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, NULL, 8) = 0
+61270 21:22:23.736697 rt_sigprocmask(SIG_UNBLOCK, [CHLD], NULL, 8) = 0
+61270 21:22:23.736741 rt_sigprocmask(SIG_UNBLOCK, [ALRM], NULL, 8) = 0
+61270 21:22:23.736782 rt_sigaction(SIGINT, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.736830 rt_sigaction(SIGQUIT, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.736877 rt_sigaction(SIGHUP, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.736922 rt_sigaction(SIGPIPE, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.736969 rt_sigaction(SIGUSR1, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737016 rt_sigaction(SIGUSR2, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737057 rt_sigaction(SIGILL, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737104 rt_sigaction(SIGTRAP, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737150 rt_sigprocmask(SIG_BLOCK, ~[], [], 8) = 0
+61270 21:22:23.737200 rt_sigaction(SIGABRT, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737246 rt_sigprocmask(SIG_SETMASK, [], NULL, 8) = 0
+61270 21:22:23.737294 rt_sigaction(SIGBUS, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737342 rt_sigaction(SIGFPE, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737388 rt_sigaction(SIGSEGV, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737434 rt_sigaction(SIGXCPU, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737475 rt_sigaction(SIGXFSZ, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737528 rt_sigaction(SIGSYS, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737578 rt_sigaction(SIGVTALRM, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737632 rt_sigaction(SIGPROF, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737680 rt_sigaction(SIGIO, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737730 rt_sigaction(SIGPWR, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737793 rt_sigaction(SIGSTKFLT, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737863 rt_sigaction(SIGRT_2, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.737933 rt_sigaction(SIGRT_3, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.738004 rt_sigaction(SIGRT_4, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.738082 rt_sigaction(SIGRT_5, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.738153 rt_sigaction(SIGRT_6, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.738221 rt_sigaction(SIGRT_7, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.738287 rt_sigaction(SIGRT_8, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.738357 rt_sigaction(SIGRT_9, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.738424 rt_sigaction(SIGRT_10, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.738471 rt_sigaction(SIGRT_11, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.738521 rt_sigaction(SIGRT_12, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.738573 rt_sigaction(SIGRT_13, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.738624 rt_sigaction(SIGRT_14, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.738736 rt_sigaction(SIGRT_15, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.738802 rt_sigaction(SIGRT_16, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.738867 rt_sigaction(SIGRT_17, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.738941 rt_sigaction(SIGRT_18, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.738997 rt_sigaction(SIGRT_19, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.739044 rt_sigaction(SIGRT_20, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.739093 rt_sigaction(SIGRT_21, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.739148 rt_sigaction(SIGRT_22, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.739196 rt_sigaction(SIGRT_23, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.739242 rt_sigaction(SIGRT_24, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.739290 rt_sigaction(SIGRT_25, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.739336 rt_sigaction(SIGRT_26, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.739381 rt_sigaction(SIGRT_27, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.739426 rt_sigaction(SIGRT_28, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.739472 rt_sigaction(SIGRT_29, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.739518 rt_sigaction(SIGRT_30, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.739563 rt_sigaction(SIGRT_31, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.739609 rt_sigaction(SIGRT_32, NULL, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.739656 rt_sigprocmask(SIG_BLOCK, ~[KILL CONT STOP TSTP TTIN TTOU URG WINCH RTMIN RT_1], [], 8) = 0
+61270 21:22:23.739708 rt_sigprocmask(SIG_BLOCK, ~[], ~[KILL CONT STOP TSTP TTIN TTOU URG WINCH RTMIN RT_1], 8) = 0
+61270 21:22:23.739757 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x7f1ef7d35a10) = 61271
+61271 21:22:23.739973 set_robust_list(0x7f1ef7d35a20, 24 <unfinished ...>
+61270 21:22:23.740001 rt_sigprocmask(SIG_SETMASK, ~[KILL CONT STOP TSTP TTIN TTOU URG WINCH RTMIN RT_1] <unfinished ...>
+61271 21:22:23.740018 <... set_robust_list resumed>) = 0
+61270 21:22:23.740029 <... rt_sigprocmask resumed>, NULL, 8) = 0
+61270 21:22:23.740052 timer_create(CLOCK_REALTIME, {sigev_signo=SIGALRM, sigev_notify=SIGEV_SIGNAL} <unfinished ...>
+61271 21:22:23.740072 rt_sigprocmask(SIG_SETMASK, ~[KILL CONT STOP TSTP TTIN TTOU URG WINCH RTMIN RT_1] <unfinished ...>
+61270 21:22:23.740088 <... timer_create resumed>, [0]) = 0
+61271 21:22:23.740104 <... rt_sigprocmask resumed>, NULL, 8) = 0
+61270 21:22:23.740117 timer_settime(0, 0, {it_interval={tv_sec=0, tv_nsec=0}, it_value={tv_sec=3, tv_nsec=1}} <unfinished ...>
+61271 21:22:23.740138 prctl(PR_SET_PDEATHSIG, SIGTERM) = 0
+61271 21:22:23.740184 getppid( <unfinished ...>
+61270 21:22:23.740208 <... timer_settime resumed>, NULL) = 0
+61271 21:22:23.740222 <... getppid resumed>) = 61270
+61271 21:22:23.740241 rt_sigprocmask(SIG_SETMASK, [], NULL, 8) = 0
+61270 21:22:23.740281 wait4(61271 <unfinished ...>
+61271 21:22:23.740295 rt_sigaction(SIGTTIN, {sa_handler=SIG_DFL, sa_mask=[TTIN], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0} <unfinished ...>
+61270 21:22:23.740314 <... wait4 resumed>, 0x7fffa28a58bc, WNOHANG, NULL) = 0
+61271 21:22:23.740325 <... rt_sigaction resumed>, {sa_handler=SIG_IGN, sa_mask=[TTIN], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:23.740343 rt_sigsuspend([], 8 <unfinished ...>
+61271 21:22:23.740360 rt_sigaction(SIGTTOU, {sa_handler=SIG_DFL, sa_mask=[TTOU], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, {sa_handler=SIG_IGN, sa_mask=[TTOU], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61271 21:22:23.740424 execve("./main", ["./main"], 0x7fffa28a5b78 /* 82 vars */) = 0
+61270 21:22:26.740363 <... rt_sigsuspend resumed>) = ? ERESTARTNOHAND (To be restarted if no handler)
+61270 21:22:26.740557 --- SIGALRM {si_signo=SIGALRM, si_code=SI_TIMER, si_timerid=0, si_overrun=0, si_int=0, si_ptr=NULL} ---
+61270 21:22:26.740702 kill(61271, SIGTERM) = 0
+61271 21:22:26.740882 --- SIGTERM {si_signo=SIGTERM, si_code=SI_USER, si_pid=61270, si_uid=1000} ---
+61270 21:22:26.740917 rt_sigaction(SIGTERM, {sa_handler=SIG_IGN, sa_mask=[TERM], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, {sa_handler=0x5601c137e630, sa_mask=[], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, 8) = 0
+61270 21:22:26.741079 kill(0, SIGTERM)  = 0
+61270 21:22:26.741131 --- SIGTERM {si_signo=SIGTERM, si_code=SI_USER, si_pid=61270, si_uid=1000} ---
+61270 21:22:26.741158 kill(61271, SIGCONT) = 0
+61271 21:22:26.741218 +++ killed by SIGTERM +++
+61270 21:22:26.741251 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_KILLED, si_pid=61271, si_uid=1000, si_status=SIGTERM, si_utime=300 /* 3.00 s */, si_stime=0} ---
+61270 21:22:26.741291 rt_sigreturn({mask=[ALRM]}) = 0
+61270 21:22:26.741344 rt_sigaction(SIGCONT, {sa_handler=SIG_IGN, sa_mask=[CONT], sa_flags=SA_RESTORER|SA_RESTART, sa_restorer=0x7f1ef7d786b0}, {sa_handler=SIG_DFL, sa_mask=[], sa_flags=0}, 8) = 0
+61270 21:22:26.741397 kill(0, SIGCONT)  = 0
+61270 21:22:26.741442 --- SIGCONT {si_signo=SIGCONT, si_code=SI_USER, si_pid=61270, si_uid=1000} ---
+61270 21:22:26.741466 rt_sigreturn({mask=~[KILL CONT STOP TSTP TTIN TTOU URG WINCH RTMIN RT_1]}) = -1 EINTR (Interrupted system call)
+61270 21:22:26.741513 wait4(61271, [{WIFSIGNALED(s) && WTERMSIG(s) == SIGTERM}], WNOHANG, NULL) = 61271
+61270 21:22:26.741587 close(1)          = 0
+61270 21:22:26.741626 close(2)          = 0
+61270 21:22:26.741670 exit_group(124)   = ?
+61270 21:22:26.741818 +++ exited with 124 +++

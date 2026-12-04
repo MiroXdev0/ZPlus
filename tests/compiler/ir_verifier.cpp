@@ -162,7 +162,7 @@ bool builtinMetadataCoversInterpreterAliasesAndNativeAvailability() {
         audio->nativeAvailability ==
             zplus::semantic::NativeAvailability::WindowsAndLinuxX64 &&
         arrays->nativeAvailability ==
-            zplus::semantic::NativeAvailability::WindowsX64;
+            zplus::semantic::NativeAvailability::WindowsAndLinuxX64;
 }
 
 bool invalidBranchTargetIsRejected() {

@@ -194,7 +194,9 @@ void setupConsole() {
 void usage() {
 
     std::cout
-        << "Z+ Compiler " << zplus::VERSION << "\n\n"
+        << "Z+ Compiler " << zplus::VERSION << " --beta test --" << "\n"
+        << "IF YOU SEE THIS IT MEANS THAT THIS IS THE NEWEST VERSION OF Z+\n"
+        << "I DID THIS BEFORE REBUILDING SO CHATGPT CAN TELL ITS THE NEWEST 9:51PM 12/4/2026 \n" 
 
         << "Usage:\n"
         << "  zp <command> <file>\n\n"
@@ -212,6 +214,8 @@ void usage() {
         << "  -o <file>    Set native executable output path (build only)\n"
         << "  --emit-obj   Write a relocatable object instead of an executable\n"
         << "  --target <windows-x86-64|linux-x86-64>  Select the native target\n"
+        << "  --linker <gnu|lld>  Select the Linux linker (link only)\n"
+        << "  --library <file>  Link a native shared library (repeatable)\n"
         << "  --windows-gui  Use the Windows GUI subsystem (Windows builds only)\n"
         << "  --source-stdin  Read check source from standard input\n"
         << "  -h, --help   Show this help message\n\n"
@@ -522,9 +526,11 @@ int runCli(
     bool windowsGui = false;
     bool emitObject = false;
     std::string targetName;
+    std::string linkerName;
     bool sourceFromStdin = false;
     std::vector<std::string> programArguments;
     std::vector<std::filesystem::path> linkObjects;
+    std::vector<std::filesystem::path> linkLibraries;
 
 
     for (int i = 3; i < argc; ++i) {
@@ -577,6 +583,30 @@ int runCli(
                 return 1;
             }
             targetName = argv[++i];
+            continue;
+        }
+
+        if (argument == "--linker") {
+            if (command != "link" || !linkerName.empty() ||
+                i + 1 >= argc || std::string(argv[i + 1]).empty()) {
+                printError("option '--linker' requires exactly one linker for 'link'");
+                return 1;
+            }
+            linkerName = argv[++i];
+            if (linkerName != "gnu" && linkerName != "lld") {
+                printError("unsupported linker '" + linkerName + "' (expected 'gnu' or 'lld')");
+                return 1;
+            }
+            continue;
+        }
+
+        if (argument == "--library") {
+            if (command != "link" || i + 1 >= argc ||
+                std::string(argv[i + 1]).empty()) {
+                printError("option '--library' requires a path for 'link'");
+                return 1;
+            }
+            linkLibraries.push_back(pathFromUtf8(argv[++i]));
             continue;
         }
 
@@ -643,7 +673,9 @@ int runCli(
         zplus::backend::native::LinkRequest request;
         request.target = target;
         request.objects = std::move(linkObjects);
+        request.libraries = std::move(linkLibraries);
         request.output = outputPath;
+        request.linker = linkerName;
         const zplus::backend::native::LinkResult result =
             zplus::backend::native::linkNativeObjects(request);
         if (result.exitCode != 0) {

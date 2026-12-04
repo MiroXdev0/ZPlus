@@ -161,17 +161,18 @@ symbols carry their emitted `.text` offsets and sizes; ELF local symbols
 precede global symbols as required by the ELF symbol-table metadata.
 
 Windows COFF object linking and runtime-dependent execution have been tested.
-ELF object serialization is unit-tested on Windows, but Linux linking and
-execution remain unverified until the Ubuntu CI job runs. Cross-object
-source-level named global data is unsupported.
+On Kali Linux x86-64, ELF object serialization is inspected with `readelf` and
+`objdump`; `zp link` links multiple objects with `__zplus_entry`, and the
+resulting executable runs. Cross-object source-level named global data is
+unsupported.
 
 ## Linking status
 
 `zp link` invokes a platform linker and reports missing objects and linker
 failures. Windows COFF cross-object references to multiple functions and a
 runtime-dependent executable have passed link-and-run tests. ELF64 object
-tables are unit-tested, and a Linux link-and-run CTest is present, but that
-test has not been executed in this Windows session.
+linking and execution pass through the public `zp link` command with GNU `ld`.
+LLD is not yet tested.
 
 ## Runtime ABI status
 
@@ -180,14 +181,14 @@ platform branches in `X64CodeGenerator.cpp` and runtime DLL/SO exports.
 Windows linked-object output calls the real runtime through linker-resolved
 function symbols, and the shared entry path performs the same exception/root
 setup and runtime shutdown as direct generation. Broader runtime coverage,
-including globals and all managed operations, remains incomplete. See
-`NATIVE_RUNTIME_ABI.md`.
+including closures, optional aggregate layouts, and graphics/native runtime
+operations, remains incomplete. See `NATIVE_RUNTIME_ABI.md`.
 
 ## Closure and optional status
 
 Windows x64 retains restricted closure support: named functions and supported
 root-scope closures execute, while nested-scope closure creation and returned
-closures are rejected. Linux closes are rejected. Optional types remain only
+closures are rejected. Linux closure creation is rejected. Optional types remain only
 partially implemented in native lowering; aggregate optional layouts, coalescing,
 and unwrapping are not a complete native representation.
 
@@ -200,6 +201,6 @@ and unwrapping are not a complete native representation.
 - No in-compiler linker; `zp link` delegates to platform linkers
 - No CodeView or DWARF output
 - No cross-target executable generation
-- No Linux managed aggregate/closure runtime
+- Linux closures and optional aggregate layouts are unsupported
 - No precise GC stack maps
 

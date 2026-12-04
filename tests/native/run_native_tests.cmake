@@ -672,44 +672,62 @@ if(HOST_WINDOWS)
         message(FATAL_ERROR "missing graphics runtime was not diagnosed\n${missing_runtime_stdout}${missing_runtime_stderr}")
     endif()
 else()
+    set(dynamic_arrays_source "${SOURCE_DIR}/tests/native/dynamic_arrays.zp")
+    set(dynamic_arrays_executable "${WORK_DIR}/dynamic-arrays.native")
     execute_process(
-        COMMAND "${ZP}" build "${SOURCE_DIR}/tests/native/dynamic_arrays.zp"
-                -o "${WORK_DIR}/dynamic-arrays-unsupported.native"
-        RESULT_VARIABLE dynamic_arrays_unsupported_result
-        OUTPUT_VARIABLE dynamic_arrays_unsupported_stdout
-        ERROR_VARIABLE dynamic_arrays_unsupported_stderr
+        COMMAND "${ZP}" run "${dynamic_arrays_source}"
+        RESULT_VARIABLE dynamic_arrays_interpreter_result
+        OUTPUT_VARIABLE dynamic_arrays_interpreter_stdout
+        ERROR_VARIABLE dynamic_arrays_interpreter_stderr
         TIMEOUT 15
     )
-    if(dynamic_arrays_unsupported_result EQUAL 0 OR
-       NOT "${dynamic_arrays_unsupported_stdout}${dynamic_arrays_unsupported_stderr}" MATCHES
-           "dynamic array operations require the Windows x64 managed runtime")
-        message(FATAL_ERROR "unsupported native dynamic-array target was not diagnosed\n${dynamic_arrays_unsupported_stdout}${dynamic_arrays_unsupported_stderr}")
+    if(NOT dynamic_arrays_interpreter_result EQUAL 0)
+        message(FATAL_ERROR "dynamic-array interpreter test failed\n${dynamic_arrays_interpreter_stdout}${dynamic_arrays_interpreter_stderr}")
+    endif()
+    execute_process(
+        COMMAND "${ZP}" build "${dynamic_arrays_source}" -o "${dynamic_arrays_executable}"
+        RESULT_VARIABLE dynamic_arrays_build_result
+        OUTPUT_VARIABLE dynamic_arrays_build_stdout
+        ERROR_VARIABLE dynamic_arrays_build_stderr
+        TIMEOUT 15
+    )
+    if(NOT dynamic_arrays_build_result EQUAL 0)
+        message(FATAL_ERROR "Linux dynamic-array build failed\n${dynamic_arrays_build_stdout}${dynamic_arrays_build_stderr}")
+    endif()
+    execute_process(
+        COMMAND "${dynamic_arrays_executable}"
+        RESULT_VARIABLE dynamic_arrays_native_result
+        OUTPUT_VARIABLE dynamic_arrays_native_stdout
+        ERROR_VARIABLE dynamic_arrays_native_stderr
+        TIMEOUT 30
+    )
+    if(NOT dynamic_arrays_native_result EQUAL 0 OR
+       NOT "${dynamic_arrays_native_stdout}" STREQUAL "${dynamic_arrays_interpreter_stdout}")
+        message(FATAL_ERROR "Linux dynamic-array interpreter/native mismatch (${dynamic_arrays_native_result})\ninterpreter: [${dynamic_arrays_interpreter_stdout}]\nnative: [${dynamic_arrays_native_stdout}]\n${dynamic_arrays_native_stderr}")
     endif()
 
-    execute_process(
-        COMMAND "${ZP}" build "${SOURCE_DIR}/tests/native/array_index_out_of_bounds.zp"
-                -o "${WORK_DIR}/arrays-unsupported.native"
-        RESULT_VARIABLE arrays_unsupported_result
-        OUTPUT_VARIABLE arrays_unsupported_stdout
-        ERROR_VARIABLE arrays_unsupported_stderr
-        TIMEOUT 15
-    )
-    if(arrays_unsupported_result EQUAL 0 OR
-       NOT "${arrays_unsupported_stdout}${arrays_unsupported_stderr}" MATCHES
-           "managed arrays require the Windows x64 runtime")
-        message(FATAL_ERROR "unsupported native array target was not diagnosed\n${arrays_unsupported_stdout}${arrays_unsupported_stderr}")
-    endif()
+    run_native_runtime_error(array_index_out_of_bounds "array index.*out of bounds")
 
     execute_process(
-        COMMAND "${ZP}" build "${SOURCE_DIR}/tests/native/unsupported_string_concat.zp"
-                -o "${WORK_DIR}/unsupported_string_concat.native"
-        RESULT_VARIABLE unsupported_result
-        OUTPUT_VARIABLE unsupported_stdout
-        ERROR_VARIABLE unsupported_stderr
+        COMMAND "${ZP}" build "${SOURCE_DIR}/tests/native/linux_string_runtime.zp"
+            -o "${WORK_DIR}/linux_string_runtime.native"
+        RESULT_VARIABLE string_result
+        OUTPUT_VARIABLE string_stdout
+        ERROR_VARIABLE string_stderr
         TIMEOUT 15
     )
-    if(unsupported_result EQUAL 0 OR
-       NOT "${unsupported_stdout}${unsupported_stderr}" MATCHES "string concatenation")
-        message(FATAL_ERROR "unsupported non-Windows string concatenation was not diagnosed\n${unsupported_stdout}${unsupported_stderr}")
+    if(NOT string_result EQUAL 0)
+        message(FATAL_ERROR "Linux native string operations failed to build\n${string_stdout}${string_stderr}")
+    endif()
+    execute_process(
+        COMMAND "${WORK_DIR}/linux_string_runtime.native"
+        RESULT_VARIABLE string_run_result
+        OUTPUT_VARIABLE string_run_stdout
+        ERROR_VARIABLE string_run_stderr
+        TIMEOUT 15
+    )
+    if(NOT string_run_result EQUAL 0 OR
+    NOT "${string_run_stdout}" STREQUAL "native backend\nstring equality passed\nstring inequality passed\n")
+        message(FATAL_ERROR "Linux native string operations failed (${string_run_result})\n${string_run_stdout}${string_run_stderr}")
     endif()
 endif()

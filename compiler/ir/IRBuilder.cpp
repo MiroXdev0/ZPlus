@@ -3777,6 +3777,7 @@ Value IRBuilder::buildCall(
     };
     instruction.location = expression.location;
     instruction.genericTypeArguments = expression.resolvedTypeArguments;
+    instruction.resultType = resolvedType(expression);
 
     instruction.operands.push_back(
         callee

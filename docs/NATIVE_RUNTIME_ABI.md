@@ -37,7 +37,16 @@ Generated ELF executables can import:
 - `libzphysics_runtime.so`
 - `libzplus_input_runtime.so`
 
-The ELF writer rejects unsupported runtime libraries.
+The Linux input runtime currently exports the native input/exception ABI,
+managed string formatting/concatenation/comparison, managed array and struct
+operations, memory statistics/collection/threshold controls, SQLite operations,
+numeric `zp.collections` operations, and all `zp.json` operations.
+The Linux managed value representation uses stable C-string pointers for
+strings and runtime-owned pointers for arrays and structs; it is not the
+Windows tagged-handle representation. `zpi_push_roots_masked` tracks these
+objects across collections. Closures and the full Windows managed graphics
+runtime are not implemented on Linux. The ELF writer rejects other unsupported
+runtime libraries.
 
 ## Scalar representation
 
@@ -78,7 +87,9 @@ This is a conservative frame-root mechanism, not precise stack-map GC.
 It does not prove that every register or transient value is scanned during
 allocation. Runtime helper calls that can collect receive temporary roots.
 
-Linux native managed aggregate/closure collection is not implemented.
+Linux collection currently traces managed strings, arrays, and structs through
+root slots and nested array/struct fields. It is not a precise stack-map
+collector and does not support closures.
 
 ## Closure representation
 
@@ -108,7 +119,12 @@ and traced by the managed heap. Nested managed references are followed
 through arrays and struct fields.
 
 Native array construction and mutation install temporary roots around runtime
-calls that may collect. Linux native arrays and structs are unsupported.
+calls that may collect. Linux supports array creation, indexing, assignment,
+length, push/pop/clear/insert/remove/contains, and struct creation/member
+access/type checks. Linux native integration tests cover nested arrays, string
+elements, numeric mutation, collection tracing, and struct type checks. Linux
+does not yet implement closures or the complete managed-memory tuning and
+statistics interface.
 
 ## Exceptions
 

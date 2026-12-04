@@ -365,8 +365,15 @@ set(ZPLUS_PHYSICS_RUNTIME_ARGUMENT
     "-DPHYSICS_RUNTIME_FILE=$<TARGET_FILE:zphysics_runtime>"
 )
 
-add_library(zplus_input_runtime SHARED runtime/InputRuntime.cpp)
+add_library(zplus_input_runtime SHARED
+    runtime/InputRuntime.cpp
+    runtime/Json.cpp
+    runtime/SQLite.cpp
+)
 target_include_directories(zplus_input_runtime PRIVATE runtime)
+if(CMAKE_DL_LIBS)
+    target_link_libraries(zplus_input_runtime PRIVATE ${CMAKE_DL_LIBS})
+endif()
 set_target_properties(zplus_input_runtime PROPERTIES OUTPUT_NAME zplus_input_runtime)
 if(WIN32)
     zplus_add_version_resource(zplus_input_runtime "Z+ Input Runtime" "zplus_input_runtime.dll" VFT_DLL)
@@ -750,7 +757,12 @@ if(BUILD_TESTING)
     add_executable(zp_input_unit_tests
         tests/runtime/input_tests.cpp
         runtime/InputRuntime.cpp
+        runtime/Json.cpp
+        runtime/SQLite.cpp
     )
+    if(CMAKE_DL_LIBS)
+        target_link_libraries(zp_input_unit_tests PRIVATE ${CMAKE_DL_LIBS})
+    endif()
     target_include_directories(zp_input_unit_tests PRIVATE runtime)
     target_compile_definitions(zp_input_unit_tests PRIVATE
         ZPLUS_INPUT_RUNTIME_TESTING
@@ -976,6 +988,7 @@ if(BUILD_TESTING)
             -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
             -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/native-object-link-test
             -DHOST_WINDOWS=$<BOOL:${WIN32}>
+            "-DINPUT_RUNTIME=$<TARGET_FILE:zplus_input_runtime>"
             "-DDUMPBIN=${ZPLUS_DUMPBIN}"
             "-DLINKER=${CMAKE_LINKER}"
             "-DKERNEL32_LIB=${ZPLUS_KERNEL32_LIB}"

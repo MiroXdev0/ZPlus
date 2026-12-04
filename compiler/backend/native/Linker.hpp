@@ -13,6 +13,7 @@ struct LinkRequest {
     std::vector<std::filesystem::path> objects;
     std::vector<std::filesystem::path> libraries;
     std::filesystem::path output;
+    std::string linker;
 };
 
 struct LinkResult {

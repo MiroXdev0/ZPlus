@@ -33,6 +33,130 @@ behavior, EOF handling, and examples are documented in the
 
 ## Implemented modules
 
+### Serialization and binary data
+
+The data modules are available through `use zp.csv`, `use zp.xml`,
+`use zp.binary`, `use zp.compression`, and `use zp.archive`. Their structured
+results are returned as JSON text because the current native builtin ABI does
+not return nested arrays or objects. Binary payloads are represented as
+lowercase hexadecimal strings (two hex digits per byte), preserving NUL and
+all other byte values across interpreter and native calls.
+
+`zp.csv` provides `parse(source, delimiter) -> string` (JSON array of rows),
+`parseWithHeaders(source, delimiter) -> string` (JSON array of objects),
+`field(recordJson, name) -> string`, and `serialize(rowsJson, delimiter) ->
+string`. CSV rows must have equal field counts for header-based parsing;
+duplicate headers are rejected. The parser accepts CRLF/LF records, quoted
+fields, doubled quotes, embedded delimiters, and newlines in quoted fields.
+Malformed quoting reports row and column. Serialization accepts an array of
+arrays of JSON strings and emits CRLF record separators.
+
+`zp.xml` uses pugixml. `valid(source) -> boolean`, `rootName(source) ->
+string`, `children(source, path) -> string` (JSON array of element names),
+`findAll(source, name) -> string` (JSON array of serialized matching
+elements), `text(source, path) -> string`, `attribute(source, path, name) ->
+string`, `create(root) -> string`, `setAttribute(source, path, name, value) ->
+string`, `appendElement(source, parent, name, value) -> string`,
+`removeAttribute(source, path, name) -> string`, and `serialize(source) ->
+string` operate on XML text. Paths are slash-separated element names with
+qualified names treated literally. Inputs are limited to 8 MiB, 500,000 nodes,
+and 256 levels. DTDs are rejected, so external entities are not resolved.
+Malformed input and absent paths/attributes raise runtime diagnostics.
+
+`zp.binary` exposes `length(hex) -> number`, `readInteger(hex, offset, width,
+littleEndian, signed) -> number`, `writeInteger(hex, offset, width, value,
+littleEndian) -> string`, `slice(hex, offset, length) -> string`, and
+`append(leftHex, rightHex) -> string`, plus `insert`, `remove`, `copy`,
+`compare`, `toHex`, `fromHex`, `toBase64`, `fromBase64`, `readFloat`, and
+`writeFloat`. Widths are 1, 2, 4, or 8 bytes for integers and 4 or 8 bytes for
+floats; offsets and lengths are byte based. Integer and float read/write
+support both endian orders. The numeric ABI uses IEEE-754 doubles, so exact
+integer representation is limited to 53 bits even when the binary width is 64
+bits. Invalid hex, ranges, and truncated reads are errors.
+
+`zp.compression` provides `compress(hex, format, level) -> string` and
+`decompress(hex, format, outputLimitBytes) -> string`. Formats are `deflate`
+(raw RFC 1951), `zlib` (RFC 1950), and `gzip` (RFC 1952). Levels are -1 through
+9. Decompression requires an explicit limit between 0 and 1 GiB and rejects
+truncated, corrupt, or trailing data. These calls buffer the complete payload;
+they are not streaming APIs.
+
+`zp.archive` provides `list(path) -> string` (JSON entry metadata),
+`read(path, entry, outputLimitBytes) -> string` (hex contents),
+`add(path, entry, contentsHex, overwrite)`, `remove(path, entry) -> boolean`,
+and `extract(path, destination, entry, overwrite, outputLimitBytes)`. It uses
+libzip; extraction rejects absolute paths, drive/ADS syntax, dot segments, and
+symlink entries, checks canonical destination containment, refuses existing
+files by default, and caps entries at 1 GiB, archives at 100,000 entries, and
+expansion ratios at 1000:1 for entries larger than 1 MiB. Extraction is for
+one selected file at a time. Archive operations are synchronous.
+
+The source dependencies are pinned in CMake: pugixml v1.16 (MIT), zlib v1.4
+(zlib license), and libzip v1.12 (BSD-3-Clause). Optional libzip crypto and
+other compression backends are disabled; ZIP uses DEFLATE through zlib. CMake
+builds from source and does not use machine-local MSYS2 binaries.
+
+### Serialization and binary data
+
+The data modules are available through `use zp.csv`, `use zp.xml`,
+`use zp.binary`, `use zp.compression`, and `use zp.archive`. Their structured
+results are returned as JSON text because the current native builtin ABI does
+not return nested arrays or objects. Binary payloads are represented as
+lowercase hexadecimal strings (two hex digits per byte), preserving NUL and
+all other byte values across interpreter and native calls.
+
+`zp.csv` provides `parse(source, delimiter) -> string` (JSON array of rows),
+`parseWithHeaders(source, delimiter) -> string` (JSON array of objects),
+`field(recordJson, name) -> string`, and `serialize(rowsJson, delimiter) ->
+string`. CSV rows must have equal field counts for header-based parsing;
+duplicate headers are rejected. The parser accepts CRLF/LF records, quoted
+fields, doubled quotes, embedded delimiters, and newlines in quoted fields.
+Malformed quoting reports row and column. Serialization accepts an array of
+arrays of JSON strings and emits CRLF record separators.
+
+`zp.xml` uses pugixml. `valid(source) -> boolean`, `rootName(source) ->
+string`, `children(source, path) -> string` (JSON array of element names),
+`findAll(source, name) -> string` (JSON array of serialized matching
+elements), `text(source, path) -> string`, `attribute(source, path, name) ->
+string`, `create(root) -> string`, `setAttribute(source, path, name, value) ->
+string`, `appendElement(source, parent, name, value) -> string`,
+`removeAttribute(source, path, name) -> string`, and `serialize(source) ->
+string` operate on XML text. Paths are slash-separated element names with
+qualified names treated literally. Inputs are limited to 8 MiB, 500,000 nodes,
+and 256 levels. DTDs are rejected, so external entities are not resolved.
+Malformed input and absent paths/attributes raise runtime diagnostics.
+
+`zp.binary` exposes `length(hex) -> number`, `readInteger(hex, offset, width,
+littleEndian, signed) -> number`, `writeInteger(hex, offset, width, value,
+littleEndian) -> string`, `slice(hex, offset, length) -> string`, and
+`append(leftHex, rightHex) -> string`. Widths are 1, 2, 4, or 8 bytes; offsets
+and lengths are byte based. Integer read/write supports both endian orders;
+the numeric ABI uses IEEE-754 doubles, so exact integer representation is
+limited to 53 bits even when the binary width is 64 bits. Invalid hex, ranges,
+and truncated reads are errors.
+
+`zp.compression` provides `compress(hex, format, level) -> string` and
+`decompress(hex, format, outputLimitBytes) -> string`. Formats are `deflate`
+(raw RFC 1951), `zlib` (RFC 1950), and `gzip` (RFC 1952). Levels are -1 through
+9. Decompression requires an explicit limit between 0 and 1 GiB and rejects
+truncated, corrupt, or trailing data. These calls buffer the complete payload;
+they are not streaming APIs.
+
+`zp.archive` provides `list(path) -> string` (JSON entry metadata),
+`read(path, entry, outputLimitBytes) -> string` (hex contents),
+`add(path, entry, contentsHex, overwrite)`, `remove(path, entry) -> boolean`,
+and `extract(path, destination, entry, overwrite, outputLimitBytes)`. It uses
+libzip; extraction rejects absolute paths, drive/ADS syntax, dot segments, and
+symlink entries, checks canonical destination containment, refuses existing
+files by default, and caps entries at 1 GiB, archives at 100,000 entries, and
+expansion ratios at 1000:1 for entries larger than 1 MiB. Extraction is for
+one selected file at a time. Archive operations are synchronous.
+
+The source dependencies are pinned in CMake: pugixml v1.16 (MIT), zlib v1.4
+(zlib license), and libzip v1.12 (BSD-3-Clause). Optional libzip crypto and
+other compression backends are disabled; ZIP uses DEFLATE through zlib. CMake
+builds from source and does not use machine-local MSYS2 binaries.
+
 ### `zp.math as math`
 
 The unary functions `abs`, `round`, `floor`, `ceil`, `sqrt`, `sin`, `cos`,
@@ -69,27 +193,101 @@ Linux native execution does not provide the standard-library runtime.
 
 ### `zp.string as text`
 
-| Function | Signature / behavior |
-|---|---|
-| `upper`, `lower`, `trim`, `reverse` | `(value: string) -> string` |
-| `split` | `(value: string, delimiter: string) -> string[]`; delimiter cannot be empty |
-| `join` | `(values: string[], separator: string) -> string` |
-| `replace` | `(value: string, search: string, replacement: string) -> string`; search cannot be empty |
-| `contains`, `startsWith`, `endsWith` | `(value: string, text: string) -> boolean` |
-| `indexOf`, `lastIndexOf` | `(value: string, search: string) -> number`; Unicode code-point index, or `-1` when absent |
-| `substring` | `(value: string, offset: number, size: number) -> string`; zero-based Unicode code-point range |
-| `length` | `(value: string) -> number`; Unicode code-point count |
-| `repeat` | `(value: string, repetitions: number) -> string`; repetitions must be non-negative |
+Strings are UTF-8 text. APIs reject malformed UTF-8 with a runtime diagnostic,
+except `isValidUtf8`, which returns `false`. `byteLength(value) -> number`
+counts UTF-8 bytes. `length(value) -> number`, `indexOf(value, search) ->
+number`, `lastIndexOf(value, search) -> number`, `substring(value, offset,
+size) -> string`, `slice(value, start, end) -> string`, `codePointAt(value,
+index) -> number`, `byteOffsetOf(value, index) -> number`, `insert(value,
+index, text) -> string`, and `remove(value, index, count) -> string` use
+Unicode code-point indices. `substring`, `codePointAt`, `byteOffsetOf`,
+`insert`, and `remove` require in-range indices; `substring` and `remove`
+also require an in-range count. `slice` uses a clamped, end-exclusive range
+and accepts negative indices relative to the end. `fromCodePoint(value)`
+encodes one Unicode scalar and rejects negatives, surrogates, and values above
+U+10FFFF. Byte offsets are never accepted where a code-point index is
+expected.
+The module does not expose UTF-16 code-unit conversion; callers that need
+code-point values can use `codePointAt` and `fromCodePoint`.
 
-All `zp.string` inputs are validated UTF-8. Length, substring, and reverse use
-Unicode code points; trimming recognizes Unicode whitespace. Upper/lower case
-conversion uses the Windows invariant Unicode mapping on Windows and the
-system `C.UTF-8` locale (falling back to the environment locale) on POSIX.
-Searching, splitting, joining, and replacement match exact UTF-8 sequences;
-they do not normalize canonically equivalent strings. Generated strings and
-split arrays are managed by ZMemory.
-For example, `text.indexOf("éЖ🙂", "Ж")` returns `1` using a zero-based
-Unicode code-point index. A missing search returns `-1`.
+`contains`, `startsWith`, and `endsWith` match exact UTF-8 text. `replace` and
+`replaceAll` replace all non-overlapping occurrences and reject an empty
+search. `count(value, search)` counts non-overlapping occurrences; an empty
+search has `length(value) + 1` matches. `split(value, delimiter)` rejects an
+empty delimiter and preserves empty fields. `join(values, separator)` joins
+the array in order. `reverse` reverses code points, not grapheme clusters.
+`trim`, `trimStart`, and `trimEnd` recognize the Unicode White_Space set.
+`repeat(value, repetitions)` requires a non-negative integer. `padStart` and
+`padEnd` count target and padding lengths in code points, repeat/truncate the
+padding text as necessary, and reject empty padding when padding is needed.
+`compare(left, right)` returns `-1`, `0`, or `1` using Unicode scalar order.
+`equalsIgnoreCase` compares invariant uppercase mappings. `isEmpty` checks
+zero code points; `isWhitespace`, `isNumeric`, and `isAlphabetic` return false
+for empty text. Numeric classification means decimal digits. Windows uses the
+host NLS classification; the non-Windows fallback currently recognizes ASCII
+digits and letters only.
+
+`upper` and `lower` use the platform's invariant Unicode mapping. They are
+not full Unicode case-folding operations. `normalize(value, form)` accepts
+`NFC`, `NFD`, `NFKC`, or `NFKD`; the named `normalizeNFC`, `normalizeNFD`,
+`normalizeNFKC`, and `normalizeNFKD` helpers are equivalent. Normalization is
+implemented with the Windows NLS `NormalizeString` API and uses the Unicode
+data shipped with the running Windows version; Z+ does not pin a Unicode
+database version. It currently reports unsupported on non-Windows targets.
+
+`isAscii(value) -> boolean` checks that every code point is ASCII;
+`toAscii(value) -> string` returns the text unchanged or throws if it contains
+non-ASCII text. `hexEncode` and `base64Encode` encode the UTF-8 bytes.
+`hexDecode` and `base64Decode` accept text payloads only: decoded bytes must be
+valid UTF-8 and must not contain NUL, which the native string ABI cannot
+represent safely. `urlEncode`/`urlDecode` use RFC 3986 percent encoding for a
+URL component and reject malformed escapes or invalid decoded UTF-8.
+`jsonEscape` returns a complete quoted JSON string literal; `jsonUnescape`
+requires one complete JSON string literal. Malformed input is rejected.
+
+`regexMatches(value, pattern)` performs a full match; `regexFind` returns the
+first matched text or an empty string when there is no match; `regexGroup`
+returns group 0 (the whole match) or a numbered capture and throws for an
+absent match or invalid group index. `regexReplace` replaces all matches and
+`regexReplaceFirst` only the first. Patterns use the C++ standard library's
+ECMAScript syntax. The engine operates on UTF-8 bytes, compiles on each call,
+and does not provide Unicode property classes or code-point-aware `.`; it is
+not advertised as a Unicode regular-expression engine.
+
+`formatNumber(value, precision)` formats a finite number with fixed decimal
+precision from 0 through 15 using the invariant C locale.
+`formatInteger(value, base)` formats an integer in base 2 through 36 using
+lowercase digits. Construct `StringBuilder([])` with an empty parts array. It
+provides `append(string)`,
+`appendNumber(number)`, `appendBoolean(boolean)`, `appendCodePoint(number)`,
+`insertPart(index, string)`, `clear()`, `length()`, and `build()`. Appending
+stores string parts in a dynamic array; `build()` joins them into one result.
+The builder can be cleared and reused. It has no reserve/capacity API;
+`insertPart` shifts part references and is O(n), while append is amortized
+O(1). `build()` is O(total output size) and allocates the resulting string.
+The builder representation fields are public in the current class model; do
+not mutate them directly, because that bypasses its length and part-count
+tracking.
+
+The module does not expose grapheme-cluster iteration, counting, slicing, or
+reversal. A code point can combine with adjacent marks or emoji into one
+user-perceived character; code-point operations may split such a cluster.
+There is no bundled Unicode segmentation database in the current Windows
+build. All examples and public operations use the interpreter and Windows
+x64 native runtime where a native implementation is provided.
+
+```zp
+use zp.string as text
+start {
+    let label: string = text.normalizeNFC("Café")
+    let builder = StringBuilder([])
+    builder.append(label)
+    builder.append(" ")
+    builder.appendNumber(3)
+    let encoded: string = text.base64Encode(builder.build())
+    let captures: string = text.regexGroup("item-42", "item-([0-9]+)", 1)
+} stop
+```
 
 ### `zp.random as random`
 

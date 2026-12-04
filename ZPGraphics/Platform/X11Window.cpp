@@ -349,8 +349,9 @@ PlatformApplication::~PlatformApplication() {
     }
     for (const auto& [key, pixel] : impl_->colors) {
         (void)key;
+        unsigned long pixelValue = pixel;
         XFreeColors(impl_->display, DefaultColormap(impl_->display, impl_->screen),
-                    &pixel, 1, 0);
+                    &pixelValue, 1, 0);
     }
     if (impl_->display) XCloseDisplay(impl_->display);
 }

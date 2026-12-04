@@ -1010,25 +1010,33 @@ private:
         for (std::size_t index = 1; index < instruction.operands.size(); ++index) {
             if (isNumeric(instruction.operands[index])) hasNumericArgument = true;
         }
-        if (hasNumericArgument && !windowsAbi_) {
-            throw std::runtime_error(
-                "native numeric output currently requires the Windows x64 runtime");
-        }
         if (hasNumericArgument) {
             usesManagedMemory_ = true;
-            usesZGraphicsRuntime_ = true;
+            if (windowsAbi_) {
+                usesZGraphicsRuntime_ = true;
+            } else {
+                usesInputRuntime_ = true;
+            }
         }
         for (std::size_t index = 1; index < instruction.operands.size(); ++index) {
             const Value& value = instruction.operands[index];
             const std::uint8_t argument = windowsAbi_ ? RCX : RDI;
             if (isNumeric(value)) {
-                loadValue(value, RCX);
-                emitImportCall("zpg_numberText", "zgraphics_runtime.dll");
-                movReg(RCX, RAX);
-                emitImportCall("zpg_stringData", "zgraphics_runtime.dll");
-                movReg(argument, RAX);
-                usesManagedMemory_ = true;
-                usesZGraphicsRuntime_ = true;
+                if (windowsAbi_) {
+                    loadValue(value, RCX);
+                    emitImportCall("zpg_numberText", "zgraphics_runtime.dll");
+                    movReg(RCX, RAX);
+                    emitImportCall("zpg_stringData", "zgraphics_runtime.dll");
+                    movReg(argument, RAX);
+                    usesManagedMemory_ = true;
+                    usesZGraphicsRuntime_ = true;
+                } else {
+                    loadValue(value, RDI);
+                    emitImportCall(
+                        "zpi_number_text", "libzplus_input_runtime.so");
+                    movReg(RDI, RAX);
+                    usesInputRuntime_ = true;
+                }
             } else if (isStringValue(value)) {
                 loadValue(value, argument);
                 if (usesManagedMemory_) {
@@ -1181,20 +1189,16 @@ private:
             storeResult(instruction);
             return;
         }
-        static const std::unordered_map<std::string, std::string> arraySymbols{
-            {"push", "zpg_arrayPush"},
-            {"pop", "zpg_arrayPop"},
-            {"clear", "zpg_arrayClear"},
-            {"insert", "zpg_arrayInsert"},
-            {"remove", "zpg_arrayRemove"},
-            {"contains", "zpg_arrayContains"},
+        static const std::unordered_map<std::string, RuntimeAbiKind> arraySymbols{
+            {"push", RuntimeAbiKind::ManagedArrayPush},
+            {"pop", RuntimeAbiKind::ManagedArrayPop},
+            {"clear", RuntimeAbiKind::ManagedArrayClear},
+            {"insert", RuntimeAbiKind::ManagedArrayInsert},
+            {"remove", RuntimeAbiKind::ManagedArrayRemove},
+            {"contains", RuntimeAbiKind::ManagedArrayContains},
         };
         if (const auto arrayBuiltin = arraySymbols.find(callee);
             arrayBuiltin != arraySymbols.end() && !module_.findFunction(callee)) {
-            if (!windowsAbi_) {
-                throw std::runtime_error(
-                    "native backend: dynamic array operations require the Windows x64 managed runtime");
-            }
             const std::size_t expected =
                 callee == "push" || callee == "contains" || callee == "remove" ? 2 :
                 callee == "insert" ? 3 : 1;
@@ -1203,42 +1207,55 @@ private:
                     "native backend: " + callee + " expects " +
                     std::to_string(expected) + " argument(s)");
             }
+            const std::uint8_t firstArgument = windowsAbi_ ? RCX : RDI;
+            const std::uint8_t secondArgument = windowsAbi_ ? RDX : RSI;
+            const std::uint8_t thirdArgument = windowsAbi_ ? R8 : RDX;
             if (callee == "insert") {
-                loadValue(instruction.operands[1], RCX);
-                loadValue(instruction.operands[2], RDX);
-                loadValue(instruction.operands[3], R8);
+                loadValue(instruction.operands[1], firstArgument);
+                loadValue(instruction.operands[2], secondArgument);
+                loadValue(instruction.operands[3], thirdArgument);
             } else if (callee == "remove") {
-                loadValue(instruction.operands[1], RCX);
-                loadValue(instruction.operands[2], RDX);
+                loadValue(instruction.operands[1], firstArgument);
+                loadValue(instruction.operands[2], secondArgument);
+            } else if (callee == "push" || callee == "contains") {
+                loadValue(instruction.operands[1], firstArgument);
+                loadValue(instruction.operands[2], secondArgument);
             } else {
-                emitNativeCallArguments(instruction);
+                loadValue(instruction.operands[1], firstArgument);
             }
-            emitImportCall(arrayBuiltin->second, "zgraphics_runtime.dll");
+            emitImportCall(
+                runtimeSymbol(arrayBuiltin->second, windowsAbi_),
+                windowsAbi_ ? "zgraphics_runtime.dll" :
+                    "libzplus_input_runtime.so");
             usesManagedMemory_ = true;
+            if (!windowsAbi_) usesInputRuntime_ = true;
             storeResult(instruction);
             return;
         }
         if (callee.rfind("__zmemory_", 0) == 0) {
-            if (!windowsAbi_) {
-                throw std::runtime_error(
-                    "native managed memory is currently supported only by the Windows x64 runtime"
-                );
-            }
-            static const std::unordered_map<std::string, std::string> symbols{
-                {"__zmemory_heapUsed", "zpg_memory_heapUsed"},
-                {"__zmemory_heapObjects", "zpg_memory_heapObjects"},
-                {"__zmemory_collect", "zpg_memory_collect"},
-                {"__zmemory_collectionCount", "zpg_memory_collectionCount"},
-                {"__zmemory_setThreshold", "zpg_memory_setThreshold"},
+            static const std::unordered_map<std::string, std::string> suffixes{
+                {"__zmemory_heapUsed", "heapUsed"},
+                {"__zmemory_heapObjects", "heapObjects"},
+                {"__zmemory_collect", "collect"},
+                {"__zmemory_collectionCount", "collectionCount"},
+                {"__zmemory_setThreshold", "setThreshold"},
             };
-            const auto symbol = symbols.find(callee);
-            if (symbol == symbols.end()) {
+            const auto suffix = suffixes.find(callee);
+            if (suffix == suffixes.end()) {
                 throw std::runtime_error(
                     "native backend: unsupported managed-memory API '" + callee + "'");
             }
             emitNativeCallArguments(instruction);
-            emitImportCall(symbol->second, "zgraphics_runtime.dll");
+            emitImportCall(
+                runtimeSymbol(RuntimeAbiKind::Memory, windowsAbi_) + suffix->second,
+                windowsAbi_ ? "zgraphics_runtime.dll" :
+                    "libzplus_input_runtime.so");
             usesManagedMemory_ = true;
+            if (windowsAbi_) {
+                usesZGraphicsRuntime_ = true;
+            } else {
+                usesInputRuntime_ = true;
+            }
             storeResult(instruction);
             return;
         }
@@ -1259,33 +1276,49 @@ private:
             return;
         }
         if (callee.rfind("__zstdlib_", 0) == 0) {
-            if (!windowsAbi_) {
+            if (!windowsAbi_ &&
+                callee.rfind("__zstdlib_collections_", 0) != 0) {
                 throw std::runtime_error(
                     "native standard-library runtime is currently supported only on Windows x64"
                 );
             }
             emitNativeCallArguments(instruction);
+            const std::string suffix =
+                callee.substr(std::string("__zstdlib_").size());
             emitImportCall(
-                "zpg_stdlib_" + callee.substr(std::string("__zstdlib_").size()),
-                "zgraphics_runtime.dll");
+                runtimeSymbol(RuntimeAbiKind::Collections, windowsAbi_) + suffix,
+                windowsAbi_ ? "zgraphics_runtime.dll" :
+                    "libzplus_input_runtime.so");
             usesManagedMemory_ = true;
-            usesZGraphicsRuntime_ = true;
+            if (windowsAbi_) {
+                usesZGraphicsRuntime_ = true;
+            } else {
+                usesInputRuntime_ = true;
+            }
             storeResult(instruction);
             emitExceptionDispatch(functionName);
             return;
         }
         if (callee.rfind("__zjson_", 0) == 0) {
-            if (!windowsAbi_) {
-                throw std::runtime_error(
-                    "native JSON standard-library runtime is currently supported only on Windows x64"
-                );
+            if (callee == "__zjson_arrayGet") {
+                requireOperands(instruction, 4);
+                loadValue(instruction.operands[1], windowsAbi_ ? RCX : RDI);
+                loadValue(instruction.operands[2], windowsAbi_ ? RDX : RSI);
+                loadValue(instruction.operands[3], windowsAbi_ ? R8 : RDX);
+            } else {
+                emitNativeCallArguments(instruction);
             }
-            emitNativeCallArguments(instruction);
             emitImportCall(
-                "zpg_json_" + callee.substr(std::string("__zjson_").size()),
-                "zgraphics_runtime.dll");
+                runtimeSymbol(RuntimeAbiKind::Json, windowsAbi_) +
+                    callee.substr(std::string("__zjson_").size()),
+                windowsAbi_ ? "zgraphics_runtime.dll" :
+                    "libzplus_input_runtime.so");
             usesManagedMemory_ = true;
-            usesZGraphicsRuntime_ = true;
+            if (windowsAbi_) {
+                usesZGraphicsRuntime_ = true;
+            } else {
+                usesInputRuntime_ = true;
+            }
             storeResult(instruction);
             emitExceptionDispatch(functionName);
             return;
@@ -1335,33 +1368,41 @@ private:
             return;
         }
         if (callee.rfind("__zsqlite_", 0) == 0) {
-            if (!windowsAbi_) {
-                throw std::runtime_error(
-                    "native SQLite runtime is currently supported only on Windows x64"
-                );
-            }
             emitNativeCallArguments(instruction);
             emitImportCall(
-                "zpg_sqlite_" + callee.substr(std::string("__zsqlite_").size()),
-                "zgraphics_runtime.dll");
+                std::string(windowsAbi_ ? "zpg_sqlite_" : "zpi_sqlite_") +
+                    callee.substr(std::string("__zsqlite_").size()),
+                windowsAbi_ ? "zgraphics_runtime.dll" :
+                    "libzplus_input_runtime.so");
             usesManagedMemory_ = true;
-            usesZGraphicsRuntime_ = true;
+            if (windowsAbi_) {
+                usesZGraphicsRuntime_ = true;
+            } else {
+                usesInputRuntime_ = true;
+            }
             storeResult(instruction);
             return;
         }
         if (graphicsBuiltin || stringBuiltin) {
-            if (!windowsAbi_) {
+            if (!windowsAbi_ && graphicsBuiltin) {
                 throw std::runtime_error(
-                    "native backend: ZGraphics and native string concatenation are supported "
-                    "only by the Windows x64 runtime"
+                    "native backend: ZGraphics is supported only by the Windows x64 runtime"
                 );
             }
             const std::string symbol = graphicsBuiltin
                 ? "zpg_" + callee.substr(std::string("__zgraphics_").size())
                 : "zpg_concat";
             emitNativeCallArguments(instruction);
-            emitImportCall(symbol, "zgraphics_runtime.dll");
-            usesZGraphicsRuntime_ = true;
+            emitImportCall(
+                windowsAbi_ ? symbol :
+                    runtimeSymbol(RuntimeAbiKind::ManagedString, false),
+                windowsAbi_ ? "zgraphics_runtime.dll" :
+                    "libzplus_input_runtime.so");
+            if (windowsAbi_) {
+                usesZGraphicsRuntime_ = true;
+            } else {
+                usesInputRuntime_ = true;
+            }
             if (stringBuiltin || callee == "__zgraphics_numberText" ||
                 callee == "__zgraphics_eventText") {
                 usesManagedMemory_ = true;
@@ -1370,23 +1411,23 @@ private:
             return;
         }
         if (callee == "length" && !module_.findFunction(callee)) {
-            if (!windowsAbi_) {
-                throw std::runtime_error(
-                    "native backend: array length requires the Windows x64 managed runtime");
-            }
             if (instruction.operands.size() != 2) {
                 throw std::runtime_error(
                     "native backend: length expects exactly one array argument");
             }
-            loadValue(instruction.operands[1], RCX);
-            emitImportCall("zpg_arrayLength", "zgraphics_runtime.dll");
+            loadValue(instruction.operands[1], windowsAbi_ ? RCX : RDI);
+            emitImportCall(
+                runtimeSymbol(RuntimeAbiKind::ManagedArrayLength, windowsAbi_),
+                windowsAbi_ ? "zgraphics_runtime.dll" :
+                    "libzplus_input_runtime.so");
             usesManagedMemory_ = true;
+            if (!windowsAbi_) usesInputRuntime_ = true;
             storeResult(instruction);
             return;
         }
         const Function* target = module_.findFunction(callee);
         if (!target) {
-            if (windowsAbi_ && std::any_of(
+            if (std::any_of(
                     module_.functions.begin(), module_.functions.end(),
                     [](const Function& candidate) {
                         return candidate.name.starts_with("__zp_lambda_");
@@ -1597,16 +1638,22 @@ private:
             "__function_value_named_" + std::to_string(uniqueLabel_++);
         const std::string dispatchDone =
             "__function_value_done_" + std::to_string(uniqueLabel_++);
+        const auto runtimeLibrary = windowsAbi_
+            ? "zgraphics_runtime.dll" : "libzplus_input_runtime.so";
         loadValue(instruction.operands.front(), RAX);
         movStore(slot(kFunctionValueSlot), RAX);
-        movReg(RCX, RAX);
-        emitImportCall("zpg_isClosure", "zgraphics_runtime.dll");
+        movReg(windowsAbi_ ? RCX : RDI, RAX);
+        emitImportCall(
+            runtimeSymbol(RuntimeAbiKind::ManagedClosureIs, windowsAbi_),
+            runtimeLibrary);
         testRax();
         emitJump(0x84, namedReference);
-        movLoad(RCX, slot(kFunctionValueSlot));
-        emitImportCall("zpg_closureFunctionIndex", "zgraphics_runtime.dll");
-        emitExceptionDispatch(functionName);
+        movLoad(windowsAbi_ ? RCX : RDI, slot(kFunctionValueSlot));
+        emitImportCall(
+            runtimeSymbol(RuntimeAbiKind::ManagedClosureFunctionIndex, windowsAbi_),
+            runtimeLibrary);
         movStore(slot(kFunctionIndexSlot), RAX);
+        emitExceptionDispatch(functionName);
         emitJump(0xFF, namedReference + "_dispatch");
 
         localLabels_[namedReference] = code_.size();
@@ -1627,13 +1674,12 @@ private:
             const std::size_t candidateIndex =
                 static_cast<std::size_t>(
                     std::distance(module_.functions.begin(), candidatePosition));
-            const std::string callLabel =
-                "__function_value_call_" + std::to_string(uniqueLabel_++);
+            const std::string nextCandidateLabel =
+                "__function_value_next_" + std::to_string(uniqueLabel_++);
             movLoad(RAX, slot(kFunctionIndexSlot));
             movImm(R10, static_cast<std::int64_t>(candidateIndex));
             cmp(RAX, R10);
-            emitJump(0x84, callLabel);
-            localLabels_[callLabel] = code_.size();
+            emitJump(0x85, nextCandidateLabel);
 
             Instruction callInstruction = instruction;
             if (captureCount != 0) {
@@ -1641,10 +1687,14 @@ private:
                 callInstruction.operands.emplace_back(
                     candidate->name, Value::Kind::Identifier);
                 for (std::size_t index = 0; index < captureCount; ++index) {
-                    movLoad(RCX, slot(kFunctionValueSlot));
-                    movImm(RDX, static_cast<std::int64_t>(index));
+                    movLoad(windowsAbi_ ? RCX : RDI,
+                            slot(kFunctionValueSlot));
+                    movImm(windowsAbi_ ? RDX : RSI,
+                           static_cast<std::int64_t>(index));
                     emitImportCall(
-                        "zpg_closureCapture", "zgraphics_runtime.dll");
+                        runtimeSymbol(RuntimeAbiKind::ManagedClosureCapture,
+                                      windowsAbi_),
+                        runtimeLibrary);
                     const std::string scratchName =
                         std::string(kClosureCaptureScratchPrefix) +
                         std::to_string(index);
@@ -1675,10 +1725,13 @@ private:
             movStoreZero(slot(kFunctionValueSlot));
             movStoreZero(slot(kFunctionIndexSlot));
             emitJump(0xFF, dispatchDone);
+            localLabels_[nextCandidateLabel] = code_.size();
         }
 
-        movLoad(RCX, slot(kFunctionValueSlot));
-        emitImportCall("zpg_invalidFunctionCall", "zgraphics_runtime.dll");
+        movLoad(windowsAbi_ ? RCX : RDI, slot(kFunctionValueSlot));
+        emitImportCall(
+            runtimeSymbol(RuntimeAbiKind::InvalidFunctionCall, windowsAbi_),
+            runtimeLibrary);
         emitExceptionDispatch(functionName);
         movImm(RAX, 0);
         storeResult(instruction);
@@ -1704,36 +1757,20 @@ private:
                 loadValue(instruction.operands[i + 1], registers[i]);
             }
         } else {
-            std::vector<bool> floatingPointArguments;
-            floatingPointArguments.reserve(count);
-            for (std::size_t i = 0; i < count; ++i) {
-                floatingPointArguments.push_back(
-                    isNumericArgument(instruction.operands[i + 1]));
-            }
-            const auto locations =
-                systemVArgumentLocations(floatingPointArguments);
             for (std::size_t i = 0; i < count; ++i) {
                 const Value& value = instruction.operands[i + 1];
-                const auto& location = locations[i];
-                if (location.onStack) {
+                if (i >= registers.size()) {
                     const std::size_t displacement =
-                        location.stackIndex * sizeof(std::uint64_t);
+                        (i - registers.size()) * sizeof(std::uint64_t);
                     if (displacement > static_cast<std::size_t>(
                             std::numeric_limits<std::int32_t>::max())) {
                         throw std::runtime_error(
                             "native backend: System V outgoing argument area is too large");
                     }
-                    if (location.floatingPoint) {
-                        loadXmmValue(value, 15);
-                        gprMoveFromXmm(RAX, 15);
-                    } else {
-                        loadValue(value, RAX);
-                    }
+                    loadValue(value, RAX);
                     movStoreRspDisp(static_cast<std::int32_t>(displacement), RAX);
-                } else if (location.floatingPoint) {
-                    loadXmmValue(value, location.registerIndex);
                 } else {
-                    loadValue(value, registers[location.registerIndex]);
+                    loadValue(value, registers[i]);
                 }
             }
         }
@@ -2005,10 +2042,6 @@ private:
         }
         if (op == Opcode::StructNew) {
             requireOperands(instruction, 1);
-            if (!windowsAbi_) {
-                throw std::runtime_error(
-                    "native backend: managed structs require the Windows x64 runtime");
-            }
             const std::size_t typeId =
                 module_.structTypeId(instruction.operands[0].name);
             if (typeId == 0) {
@@ -2017,18 +2050,33 @@ private:
                     instruction.operands[0].name + "'");
             }
             const std::size_t count = instruction.operands.size() - 1;
+            const std::int32_t payloadOffset = windowsAbi_ ? 32 : 0;
+            if (count > static_cast<std::size_t>(
+                    (std::numeric_limits<std::int32_t>::max() - payloadOffset) /
+                    static_cast<std::int32_t>(sizeof(std::uint64_t)))) {
+                throw std::runtime_error("native backend: struct has too many fields");
+            }
             for (std::size_t i = 0; i < count; ++i) {
                 loadValue(instruction.operands[i + 1], RAX);
                 movStoreRspDisp(
-                    32 + static_cast<std::int32_t>(i * sizeof(std::uint64_t)), RAX);
+                    payloadOffset + static_cast<std::int32_t>(
+                        i * sizeof(std::uint64_t)), RAX);
             }
-            movImm(RCX, typeId);
-            leaRsp(RDX, 32);
-            movImm(R8, count);
-            emitImportCall("zpg_structCreate", "zgraphics_runtime.dll");
+            movImm(windowsAbi_ ? RCX : RDI, typeId);
+            leaRsp(windowsAbi_ ? RDX : RSI, payloadOffset);
+            movImm(windowsAbi_ ? R8 : RDX, count);
+            emitImportCall(
+                runtimeSymbol(RuntimeAbiKind::ManagedStruct, windowsAbi_),
+                windowsAbi_ ? "zgraphics_runtime.dll" :
+                    "libzplus_input_runtime.so");
             usesManagedMemory_ = true;
-            usesZGraphicsRuntime_ = true;
+            if (windowsAbi_) {
+                usesZGraphicsRuntime_ = true;
+            } else {
+                usesInputRuntime_ = true;
+            }
             storeResult(instruction);
+            if (!windowsAbi_) emitExceptionDispatch(functionName);
             return;
         }
         if (op == Opcode::Member) {
@@ -2039,45 +2087,48 @@ private:
                 storeResult(instruction);
                 return;
             }
-            if (!windowsAbi_) {
-                throw std::runtime_error(
-                    "native backend: managed struct members require the Windows x64 runtime");
-            }
             const auto [structure, fieldIndex] =
                 structField(instruction.operands[0], instruction.operands[1]);
             (void)structure;
-            loadValue(instruction.operands[0], RCX);
-            movImm(RDX, fieldIndex);
-            emitImportCall("zpg_structGet", "zgraphics_runtime.dll");
+            loadValue(instruction.operands[0], windowsAbi_ ? RCX : RDI);
+            movImm(windowsAbi_ ? RDX : RSI, fieldIndex);
+            emitImportCall(
+                runtimeSymbol(RuntimeAbiKind::ManagedStructGet, windowsAbi_),
+                windowsAbi_ ? "zgraphics_runtime.dll" :
+                    "libzplus_input_runtime.so");
             usesManagedMemory_ = true;
-            usesZGraphicsRuntime_ = true;
+            if (windowsAbi_) {
+                usesZGraphicsRuntime_ = true;
+            } else {
+                usesInputRuntime_ = true;
+            }
             storeResult(instruction);
+            if (!windowsAbi_) emitExceptionDispatch(functionName);
             return;
         }
         if (op == Opcode::MemberStore) {
             requireOperands(instruction, 3);
-            if (!windowsAbi_) {
-                throw std::runtime_error(
-                    "native backend: managed struct members require the Windows x64 runtime");
-            }
             const auto [structure, fieldIndex] =
                 structField(instruction.operands[0], instruction.operands[1]);
             (void)structure;
-            loadValue(instruction.operands[0], RCX);
-            movImm(RDX, fieldIndex);
-            loadValue(instruction.operands[2], R8);
-            emitImportCall("zpg_structSet", "zgraphics_runtime.dll");
+            loadValue(instruction.operands[0], windowsAbi_ ? RCX : RDI);
+            movImm(windowsAbi_ ? RDX : RSI, fieldIndex);
+            loadValue(instruction.operands[2], windowsAbi_ ? R8 : RDX);
+            emitImportCall(
+                runtimeSymbol(RuntimeAbiKind::ManagedStructSet, windowsAbi_),
+                windowsAbi_ ? "zgraphics_runtime.dll" :
+                    "libzplus_input_runtime.so");
             usesManagedMemory_ = true;
-            usesZGraphicsRuntime_ = true;
+            if (windowsAbi_) {
+                usesZGraphicsRuntime_ = true;
+            } else {
+                usesInputRuntime_ = true;
+            }
             emitExceptionDispatch(functionName);
             return;
         }
         if (op == Opcode::Is) {
             requireOperands(instruction, 2);
-            if (!windowsAbi_) {
-                throw std::runtime_error(
-                    "native backend: runtime struct type checks require the Windows x64 runtime");
-            }
             const std::size_t typeId =
                 module_.structTypeId(instruction.operands[1].name);
             if (typeId == 0) {
@@ -2085,11 +2136,18 @@ private:
                     "native backend: unknown struct type '" +
                     instruction.operands[1].name + "'");
             }
-            loadValue(instruction.operands[0], RCX);
-            movImm(RDX, typeId);
-            emitImportCall("zpg_structIsType", "zgraphics_runtime.dll");
+            loadValue(instruction.operands[0], windowsAbi_ ? RCX : RDI);
+            movImm(windowsAbi_ ? RDX : RSI, typeId);
+            emitImportCall(
+                runtimeSymbol(RuntimeAbiKind::ManagedStructIsType, windowsAbi_),
+                windowsAbi_ ? "zgraphics_runtime.dll" :
+                    "libzplus_input_runtime.so");
             usesManagedMemory_ = true;
-            usesZGraphicsRuntime_ = true;
+            if (windowsAbi_) {
+                usesZGraphicsRuntime_ = true;
+            } else {
+                usesInputRuntime_ = true;
+            }
             storeResult(instruction);
             emitExceptionDispatch(functionName);
             return;
@@ -2150,37 +2208,55 @@ private:
             }
             if (op == Opcode::Add &&
                 (isStringValue(instruction.operands[0]) || isStringValue(instruction.operands[1]))) {
-                if (!windowsAbi_ || !isStringValue(instruction.operands[0]) ||
+                if (!isStringValue(instruction.operands[0]) ||
                     !isStringValue(instruction.operands[1])) {
                     throw std::runtime_error(
-                        "native backend: string concatenation requires two strings and the "
-                        "Windows x64 runtime"
+                        "native backend: string concatenation requires two strings"
                     );
                 }
-                loadValue(instruction.operands[0], RCX);
-                loadValue(instruction.operands[1], RDX);
-                emitImportCall("zpg_concat", "zgraphics_runtime.dll");
-                usesZGraphicsRuntime_ = true;
+                const std::uint8_t firstArgument = windowsAbi_ ? RCX : RDI;
+                const std::uint8_t secondArgument = windowsAbi_ ? RDX : RSI;
+                loadValue(instruction.operands[0], firstArgument);
+                loadValue(instruction.operands[1], secondArgument);
+                emitImportCall(
+                    windowsAbi_ ? "zpg_concat" :
+                        runtimeSymbol(RuntimeAbiKind::ManagedString, false),
+                    windowsAbi_ ? "zgraphics_runtime.dll" :
+                        "libzplus_input_runtime.so");
+                if (windowsAbi_) {
+                    usesZGraphicsRuntime_ = true;
+                } else {
+                    usesInputRuntime_ = true;
+                }
+                usesManagedMemory_ = true;
                 storeResult(instruction);
                 emitExceptionDispatch(functionName);
                 return;
             }
             if (zplus::ir::isComparisonOpcode(op) &&
                 (isStringValue(instruction.operands[0]) || isStringValue(instruction.operands[1]))) {
-                if (!windowsAbi_ ||
-                    !isStringValue(instruction.operands[0]) ||
+                if (!isStringValue(instruction.operands[0]) ||
                     !isStringValue(instruction.operands[1])) {
                     throw std::runtime_error(
-                        "native string comparison requires two strings and the Windows x64 runtime");
+                        "native string comparison requires two strings");
                 }
-                loadValue(instruction.operands[0], RCX);
-                loadValue(instruction.operands[1], RDX);
-                emitImportCall("zpg_compareStrings", "zgraphics_runtime.dll");
+                const std::uint8_t firstArgument = windowsAbi_ ? RCX : RDI;
+                const std::uint8_t secondArgument = windowsAbi_ ? RDX : RSI;
+                loadValue(instruction.operands[0], firstArgument);
+                loadValue(instruction.operands[1], secondArgument);
+                emitImportCall(
+                    runtimeSymbol(RuntimeAbiKind::ManagedStringCompare, windowsAbi_),
+                    windowsAbi_ ? "zgraphics_runtime.dll" :
+                        "libzplus_input_runtime.so");
                 movImm(R10, 0);
                 cmp(RAX, R10);
                 setCondition(comparisonCondition(op));
                 usesManagedMemory_ = true;
-                usesZGraphicsRuntime_ = true;
+                if (windowsAbi_) {
+                    usesZGraphicsRuntime_ = true;
+                } else {
+                    usesInputRuntime_ = true;
+                }
                 storeResult(instruction);
                 emitExceptionDispatch(functionName);
                 return;
@@ -2450,7 +2526,8 @@ private:
         }
         if (op == Opcode::FunctionRef) {
             requireOperands(instruction, 1);
-            if (instruction.operands[0].name.starts_with("__zp_lambda_")) {
+            if (windowsAbi_ &&
+                instruction.operands[0].name.starts_with("__zp_lambda_")) {
                 throw std::runtime_error(
                     "native backend: lambda values are not implemented");
             }
@@ -2472,11 +2549,7 @@ private:
             return;
         }
         if (op == Opcode::ClosureCreate) {
-            if (!windowsAbi_) {
-                throw std::runtime_error(
-                    "native backend: closures require the Windows x64 managed runtime");
-            }
-            if (instruction.scopeDepth > 0) {
+            if (windowsAbi_ && instruction.scopeDepth > 0) {
                 throw std::runtime_error(
                     "native backend: closures in nested scopes are unsupported");
             }
@@ -2507,19 +2580,28 @@ private:
                     movStore(slot(scratchName), RAX);
                 }
                 leaRbp(
-                    RDX,
+                    windowsAbi_ ? RDX : RSI,
                     slot(std::string(kClosureCaptureScratchPrefix) + "0"));
             } else {
-                movImm(RDX, 0);
+                movImm(windowsAbi_ ? RDX : RSI, 0);
             }
             const std::size_t functionIndex =
                 static_cast<std::size_t>(
                     std::distance(module_.functions.begin(), target));
-            movImm(RCX, static_cast<std::int64_t>(functionIndex));
-            movImm(R8, static_cast<std::int64_t>(captureCount));
-            emitImportCall("zpg_closureCreate", "zgraphics_runtime.dll");
+            movImm(windowsAbi_ ? RCX : RDI,
+                   static_cast<std::int64_t>(functionIndex));
+            movImm(windowsAbi_ ? R8 : RDX,
+                   static_cast<std::int64_t>(captureCount));
+            emitImportCall(
+                runtimeSymbol(RuntimeAbiKind::ManagedClosure, windowsAbi_),
+                windowsAbi_ ? "zgraphics_runtime.dll" :
+                    "libzplus_input_runtime.so");
             usesManagedMemory_ = true;
-            usesZGraphicsRuntime_ = true;
+            if (windowsAbi_) {
+                usesZGraphicsRuntime_ = true;
+            } else {
+                usesInputRuntime_ = true;
+            }
             storeResult(instruction);
             emitExceptionDispatch(functionName);
             return;
@@ -2530,25 +2612,27 @@ private:
             return;
         }
         if (op == Opcode::Array) {
-            if (!windowsAbi_) {
-                throw std::runtime_error(
-                    "native backend: managed arrays require the Windows x64 runtime");
-            }
+            const std::int32_t payloadOffset = windowsAbi_ ? 32 : 0;
             if (instruction.operands.size() >
                 static_cast<std::size_t>(
-                    (std::numeric_limits<std::int32_t>::max() - 32) /
+                    (std::numeric_limits<std::int32_t>::max() - payloadOffset) /
                     static_cast<std::int32_t>(sizeof(std::uint64_t)))) {
                 throw std::runtime_error("native backend: array literal is too large");
             }
             for (std::size_t i = 0; i < instruction.operands.size(); ++i) {
                 loadValue(instruction.operands[i], RAX);
                 movStoreRspDisp(
-                    32 + static_cast<std::int32_t>(i * sizeof(std::uint64_t)), RAX);
+                    payloadOffset + static_cast<std::int32_t>(
+                        i * sizeof(std::uint64_t)), RAX);
             }
-            leaRsp(RCX, 32);
-            movImm(RDX, instruction.operands.size());
-            emitImportCall("zpg_arrayCreate", "zgraphics_runtime.dll");
+            leaRsp(windowsAbi_ ? RCX : RDI, payloadOffset);
+            movImm(windowsAbi_ ? RDX : RSI, instruction.operands.size());
+            emitImportCall(
+                runtimeSymbol(RuntimeAbiKind::ManagedArray, windowsAbi_),
+                windowsAbi_ ? "zgraphics_runtime.dll" :
+                    "libzplus_input_runtime.so");
             usesManagedMemory_ = true;
+            if (!windowsAbi_) usesInputRuntime_ = true;
             storeResult(instruction);
             emitExceptionDispatch(functionName);
             return;
@@ -2558,14 +2642,14 @@ private:
             if (instruction.operands.size() != 2) {
                 throw std::runtime_error("native backend: malformed array index IR");
             }
-            if (!windowsAbi_) {
-                throw std::runtime_error(
-                    "native backend: managed arrays require the Windows x64 runtime");
-            }
-            loadValue(instruction.operands[0], RCX);
-            loadValue(instruction.operands[1], RDX);
-            emitImportCall("zpg_arrayGet", "zgraphics_runtime.dll");
+            loadValue(instruction.operands[0], windowsAbi_ ? RCX : RDI);
+            loadValue(instruction.operands[1], windowsAbi_ ? RDX : RSI);
+            emitImportCall(
+                runtimeSymbol(RuntimeAbiKind::ManagedArrayGet, windowsAbi_),
+                windowsAbi_ ? "zgraphics_runtime.dll" :
+                    "libzplus_input_runtime.so");
             usesManagedMemory_ = true;
+            if (!windowsAbi_) usesInputRuntime_ = true;
             storeResult(instruction);
             emitExceptionDispatch(functionName);
             return;
@@ -2575,15 +2659,15 @@ private:
             if (instruction.operands.size() != 3) {
                 throw std::runtime_error("native backend: malformed indexed assignment IR");
             }
-            if (!windowsAbi_) {
-                throw std::runtime_error(
-                    "native backend: managed arrays require the Windows x64 runtime");
-            }
-            loadValue(instruction.operands[0], RCX);
-            loadValue(instruction.operands[1], RDX);
-            loadValue(instruction.operands[2], R8);
-            emitImportCall("zpg_arraySet", "zgraphics_runtime.dll");
+            loadValue(instruction.operands[0], windowsAbi_ ? RCX : RDI);
+            loadValue(instruction.operands[1], windowsAbi_ ? RDX : RSI);
+            loadValue(instruction.operands[2], windowsAbi_ ? R8 : RDX);
+            emitImportCall(
+                runtimeSymbol(RuntimeAbiKind::ManagedArraySet, windowsAbi_),
+                windowsAbi_ ? "zgraphics_runtime.dll" :
+                    "libzplus_input_runtime.so");
             usesManagedMemory_ = true;
+            if (!windowsAbi_) usesInputRuntime_ = true;
             emitExceptionDispatch(functionName);
             return;
         }
@@ -2749,20 +2833,21 @@ private:
                             zplus::semantic::typeName(instruction.resultType));
                     }
                 }
-                if (windowsAbi_ && instruction.opcode() == Opcode::StructNew) {
+                if (instruction.opcode() == Opcode::StructNew) {
+                    const std::size_t payloadOffset = windowsAbi_ ? 32 : 0;
                     if (instruction.operands.size() > 1) {
                         const std::size_t fieldCount =
                             instruction.operands.size() - 1;
                         if (fieldCount >
                             (static_cast<std::size_t>(
-                                 std::numeric_limits<std::int32_t>::max()) - 32) /
+                                 std::numeric_limits<std::int32_t>::max()) - payloadOffset) /
                                 sizeof(std::uint64_t)) {
                             throw std::runtime_error(
                                 "native backend: struct has too many fields");
                         }
                         outgoingStackSize = std::max(
                             outgoingStackSize,
-                            32 + fieldCount * sizeof(std::uint64_t));
+                            payloadOffset + fieldCount * sizeof(std::uint64_t));
                     }
                 }
                 if (windowsAbi_ &&
@@ -2784,22 +2869,30 @@ private:
                         instruction.operands.empty()
                             ? 0
                             : instruction.operands.size() - 1;
-                    std::vector<bool> floatingPointArguments;
-                    floatingPointArguments.reserve(argumentCount);
-                    for (std::size_t argumentIndex = 0;
-                         argumentIndex < argumentCount;
-                         ++argumentIndex) {
-                        floatingPointArguments.push_back(
-                            callArgumentIsNumber(instruction, argumentIndex));
+                    const bool runtimeCall = !instruction.operands.empty() &&
+                        !module_.findFunction(instruction.operands[0].name);
+                    std::size_t stackArgumentCount = 0;
+                    if (runtimeCall) {
+                        stackArgumentCount = argumentCount > 6
+                            ? argumentCount - 6 : 0;
+                    } else {
+                        std::vector<bool> floatingPointArguments;
+                        floatingPointArguments.reserve(argumentCount);
+                        for (std::size_t argumentIndex = 0;
+                             argumentIndex < argumentCount;
+                             ++argumentIndex) {
+                            floatingPointArguments.push_back(
+                                callArgumentIsNumber(instruction, argumentIndex));
+                        }
+                        const auto locations =
+                            systemVArgumentLocations(floatingPointArguments);
+                        stackArgumentCount = static_cast<std::size_t>(
+                            std::count_if(
+                                locations.begin(), locations.end(),
+                                [](const auto& location) {
+                                    return location.onStack;
+                                }));
                     }
-                    const auto locations =
-                        systemVArgumentLocations(floatingPointArguments);
-                    const std::size_t stackArgumentCount =
-                        static_cast<std::size_t>(std::count_if(
-                            locations.begin(), locations.end(),
-                            [](const auto& location) {
-                                return location.onStack;
-                            }));
                     if (stackArgumentCount >
                         (static_cast<std::size_t>(
                              std::numeric_limits<std::int32_t>::max()) - 15) /
@@ -2811,17 +2904,19 @@ private:
                         outgoingStackSize,
                         alignTo(stackArgumentCount * sizeof(std::uint64_t), 16));
                 }
-                if (windowsAbi_ && instruction.opcode() == Opcode::Array) {
+                if (instruction.opcode() == Opcode::Array) {
+                    const std::size_t payloadOffset = windowsAbi_ ? 32 : 0;
                     if (instruction.operands.size() >
                         (static_cast<std::size_t>(
-                             std::numeric_limits<std::int32_t>::max()) - 32) /
+                             std::numeric_limits<std::int32_t>::max()) - payloadOffset) /
                             sizeof(std::uint64_t)) {
                         throw std::runtime_error(
                             "native backend: array literal is too large");
                     }
                     outgoingStackSize = std::max(
                         outgoingStackSize,
-                        32 + instruction.operands.size() * sizeof(std::uint64_t));
+                        payloadOffset +
+                            instruction.operands.size() * sizeof(std::uint64_t));
                 }
             }
         }
@@ -3160,7 +3255,11 @@ private:
                     }
                     if (instruction.opcode() == Opcode::ClosureCreate) {
                         usesManagedMemory_ = true;
-                        usesZGraphicsRuntime_ = true;
+                        if (windowsAbi_) {
+                            usesZGraphicsRuntime_ = true;
+                        } else {
+                            usesInputRuntime_ = true;
+                        }
                     }
                     if (instruction.opcode() == Opcode::Call &&
                         !instruction.operands.empty()) {
@@ -3168,7 +3267,11 @@ private:
                         if (hasLambdaFunction &&
                             !module_.findFunction(callee)) {
                             usesManagedMemory_ = true;
-                            usesZGraphicsRuntime_ = true;
+                            if (windowsAbi_) {
+                                usesZGraphicsRuntime_ = true;
+                            } else {
+                                usesInputRuntime_ = true;
+                            }
                         }
                         if ((callee == "say" || callee == "printz" || callee == "printm") &&
                             std::any_of(
@@ -3176,7 +3279,11 @@ private:
                                 instruction.operands.end(),
                                 [this](const Value& value) { return isNumeric(value); })) {
                             usesManagedMemory_ = true;
-                            usesZGraphicsRuntime_ = true;
+                            if (windowsAbi_) {
+                                usesZGraphicsRuntime_ = true;
+                            } else {
+                                usesInputRuntime_ = true;
+                            }
                         }
                         if (callee.rfind("__zmemory_", 0) == 0 ||
                             callee.rfind("__zstdlib_", 0) == 0 ||
@@ -4051,8 +4158,8 @@ private:
         movStore(-8, RDI);
         movStore(-16, RSI);
         movReg(RSI, RDI);
-        localLabels_[loop] = code_.size();
         movImm(RAX, 0);
+        localLabels_[loop] = code_.size();
         emit8(0x80);
         emit8(0x3C);
         emit8(0x07);

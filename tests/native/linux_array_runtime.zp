@@ -1,0 +1,26 @@
+use zp.collections as collections
+
+start {
+    let values: number[] = [10, 20, 30]
+    say(length(values))
+    say(values[1])
+    values[1] = 42
+    say(values[1])
+
+    push(values, 50)
+    say(length(values))
+    say(contains(values, 50))
+    say(collections.sum(values))
+    insert(values, 1, 15)
+    say(values[1])
+    say(remove(values, 1))
+    say(pop(values))
+
+    let nested: number[][] = [values]
+    say(nested[0][1])
+
+    let words: string[] = ["alpha", "beta"]
+    say(words[1])
+    clear(values)
+    say(length(values))
+} stop
