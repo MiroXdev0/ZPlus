@@ -44,6 +44,15 @@ install_release_file(
     "compiler executable"
 )
 
+if(DEFINED GRAPHICS_RUNTIME_FILE AND NOT GRAPHICS_RUNTIME_FILE STREQUAL "")
+    get_filename_component(graphics_runtime_name "${GRAPHICS_RUNTIME_FILE}" NAME)
+    install_release_file(
+        "${GRAPHICS_RUNTIME_FILE}"
+        "${DESTINATION_DIR}/${graphics_runtime_name}"
+        "ZGraphics runtime"
+    )
+endif()
+
 if(DEFINED RUNTIME_FILE AND NOT RUNTIME_FILE STREQUAL "")
     get_filename_component(runtime_name "${RUNTIME_FILE}" NAME)
     install_release_file(

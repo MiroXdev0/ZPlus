@@ -2,7 +2,7 @@
 
 Audit date: 2026-12-04  
 Target exercised: Kali Linux x86-64  
-Baseline: branch `v1.4.0`, commit `e4add8a7ea37c8c31b7fd0d2036bfd7b9ab2e64c`
+Continuation baseline: branch `v1.4.0`, commit `3210108bb14670a8be3ff2d0bd166176559f9953`
 
 This audit records implementation evidence and tests run on the target host. It
 does not equate source presence, successful compilation, or interpreter tests
@@ -46,7 +46,7 @@ exhaustive.
 
 ## Test Evidence
 
-Final Linux CTest result: 52/52 passed, 0 failed, 0 skipped.
+Final Linux CTest result: 53/53 passed, 0 failed, 0 skipped.
 
 Commands:
 
@@ -68,6 +68,24 @@ tests pass. `nm -g` lists the provider symbols `phase4Answer` and `phase4Bonus`;
 program is ELF64 `ET_EXEC`, has an entry point, has executable permissions,
 and ran successfully. LLD, Windows regressions, and actual display-server
 rendering/input were not run.
+
+## Continuation Audit Update
+
+Verified continuation work:
+
+- Linux native closure snapshot, escaped closure, nested-scope closure, and multiple-capture closures execute.
+- Dynamic call IR return types now preserve callee/function signatures rather than contextual `say` types.
+- Optional aggregate assignment/return now passes semantic and IR verification; primitive optionals and `Box?` fixtures execute.
+- Linux ZPG native runtime exports wrap the existing X11 `zplus::graphics::Application` and pass native and Xvfb tests.
+- GNU `ld` and LLD 21.1.8 pass single/multi-object, runtime import, quoted path, missing/duplicate/undefined symbol tests in the native object CTest.
+- Release staging now includes `libzplus_graphics_runtime.so`.
+
+Still unverified or unsupported:
+
+- Full Windows PE/COFF native regression execution.
+- Exhaustive native coverage for every standard-library module API.
+- Real-desktop X11 stress tests beyond Xvfb smoke coverage.
+- Exhaustive closure/optional lifetime combinations and precise GC stack maps.
 
 ## Priority Blockers
 

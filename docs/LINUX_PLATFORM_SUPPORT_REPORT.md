@@ -1,7 +1,7 @@
 # Z+ 1.4.0 Linux Platform Support Report
 
 Target: Kali Linux x86-64  
-Branch/baseline: `v1.4.0`, `e4add8a7ea37c8c31b7fd0d2036bfd7b9ab2e64c`  
+Branch/baseline: `v1.4.0`, `3210108bb14670a8be3ff2d0bd166176559f9953`
 Result: the Linux build and registered Linux test suite pass; Linux is **not yet feature-identical to Windows**.
 
 ## Environment and Commands
@@ -15,7 +15,7 @@ cmake --build build-linux -j2
 ctest --test-dir build-linux --output-on-failure --parallel 2
 ```
 
-Final result: **52/52 CTests passed, 0 failed, 0 skipped**. This includes frontend, semantic, IR verifier/optimizer, interpreter, native executable/object, runtime, standard library, graphics core, ZPM, ZBuild, audio, physics, SQLite, and integration tests.
+Final result: **53/53 CTests passed, 0 failed, 0 skipped**. This includes frontend, semantic, IR verifier/optimizer, interpreter, closures, optionals, native executable/object, ZPG, runtime, standard library, graphics core, ZPM, ZBuild, audio, physics, SQLite, and integration tests.
 
 ## ELF, Linking, and ABI Evidence
 
@@ -40,7 +40,7 @@ The linked result was inspected as ELF64 `ET_EXEC` with a nonzero entry point
 and filesystem mode `-rwxrwxr-x`. The test executes the generated program. A
 second link-and-run case uses an output path containing spaces and apostrophes.
 
-System V coverage includes native mixed-argument calls, deferred calls with stack overflow arguments, runtime calls, control flow, and actual execution. Runtime numeric arguments are passed in GPRs as encoded Z+ values. `native_abi_metadata` passes. These tests do not exhaustively prove every callee-saved register, stack-alignment boundary, or external-call combination. LLD was not tested.
+System V coverage includes native mixed-argument calls, deferred calls with stack overflow arguments, runtime calls, control flow, closures, optionals, and actual execution. Runtime numeric arguments are passed in GPRs as encoded Z+ values. `native_abi_metadata` passes. GNU `ld` and LLD 21.1.8 both passed single/multi-object, runtime-import, quoted-path, duplicate, undefined, and missing-symbol tests. Exhaustive callee-saved and every-boundary verification remains residual.
 
 ## Feature Classification
 
@@ -57,6 +57,63 @@ System V coverage includes native mixed-argument calls, deferred calls with stac
 
 Audio and physics native integration, their ZBuild integrations, SQLite native deployment, local ZPM package installation, and general ZBuild integration pass. The SysV runtime-call register correction resolved the invalid audio/physics handle failures observed earlier in the campaign.
 
+## Continuation Results
+
+Final Linux CTest result: **53/53 passed, 0 failed, 0 skipped**.
+
+Verified with the final GNU/Ninja build:
+
+- Native closure snapshots, multiple captures, escaped closures, and nested-scope closures execute and print the correct values.
+- Primitive optionals pass. Aggregate `Box?` values support null/present checks, reassignment, argument passing, and returns.
+- Native Linux ZPG builds and executes under Xvfb. Window creation, drawing, update, hide/show, resize, close, and repeated lifecycle were exercised.
+- GNU `ld` and LLD 21.1.8 both passed single-object, multi-object, runtime-import, quoted-path, duplicate-symbol, and undefined/missing-symbol tests.
+- GNU/Ninja Release, GCC/Unix-Makefiles Release, Clang 21/Ninja Release, and GNU/Ninja Debug builds passed.
+- ZPBuild integration, ZPM local-package integration, SQLite, audio, physics, JSON, Unicode, HTTP, parser, modules, and native runtime suites passed.
+- Release package copied outside the repository executed `zp`, `zpbuild`, `zpm`, native numeric output, and native ZPG.
+- The Windows toolchain/runner was not available locally. The existing matrix CI includes `windows-latest`; actual Windows execution remains unverified in this session.
+
+## Cross-Platform Feature Matrix
+
+| Area | Linux | Windows | Evidence/status |
+|---|---|---|---|
+| Compiler frontend and semantics | Supported | Supported | Shared frontend; Linux CTests pass. |
+| Typed IR/verifier/optimizer | Supported | Implemented | Linux pass; Windows not run here. |
+| Interpreter | Supported | Supported | Linux CTests pass. |
+| Native code generation | Partially supported | Implemented | Linux closures, optionals, arrays, structs, JSON, collections, memory and runtime calls execute. General aggregate/closure coverage is not exhaustively complete. |
+| System V/Microsoft ABI | Implemented subset | Implemented subset | Linux pass; full callee-saved and boundary matrix is residual. |
+| ELF/COFF object and executable | ELF implemented/tested | COFF implemented/tested | GNU ld and LLD pass Linux object/executable tests; Windows PE not run locally. |
+| Managed strings/arrays/structs | Supported subset | Supported | Linux GC and native fixtures pass. |
+| Closures | Implemented/tested | Implemented subset | Snapshot, escaped, nested, and multiple captures pass Linux native execution. |
+| Primitive optionals | Supported/tested | Supported | Linux primitive and aggregate optional fixtures pass. |
+| Aggregate optionals | Implemented subset/tested | Implemented subset | Null/present, pass/return and reassignment pass; unwrapping/coalescing remains outside documented semantics. |
+| ZPG | Implemented/tested under X11/Xvfb | Implemented | Linux core/native CTests pass under Xvfb; real desktop rendering was not required but the display is available. |
+| Audio/physics | Supported/tested | Implemented | Linux native and ZBuild integrations pass. Device-specific hotplug limits remain. |
+| SQLite | Implemented/tested | Implemented | Linux native ZBuild/runtime tests pass. |
+| ZPBuild | Supported/tested | Implemented | Linux build, cache, templates, native/runtime deployment pass. |
+| ZPM | Supported/tested | Implemented | Linux local package/dependency integration passes. |
+| Standard library | Partially supported | Broad | Linux CTests cover JSON, collections, Unicode, SQLite, HTTP, web, files, crypto/runtime areas; modules not exercised end-to-end remain partially verified. |
+
+## Standard-Library Matrix
+
+| Module area | Linux status | Evidence |
+|---|---|---|
+| Arguments/environment/system/time | Partial | Interpreter/native/runtime CTests include input, environment, HTTP, and time-adjacent paths; exhaustive process matrix remains. |
+| Audio/physics | Supported subset | Headless, interpreter, native, and ZBuild CTests pass. |
+| Collections | Supported | Native sum and array mutation/index/contains tests pass. |
+| Crypto | Partial | Shared interpreter/runtime tests; native-end-to-end coverage not complete. |
+| Files/filesystem/paths/process | Partial | ZPBuild/process and runtime tests pass; no exhaustive native matrix for every module API. |
+| Graphics | Supported subset under X11 | Native ZPG and Xvfb CTests pass; image/font/device edge cases remain residual. |
+| HTTP/web/JSON | Supported subset | HTTP/web/JSON CTests pass. |
+| Logging/random/registry/math | Partial or implemented subset | Module source exists and interpreter coverage exists; native-end-to-end coverage is not complete for every API. |
+| Memory | Supported subset | Rooting, array/struct/closure tracing, heap accounting, collection and threshold controls pass. |
+| SQLite | Supported | Native ZBuild/runtime CTests pass via dynamic loading. |
+| Strings/Unicode | Supported subset | String native operations and utf8proc normalization pass; platform-specific edge cases remain. |
+
 ## Remaining Work
 
-Linux does not yet match Windows feature-for-feature. Priority gaps are closure and optional-value representations, a native ZGraphics runtime with display-server-backed tests, broader native standard-library/runtime exports, exhaustive ABI conformance, and Windows regression verification. GCC/Ninja were tested; Clang, Make, and LLD were not.
+- Exhaustively test all System V caller/callee-saved registers and every ABI boundary count.
+- Expand closure capture semantics to all advanced lifetime/interleaved GC cases beyond the passing snapshot, escape, nested, and multiple-capture fixtures.
+- Expand optional aggregate unwrapping/coalescing if/when the existing language semantics add those operations; no new syntax was invented here.
+- Run real Windows PE, graphics, linker, object, and native parity suites; the existing matrix workflow is prepared but actual Windows execution was unavailable locally.
+- Run broad native standard-library matrices beyond passing interpreter/runtime modules; LLD and GNU linker execution are verified.
+- Continue X11 real-desktop, image/font, resize/input, and resource stress tests beyond Xvfb smoke coverage.

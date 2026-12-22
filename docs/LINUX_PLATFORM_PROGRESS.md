@@ -2,7 +2,7 @@
 
 Release: Z+ 1.4.0  
 Target: Kali Linux x86-64  
-Started from `v1.4.0` at `e4add8a7ea37c8c31b7fd0d2036bfd7b9ab2e64c` with a
+Started from `v1.4.0` at `3210108bb14670a8be3ff2d0bd166176559f9953` with a
 clean worktree.
 
 ## Phase 1: Architecture Audit
@@ -72,12 +72,12 @@ Validation:
 
 - `cmake --build build-linux -j2` passed for all targets.
 - `ctest --test-dir build-linux --output-on-failure --parallel 2` passed all
-  52/52 tests, with 0 failures and 0 skips.
+  53/53 tests, with 0 failures and 0 skips.
 - `native_object_linking` passes ELF inspection, public `zp link` multi-object
   linking, actual execution, and Linux numeric/string/array/struct/JSON tests.
 - `native_executable_integration`, `input_runtime_helpers`, audio/physics,
   SQLite/ZBuild, parser parity, and ZPM local-package tests pass.
-- Final full CTest run: 52/52 passed, 0 failed, 0 skipped.
+- Final full CTest run: 53/53 passed, 0 failed, 0 skipped.
 - Direct ELF checks confirmed ELF64 `ET_REL` objects and ELF64 `ET_EXEC` output;
   `nm`, `objdump`, GNU `ld`, executable permissions, and actual execution were
   verified.
@@ -87,6 +87,21 @@ Remaining: Linux native closures, optional aggregate layouts, ZGraphics runtime
 integration, comprehensive ABI boundary tests, broad native coverage for every
 standard-library module, actual X11 display/input tests, LLD validation, and
 Windows regression verification.
+
+## Continuation Phase
+
+Verified continuation implementation:
+
+- Linux closure allocation and capture lifetime now use the managed input runtime, with function-index dispatch and capture retrieval.
+- Native dynamic-call result types preserve the callee signature instead of contextual operand types.
+- Escaped, nested-scope, and multiple-capture closure fixtures execute on Linux.
+- Optional aggregate assignment/return pass semantic and IR verification; primitive and `Box?` native fixtures execute.
+- Linux native ZPG runtime is a shared `libzplus_graphics_runtime.so` over the existing X11 `Application` API.
+- Xvfb core and native ZPG CTests pass.
+- GNU `ld` and LLD 21.1.8 pass object/executable/runtime-import/diagnostic tests.
+- GCC/Make, Clang/Ninja, GNU/Ninja, and GNU/Ninja Debug builds passed.
+- Final Linux CTest campaign passed 53/53.
+- Release package smoke passed outside the repository, including native ZPG and ecosystem binaries.
 
 ## Next Phase
 

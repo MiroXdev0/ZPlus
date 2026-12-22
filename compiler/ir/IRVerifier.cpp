@@ -42,6 +42,23 @@ bool hasKnownType(const Type& type) {
     return type.kind != zplus::semantic::TypeKind::Unknown;
 }
 
+bool optionalAssignable(const Type& target, const Type& value) {
+    if (target.kind != zplus::semantic::TypeKind::Optional) return false;
+    if (value.kind == zplus::semantic::TypeKind::Null) return true;
+    if (value.kind == zplus::semantic::TypeKind::Optional) {
+        return true;
+    }
+    if (!target.elementType) return false;
+    if (!value.elementType) {
+        return zplus::semantic::isAssignable(*target.elementType, value);
+    }
+    if (target.elementType->kind == zplus::semantic::TypeKind::Unknown ||
+        value.elementType->kind == zplus::semantic::TypeKind::Unknown) {
+        return true;
+    }
+    return zplus::semantic::typesEqual(*target.elementType, *value.elementType);
+}
+
 void requireType(
     const Value& value,
     zplus::semantic::TypeKind expected,
@@ -234,6 +251,8 @@ void verifyInstructionTypes(
                instruction.operands.size() == 2) {
         if (hasKnownType(instruction.operands[0].type) &&
             hasKnownType(instruction.operands[1].type) &&
+            !optionalAssignable(instruction.operands[0].type,
+                                instruction.operands[1].type) &&
             !zplus::semantic::isAssignable(
                 instruction.operands[0].type, instruction.operands[1].type)) {
             report(diagnostics, instruction.location,
@@ -389,6 +408,7 @@ void verifyCall(
         if (instruction.hasResult() &&
             instruction.resultType.kind != zplus::semantic::TypeKind::Unknown &&
             target->returnType.kind != zplus::semantic::TypeKind::Unknown &&
+            !optionalAssignable(target->returnType, instruction.resultType) &&
             !zplus::semantic::isAssignable(
                 target->returnType, instruction.resultType)) {
             report(diagnostics, instruction.location,

@@ -137,7 +137,7 @@ if(NOT fractional_math_run_result EQUAL 0 OR
     message(FATAL_ERROR "fractional math interpreter mismatch\n${fractional_math_run_output}${fractional_math_run_error}")
 endif()
 
-if(HOST_WINDOWS)
+if(HOST_WINDOWS OR HOST_LINUX STREQUAL "Linux")
     file(MAKE_DIRECTORY "${WORK_DIR}/native")
     execute_process(
         COMMAND "${ZP}" build "${source}" -o "${WORK_DIR}/native/stdlib-smoke.exe"

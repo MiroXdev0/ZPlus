@@ -316,6 +316,11 @@ bool isAssignable(const Type& target, const Type& value) {
     if (value.kind == TypeKind::Unknown) return false;
     if (target.kind == TypeKind::Optional) {
         if (value.kind == TypeKind::Null) return true;
+        if (value.kind == TypeKind::Optional) {
+            if (!target.elementType || !value.elementType) return false;
+            if (value.elementType->kind == TypeKind::Unknown) return true;
+            return typesEqual(*target.elementType, *value.elementType);
+        }
         return target.elementType &&
             typesEqual(*target.elementType, value);
     }

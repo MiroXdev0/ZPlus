@@ -1,0 +1,45 @@
+start {
+    struct Box {
+        value: number
+    } end struct
+
+    fn echo(value: Box?): Box? {
+        return value
+    } end fn
+
+    let empty: Box? = null
+    let present: Box? = Box(42)
+
+    if empty == null {
+        say("optional empty")
+    } else {
+        say("optional empty failed")
+    } end if
+
+    if present == null {
+        say("optional present failed")
+    } else {
+        say("optional present")
+    } end if
+
+    let passed = echo(present)
+    if passed == null {
+        say("optional present failed")
+    } else {
+        say("optional passed")
+    } end if
+
+    let echoedEmpty = echo(empty)
+    if echoedEmpty == null {
+        say("optional empty passed")
+    } else {
+        say("optional empty failed")
+    } end if
+
+    present = null
+    if present == null {
+        say("optional cleared")
+    } else {
+        say("optional clear failed")
+    } end if
+} stop

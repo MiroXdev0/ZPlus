@@ -1,0 +1,15 @@
+// Archive entry contents are returned as hexadecimal strings. Extraction
+// requires a destination and refuses existing files unless overwrite is true.
+start {
+pub fn list(path: string): string { return __zdata_archive_list(path) } end fn
+pub fn read(path: string, entry: string, outputLimitBytes: number): string {
+    return __zdata_archive_read(path, entry, outputLimitBytes)
+} end fn
+pub fn add(path: string, entry: string, contentsHex: string, overwrite: boolean) {
+    __zdata_archive_add(path, entry, contentsHex, overwrite)
+} end fn
+pub fn remove(path: string, entry: string): boolean { return __zdata_archive_remove(path, entry) } end fn
+pub fn extract(path: string, destination: string, entry: string, overwrite: boolean, outputLimitBytes: number) {
+    __zdata_archive_extract(path, destination, entry, overwrite, outputLimitBytes)
+} end fn
+} stop

@@ -2946,7 +2946,20 @@ Value IRBuilder::buildExpression(
         });
     }
     if (expression.resolvedType) {
-        result.type = *expression.resolvedType;
+        bool preserveDynamicCallType = false;
+        if (const auto* call = as<zplus::ast::CallExpression>(&expression)) {
+            if (const auto* identifier = as<zplus::ast::Identifier>(call->callee.get())) {
+                const std::string resolved = identifier->bindingName.empty()
+                    ? identifier->name
+                    : identifier->bindingName;
+                preserveDynamicCallType =
+                    module.findFunction(module.resolveFunction(resolved)) == nullptr &&
+                    module.builtinRegistry.find(resolved) == nullptr;
+            }
+        }
+        if (!preserveDynamicCallType) {
+            result.type = *expression.resolvedType;
+        }
         forEachNewInstruction([&](Instruction& instruction) {
             if (!result.name.empty() && instruction.result == result.name) {
                 instruction.resultType = result.type;
@@ -3778,6 +3791,11 @@ Value IRBuilder::buildCall(
     instruction.location = expression.location;
     instruction.genericTypeArguments = expression.resolvedTypeArguments;
     instruction.resultType = resolvedType(expression);
+    if (!module.findFunction(callee.name) && expression.callee->resolvedType &&
+        expression.callee->resolvedType->kind == zplus::semantic::TypeKind::Function &&
+        expression.callee->resolvedType->returnType) {
+        instruction.resultType = *expression.callee->resolvedType->returnType;
+    }
 
     instruction.operands.push_back(
         callee
@@ -3857,9 +3875,9 @@ Value IRBuilder::buildCall(
         std::move(instruction)
     );
 
-    return Value{
-        result
-    };
+    Value resultValue{result};
+    resultValue.type = instruction.resultType;
+    return resultValue;
 }
 
 

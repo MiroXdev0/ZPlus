@@ -6,6 +6,8 @@ project(ZPlus
     LANGUAGES CXX
 )
 
+include(GNUInstallDirs)
+
 set(ZPLUS_OFFICIAL_WEBSITE_URL "https://z-plus-lang.vercel.app/")
 set(ZPLUS_PREVIOUS_WEBSITE_URL "https://z-plus-flax.vercel.app/")
 set(ZPLUS_COMPILER_REPOSITORY_URL "https://github.com/MiroXdev0/ZPlus")
@@ -72,6 +74,7 @@ set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(ZLIB_BUILD_SHARED OFF CACHE BOOL "" FORCE)
 set(ZLIB_BUILD_STATIC ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(zlib)
+set_target_properties(zlibstatic PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(NOT TARGET ZLIB::ZLIB)
     add_library(ZLIB::ZLIB ALIAS zlibstatic)
 endif()
@@ -112,6 +115,10 @@ add_library(zbuild_engine STATIC
 target_compile_definitions(zbuild_engine PRIVATE "ZBUILD_VERSION=\"${ZBUILD_VERSION}\"")
 target_compile_definitions(zbuild_engine PRIVATE "ZPM_VERSION=\"${ZPM_VERSION}\"")
 target_compile_definitions(zbuild_engine PRIVATE "ZPM_DEFAULT_REGISTRY_URL=\"${ZPM_DEFAULT_REGISTRY_URL}\"")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(zbuild_engine PRIVATE
+        "ZBUILD_BUILTIN_TEMPLATE_DIR=\"${CMAKE_INSTALL_FULL_DATADIR}/zplus/zbuild-templates\"")
+endif()
 target_include_directories(zbuild_engine PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/zpbuild
 )
@@ -218,11 +225,18 @@ add_executable(zp
     runtime/installer/Platform.cpp
 )
 target_compile_definitions(zp PRIVATE "ZPLUS_VERSION=\"${PROJECT_VERSION}\"")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(zp PRIVATE
+        "ZPLUS_STDLIB_DIR=\"${CMAKE_INSTALL_FULL_DATADIR}/zplus/stdlib\"")
+    target_compile_definitions(zp PRIVATE
+        "ZPLUS_RUNTIME_DIR=\"${CMAKE_INSTALL_FULL_LIBDIR}/zplus\"")
+endif()
 
 add_library(zplus_graphics STATIC
     ZPGraphics/Core/Window.cpp
     ZPGraphics/Rendering/Color.cpp
 )
+set_target_properties(zplus_graphics PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(WIN32)
     enable_language(RC)
@@ -369,8 +383,16 @@ add_library(zplus_input_runtime SHARED
     runtime/InputRuntime.cpp
     runtime/Json.cpp
     runtime/SQLite.cpp
+    runtime/Base64.cpp
+    runtime/TextEncoding.cpp
+    runtime/StandardLibrary.cpp
+    runtime/DataFormats.cpp
+    runtime/Xml.cpp
+    runtime/Compression.cpp
+    runtime/Archive.cpp
 )
 target_include_directories(zplus_input_runtime PRIVATE runtime)
+target_link_libraries(zplus_input_runtime PRIVATE pugixml zip ZLIB::ZLIB)
 if(CMAKE_DL_LIBS)
     target_link_libraries(zplus_input_runtime PRIVATE ${CMAKE_DL_LIBS})
 endif()
@@ -383,6 +405,30 @@ add_dependencies(zp zplus_input_runtime)
 set(ZPLUS_INPUT_RUNTIME_ARGUMENT
     "-DINPUT_RUNTIME_FILE=$<TARGET_FILE:zplus_input_runtime>"
 )
+
+if(NOT WIN32)
+    add_library(zplus_graphics_runtime SHARED
+        runtime/graphics/LinuxNativeApi.cpp
+    )
+    target_include_directories(zplus_graphics_runtime PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/runtime
+        ${CMAKE_CURRENT_SOURCE_DIR}/ZPGraphics
+    )
+    target_link_libraries(zplus_graphics_runtime PRIVATE zplus_graphics)
+    set_target_properties(zplus_graphics_runtime PROPERTIES
+        OUTPUT_NAME zplus_graphics_runtime
+    )
+    add_dependencies(zp zplus_graphics_runtime)
+    set(ZPLUS_GRAPHICS_RUNTIME_ARGUMENT
+        "-DGRAPHICS_RUNTIME_FILE=$<TARGET_FILE:zplus_graphics_runtime>"
+    )
+    add_custom_command(TARGET zplus_graphics_runtime POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:zplus_graphics_runtime>"
+            "$<TARGET_FILE_DIR:zp>"
+        VERBATIM
+    )
+endif()
 
 if(CMAKE_DL_LIBS)
     target_link_libraries(zp PRIVATE ${CMAKE_DL_LIBS})
@@ -743,7 +789,7 @@ if(BUILD_TESTING)
             "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/data-modules-interpreter"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/stdlib/run_data_modules.cmake"
     )
-    if(WIN32)
+    if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(
             NAME data_modules_native
             COMMAND ${CMAKE_COMMAND}
@@ -759,7 +805,15 @@ if(BUILD_TESTING)
         runtime/InputRuntime.cpp
         runtime/Json.cpp
         runtime/SQLite.cpp
+        runtime/Base64.cpp
+        runtime/TextEncoding.cpp
+        runtime/StandardLibrary.cpp
+        runtime/DataFormats.cpp
+        runtime/Xml.cpp
+        runtime/Compression.cpp
+        runtime/Archive.cpp
     )
+    target_link_libraries(zp_input_unit_tests PRIVATE pugixml zip ZLIB::ZLIB)
     if(CMAKE_DL_LIBS)
         target_link_libraries(zp_input_unit_tests PRIVATE ${CMAKE_DL_LIBS})
     endif()
@@ -1089,6 +1143,7 @@ if(BUILD_TESTING)
             -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
             -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/stdlib-test-output
             -DHOST_WINDOWS=$<BOOL:${WIN32}>
+            -DHOST_LINUX=${CMAKE_SYSTEM_NAME}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/stdlib/run_stdlib_tests.cmake
     )
     add_test(
@@ -1147,7 +1202,18 @@ if(BUILD_TESTING)
         tests/graphics/core_tests.cpp
     )
     target_link_libraries(zgraphics_core_tests PRIVATE zplus_graphics)
-    add_test(NAME zgraphics_core COMMAND zgraphics_core_tests)
+    if(NOT WIN32)
+        find_program(ZPLUS_XVFB_RUN NAMES xvfb-run)
+        if(ZPLUS_XVFB_RUN)
+            add_test(NAME zgraphics_core
+                COMMAND "${ZPLUS_XVFB_RUN}" -a -e /dev/null
+                    $<TARGET_FILE:zgraphics_core_tests>)
+        else()
+            add_test(NAME zgraphics_core COMMAND zgraphics_core_tests)
+        endif()
+    else()
+        add_test(NAME zgraphics_core COMMAND zgraphics_core_tests)
+    endif()
     add_test(
         NAME zgraphics_module_check
         COMMAND $<TARGET_FILE:zp> check
@@ -1161,6 +1227,20 @@ if(BUILD_TESTING)
     set_tests_properties(zgraphics_geometry_helpers PROPERTIES
         PASS_REGULAR_EXPRESSION "geometry-helper-integration-passed"
     )
+    if(NOT WIN32)
+        if(ZPLUS_XVFB_RUN)
+            add_test(
+                NAME zgraphics_native
+                COMMAND "${ZPLUS_XVFB_RUN}" -a -e /dev/null
+                    ${CMAKE_COMMAND}
+                    "-DZP=$<TARGET_FILE:zp>"
+                    "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/zgraphics-native-test-output"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/graphics/run_native.cmake"
+            )
+            set_tests_properties(zgraphics_native PROPERTIES TIMEOUT 60)
+        endif()
+    endif()
     if(WIN32)
         add_test(
             NAME zgraphics_interpreter
@@ -1189,3 +1269,4 @@ if(BUILD_TESTING)
         set_tests_properties(zgraphics_native PROPERTIES TIMEOUT 120)
     endif()
 endif()
+

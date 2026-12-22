@@ -1,0 +1,17 @@
+start {
+pub fn parse(source: string, delimiter: string): string {
+    return __zdata_csv_parse(source, delimiter)
+} end fn
+
+pub fn parseWithHeaders(source: string, delimiter: string): string {
+    return __zdata_csv_parseWithHeaders(source, delimiter)
+} end fn
+
+pub fn field(recordJson: string, name: string): string {
+    return __zdata_csv_field(recordJson, name)
+} end fn
+
+pub fn serialize(rowsJson: string, delimiter: string): string {
+    return __zdata_csv_serialize(rowsJson, delimiter)
+} end fn
+} stop

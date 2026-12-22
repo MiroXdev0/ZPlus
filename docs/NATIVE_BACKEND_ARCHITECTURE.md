@@ -172,7 +172,7 @@ unsupported.
 failures. Windows COFF cross-object references to multiple functions and a
 runtime-dependent executable have passed link-and-run tests. ELF64 object
 linking and execution pass through the public `zp link` command with GNU `ld`.
-LLD is not yet tested.
+LLD 21.1.8 is tested for Linux object and runtime-import execution; exhaustive external/global matrix remains residual.
 
 ## Runtime ABI status
 
@@ -188,9 +188,9 @@ operations, remains incomplete. See `NATIVE_RUNTIME_ABI.md`.
 
 Windows x64 retains restricted closure support: named functions and supported
 root-scope closures execute, while nested-scope closure creation and returned
-closures are rejected. Linux closure creation is rejected. Optional types remain only
-partially implemented in native lowering; aggregate optional layouts, coalescing,
-and unwrapping are not a complete native representation.
+closures are rejected. Linux native escaping, nested-scope, and multiple-capture
+closures execute in CTest fixtures. Optional types have primitive and aggregate
+layouts in tested native cases; unwrapping/coalescing remain outside current semantics.
 
 ## Current limitations
 
@@ -201,6 +201,6 @@ and unwrapping are not a complete native representation.
 - No in-compiler linker; `zp link` delegates to platform linkers
 - No CodeView or DWARF output
 - No cross-target executable generation
-- Linux closures and optional aggregate layouts are unsupported
+- Linux closure and aggregate-optional native fixtures are implemented; exhaustive lifetime and precise-GC combinations remain residual
 - No precise GC stack maps
 

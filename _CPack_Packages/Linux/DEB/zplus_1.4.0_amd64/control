@@ -1,0 +1,12 @@
+Architecture: amd64
+Depends: binutils, libc6 (>= 2.43), libcurl4t64 (>= 7.16.2), libgcc-s1 (>= 3.0), libstdc++6 (>= 14), libx11-6
+Description: Z+ programming language toolchain
+ Z+ compiler, standard library, ZPM, and ZPBuild.
+ Z+ supports interpreted and native x86-64 Linux programs.
+Homepage: https://github.com/MiroXdev0/ZPlus
+Maintainer: MiroXdev0 <miroxdev2026@gmail.com>
+Package: zplus
+Priority: optional
+Section: devel
+Version: 1.4.0
+Installed-Size: 13759

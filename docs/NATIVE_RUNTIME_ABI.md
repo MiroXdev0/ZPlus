@@ -110,7 +110,7 @@ The native generator:
 
 Captures are snapshot-by-value in the current language/runtime behavior.
 Escaping closures are heap-owned. Windows nested-scope closure creation and
-function-returning closures are rejected. Linux closure creation is rejected.
+function-returning closures are rejected. Linux closures are implemented through `zpi_closure_create`, `zpi_is_closure`, `zpi_closure_function_index`, `zpi_closure_capture`, and `zpi_invalid_function_call`; captures are traced by the Linux managed heap.
 
 ## Arrays and structs
 

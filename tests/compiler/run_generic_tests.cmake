@@ -291,4 +291,12 @@ if(HOST_WINDOWS)
     expect_native_runtime_error(
         "tests/compiler/invalid_string_builder_index.zp"
         "StringBuilder insertion index is outside the parts")
+else()
+    run_native("tests/compiler/closure_snapshot.zp" "15\n")
+    run_native("tests/compiler/closure_multiple_captures.zp" "231\n")
+    run_native("tests/compiler/closure_escape.zp" "42\n")
+    run_native("tests/compiler/closure_nested_scope.zp" "42\n")
+    run_native("tests/compiler/optional_value.zp" "null\nvalue\n")
+    run_native("tests/native/linux_optional_struct.zp"
+        "optional empty\noptional present\noptional passed\noptional empty passed\noptional cleared\n")
 endif()

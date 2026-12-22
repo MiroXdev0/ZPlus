@@ -11,20 +11,32 @@ NativeAvailability nativeAvailabilityFor(const std::string& name) {
         return NativeAvailability::InterpreterOnly;
     }
     if (name == "to_string") {
-        return NativeAvailability::WindowsX64;
+        return NativeAvailability::WindowsAndLinuxX64;
     }
     if (name == "length" || name == "push" || name == "pop" ||
         name == "clear" || name == "insert" || name == "remove" ||
         name == "contains") {
         return NativeAvailability::WindowsAndLinuxX64;
     }
-    if (name.rfind("__zstdlib_collections_", 0) == 0) {
+    if (name.rfind("__zstdlib_collections_", 0) == 0 ||
+        name.rfind("__zstdlib_math_", 0) == 0 ||
+        name.rfind("__zstdlib_string_", 0) == 0 ||
+        name.rfind("__zstdlib_random_", 0) == 0 ||
+        name.rfind("__zstdlib_path_", 0) == 0 ||
+        name.rfind("__zstdlib_file_", 0) == 0 ||
+        name.rfind("__zstdlib_env_", 0) == 0 ||
+        name.rfind("__zstdlib_args_", 0) == 0 ||
+        name.rfind("__zstdlib_time_", 0) == 0 ||
+        name.rfind("__zstdlib_log_", 0) == 0) {
         return NativeAvailability::WindowsAndLinuxX64;
     }
     if (name.rfind("__zmemory_", 0) == 0) {
         return NativeAvailability::WindowsAndLinuxX64;
     }
     if (name.rfind("__zsqlite_", 0) == 0) {
+        return NativeAvailability::WindowsAndLinuxX64;
+    }
+    if (name.rfind("__zgraphics_", 0) == 0) {
         return NativeAvailability::WindowsAndLinuxX64;
     }
     if (name.rfind("__zstdlib_", 0) == 0 ||

@@ -452,7 +452,7 @@ bool testRuntimeAbiMetadata() {
             true) != "zpg_closureCreate" ||
         zplus::backend::native::runtimeSymbol(
             zplus::backend::native::RuntimeAbiKind::ManagedClosure,
-            false) != "") {
+            false) != "zpi_closure_create") {
         std::cerr << "runtime ABI metadata drifted from supported exports\n";
         return false;
     }

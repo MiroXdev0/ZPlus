@@ -231,6 +231,40 @@ int main() {
             event.type == zplus::graphics::Event::Type::Closed;
     }
     require(closeEventObserved);
+#else
+    zplus::graphics::Application app;
+    int window = app.createWindow("ZGraphics Linux X11 state test", 320, 240);
+    require(app.isOpen(window));
+    app.setPosition(window, 20, 30);
+    app.resize(window, 320, 240);
+    app.setTargetFPS(window, 60);
+    app.setBackground(window, {24, 48, 72, 255});
+    app.clear(window);
+    app.drawRectangle(window, 10, 10, 40, 30,
+                      {40, 200, 80, 255}, true, 1);
+    app.drawEllipse(window, 80, 80, 15, 8,
+                    {30, 200, 220, 255}, true, 1);
+    app.drawLine(window, 0, 0, 50, 50,
+                 {255, 255, 255, 255}, 2);
+    app.drawText(window, "Z+ X11", 8, 8,
+                 {255, 255, 255, 255}, 16);
+    app.show(window);
+    app.update(window);
+    require(app.deltaTimeMs(window) >= 0);
+    require(app.framesPerSecond(window) > 0);
+    app.hide(window);
+    app.show(window);
+    app.resize(window, 360, 280);
+    app.update(window);
+    app.close(window);
+    require(!app.isOpen(window));
+
+    int repeated = app.createWindow("ZGraphics Linux repeated lifecycle", 160, 120);
+    require(app.isOpen(repeated));
+    app.clear(repeated);
+    app.update(repeated);
+    app.close(repeated);
+    require(!app.isOpen(repeated));
 #endif
     return 0;
     } catch (const std::exception& error) {

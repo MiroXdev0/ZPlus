@@ -439,6 +439,12 @@ run_case(
     "2.75\n3.25\n4.25\n1.75\n1.25\n3.75\n3\n2\n8\n4\n5\n4\n12\n6\n1\n2\n1\neq\nne\nlt\nle\ngt\nge\ninverse\npositive\nnegative\n"
 )
 run_case(operators 0 "operators passed\n")
+run_native_interpreter_parity(
+    linux_string_concat_assign
+    "Hello Linux\nAB\nfirst second third\n")
+run_native_interpreter_parity(
+    linux_string_concat_assign
+    "Hello Linux\nAB\nfirst second third\n")
 run_case(
     bitwise_defined
     0

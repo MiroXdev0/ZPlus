@@ -1,0 +1,13 @@
+start {
+    let greeting: string = "Hello"
+    greeting += " Linux"
+    say(greeting)
+
+    let direct: string = "A" + "B"
+    say(direct)
+
+    let assigned: string = "first"
+    assigned += " second"
+    assigned += " third"
+    say(assigned)
+} stop

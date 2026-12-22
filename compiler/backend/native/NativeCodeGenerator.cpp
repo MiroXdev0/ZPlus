@@ -7,6 +7,7 @@
 
 #include <fstream>
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #include <system_error>
@@ -48,6 +49,27 @@ std::filesystem::path compilerDirectory() {
             "cannot locate the running Z+ compiler executable: " + error.message());
     }
     return executable.parent_path();
+}
+#endif
+
+#if defined(_WIN32)
+std::filesystem::path runtimePath(const char* runtimeName) {
+    return compilerDirectory() / runtimeName;
+}
+#elif defined(__linux__)
+std::filesystem::path runtimePath(const char* runtimeName) {
+    if (const char* configured = std::getenv("ZPLUS_RUNTIME_DIR");
+        configured && *configured) {
+        const auto overridePath = std::filesystem::path(configured) / runtimeName;
+        if (std::filesystem::is_regular_file(overridePath)) return overridePath;
+    }
+    const auto adjacent = compilerDirectory() / runtimeName;
+    if (std::filesystem::is_regular_file(adjacent)) return adjacent;
+#ifdef ZPLUS_RUNTIME_DIR
+    const auto installed = std::filesystem::path(ZPLUS_RUNTIME_DIR) / runtimeName;
+    if (std::filesystem::is_regular_file(installed)) return installed;
+#endif
+    return adjacent;
 }
 #endif
 
@@ -118,6 +140,9 @@ void NativeCodeGenerator::writeExecutable(
     const bool needsInputRuntime = std::any_of(
         image.importFixups.begin(), image.importFixups.end(),
         [](const auto& fixup) { return fixup.library == "libzplus_input_runtime.so"; });
+    const bool needsGraphicsRuntime = std::any_of(
+        image.importFixups.begin(), image.importFixups.end(),
+        [](const auto& fixup) { return fixup.library == "libzplus_graphics_runtime.so"; });
     const auto bytes = writeELF(image);
 #else
     if (windowsGui) {
@@ -196,7 +221,7 @@ void NativeCodeGenerator::writeExecutable(
 #else
         const char* runtimeName = "libzaudio_runtime.so";
 #endif
-        const auto runtime = compilerDirectory() / runtimeName;
+        const auto runtime = runtimePath(runtimeName);
         if (!std::filesystem::is_regular_file(runtime)) {
             throw std::runtime_error(
                 "audio was imported but required runtime '" + runtime.string() +
@@ -229,7 +254,7 @@ void NativeCodeGenerator::writeExecutable(
 #else
         const char* runtimeName = "libzphysics_runtime.so";
 #endif
-        const auto runtime = compilerDirectory() / runtimeName;
+        const auto runtime = runtimePath(runtimeName);
         if (!std::filesystem::is_regular_file(runtime)) {
             throw std::runtime_error(
                 "physics was imported but required runtime '" + runtime.string() +
@@ -256,13 +281,46 @@ void NativeCodeGenerator::writeExecutable(
             }
         }
     }
+    if (needsGraphicsRuntime) {
+#if defined(_WIN32)
+        const char* runtimeName = "zgraphics_runtime.dll";
+#else
+        const char* runtimeName = "libzplus_graphics_runtime.so";
+#endif
+        const auto runtime = runtimePath(runtimeName);
+        if (!std::filesystem::is_regular_file(runtime)) {
+            throw std::runtime_error(
+                "graphics was used but the required runtime '" +
+                runtime.string() + "' was not found beside the Z+ compiler");
+        }
+        std::error_code directoryError;
+        const auto outputDirectory = output.has_parent_path()
+            ? output.parent_path()
+            : std::filesystem::current_path();
+        std::filesystem::create_directories(outputDirectory, directoryError);
+        if (directoryError) {
+            throw std::runtime_error("cannot create native output directory '" +
+                                     outputDirectory.string() + "': " + directoryError.message());
+        }
+        const auto deployedRuntime = outputDirectory / runtime.filename();
+        std::error_code copyError;
+        if (std::filesystem::weakly_canonical(runtime) !=
+            std::filesystem::weakly_canonical(deployedRuntime)) {
+            std::filesystem::copy_file(runtime, deployedRuntime,
+                std::filesystem::copy_options::overwrite_existing, copyError);
+            if (copyError) {
+                throw std::runtime_error("cannot package graphics runtime beside output: " +
+                                         copyError.message());
+            }
+        }
+    }
     if (needsInputRuntime) {
 #if defined(_WIN32)
         const char* runtimeName = "zplus_input_runtime.dll";
 #else
         const char* runtimeName = "libzplus_input_runtime.so";
 #endif
-        const auto runtime = compilerDirectory() / runtimeName;
+        const auto runtime = runtimePath(runtimeName);
         if (!std::filesystem::is_regular_file(runtime)) {
             throw std::runtime_error(
                 "terminal input was used but the required runtime '" +

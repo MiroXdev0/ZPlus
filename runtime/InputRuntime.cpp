@@ -1,7 +1,12 @@
 #include "Input.hpp"
 #include "Json.hpp"
 #include "NumericFormat.hpp"
+#include "StandardLibrary.hpp"
 #include "SQLite.hpp"
+#include "Archive.hpp"
+#include "Compression.hpp"
+#include "DataFormats.hpp"
+#include "Xml.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -10,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -529,6 +535,38 @@ bool managedValuesEqualLocked(std::uintptr_t left, std::uintptr_t right) {
 
 std::int64_t encodeNativeNumber(double value) {
     return std::bit_cast<std::int64_t>(value);
+}
+
+double decodeNativeNumber(std::int64_t value) {
+    return std::bit_cast<double>(static_cast<std::uint64_t>(value));
+}
+
+std::int64_t checkedNativeInteger(double value, const char* name) {
+    if (!std::isfinite(value) || std::trunc(value) != value ||
+        value < static_cast<double>(std::numeric_limits<std::int64_t>::min()) ||
+        value >= static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+        throw std::invalid_argument(std::string(name) + " must be an integer");
+    }
+    return static_cast<std::int64_t>(value);
+}
+
+std::vector<std::string> nativeProcessArguments() {
+    std::ifstream commandLine("/proc/self/cmdline", std::ios::binary);
+    if (!commandLine) return {};
+    std::string bytes{
+        std::istreambuf_iterator<char>(commandLine),
+        std::istreambuf_iterator<char>()};
+    std::vector<std::string> arguments;
+    std::size_t start = 0;
+    while (start < bytes.size()) {
+        const std::size_t end = bytes.find('\0', start);
+        const std::size_t length = (end == std::string::npos ? bytes.size() : end) - start;
+        arguments.emplace_back(bytes.data() + start, length);
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    if (!arguments.empty()) arguments.erase(arguments.begin());
+    return arguments;
 }
 
 const char* readString(const char* prompt) {
@@ -1083,6 +1121,764 @@ ZPLUS_INPUT_API std::int64_t zpi_sqlite_changes(std::int64_t handle) noexcept {
         return encodeNativeNumber(
             static_cast<double>(zplus::sqlite::changes(handle)));
     });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_pi() noexcept {
+    return guard<std::int64_t>([] {
+        return encodeNativeNumber(zplus::stdlib::mathConstant("pi"));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_e() noexcept {
+    return guard<std::int64_t>([] {
+        return encodeNativeNumber(zplus::stdlib::mathConstant("e"));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_abs(std::int64_t value) noexcept {
+    return guard<std::int64_t>([value] {
+        return encodeNativeNumber(zplus::stdlib::mathUnary(
+            "abs", std::bit_cast<double>(static_cast<std::uint64_t>(value))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_round(std::int64_t value) noexcept {
+    return guard<std::int64_t>([value] {
+        return encodeNativeNumber(zplus::stdlib::mathUnary(
+            "round", std::bit_cast<double>(static_cast<std::uint64_t>(value))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_floor(std::int64_t value) noexcept {
+    return guard<std::int64_t>([value] {
+        return encodeNativeNumber(zplus::stdlib::mathUnary(
+            "floor", std::bit_cast<double>(static_cast<std::uint64_t>(value))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_ceil(std::int64_t value) noexcept {
+    return guard<std::int64_t>([value] {
+        return encodeNativeNumber(zplus::stdlib::mathUnary(
+            "ceil", std::bit_cast<double>(static_cast<std::uint64_t>(value))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_sqrt(std::int64_t value) noexcept {
+    return guard<std::int64_t>([value] {
+        return encodeNativeNumber(zplus::stdlib::mathUnary(
+            "sqrt", std::bit_cast<double>(static_cast<std::uint64_t>(value))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_sin(std::int64_t value) noexcept {
+    return guard<std::int64_t>([value] {
+        return encodeNativeNumber(zplus::stdlib::mathUnary(
+            "sin", std::bit_cast<double>(static_cast<std::uint64_t>(value))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_cos(std::int64_t value) noexcept {
+    return guard<std::int64_t>([value] {
+        return encodeNativeNumber(zplus::stdlib::mathUnary(
+            "cos", std::bit_cast<double>(static_cast<std::uint64_t>(value))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_tan(std::int64_t value) noexcept {
+    return guard<std::int64_t>([value] {
+        return encodeNativeNumber(zplus::stdlib::mathUnary(
+            "tan", std::bit_cast<double>(static_cast<std::uint64_t>(value))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_asin(std::int64_t value) noexcept {
+    return guard<std::int64_t>([value] {
+        return encodeNativeNumber(zplus::stdlib::mathUnary(
+            "asin", std::bit_cast<double>(static_cast<std::uint64_t>(value))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_acos(std::int64_t value) noexcept {
+    return guard<std::int64_t>([value] {
+        return encodeNativeNumber(zplus::stdlib::mathUnary(
+            "acos", std::bit_cast<double>(static_cast<std::uint64_t>(value))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_atan(std::int64_t value) noexcept {
+    return guard<std::int64_t>([value] {
+        return encodeNativeNumber(zplus::stdlib::mathUnary(
+            "atan", std::bit_cast<double>(static_cast<std::uint64_t>(value))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_log(std::int64_t value) noexcept {
+    return guard<std::int64_t>([value] {
+        return encodeNativeNumber(zplus::stdlib::mathUnary(
+            "log", std::bit_cast<double>(static_cast<std::uint64_t>(value))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_log10(std::int64_t value) noexcept {
+    return guard<std::int64_t>([value] {
+        return encodeNativeNumber(zplus::stdlib::mathUnary(
+            "log10", std::bit_cast<double>(static_cast<std::uint64_t>(value))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_exp(std::int64_t value) noexcept {
+    return guard<std::int64_t>([value] {
+        return encodeNativeNumber(zplus::stdlib::mathUnary(
+            "exp", std::bit_cast<double>(static_cast<std::uint64_t>(value))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_min(std::int64_t left, std::int64_t right) noexcept {
+    return guard<std::int64_t>([left, right] {
+        return encodeNativeNumber(zplus::stdlib::mathBinary(
+            "min", std::bit_cast<double>(static_cast<std::uint64_t>(left)),
+            std::bit_cast<double>(static_cast<std::uint64_t>(right))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_max(std::int64_t left, std::int64_t right) noexcept {
+    return guard<std::int64_t>([left, right] {
+        return encodeNativeNumber(zplus::stdlib::mathBinary(
+            "max", std::bit_cast<double>(static_cast<std::uint64_t>(left)),
+            std::bit_cast<double>(static_cast<std::uint64_t>(right))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_math_pow(std::int64_t left, std::int64_t right) noexcept {
+    return guard<std::int64_t>([left, right] {
+        return encodeNativeNumber(zplus::stdlib::mathBinary(
+            "pow", std::bit_cast<double>(static_cast<std::uint64_t>(left)),
+            std::bit_cast<double>(static_cast<std::uint64_t>(right))));
+    });
+}
+
+ZPLUS_INPUT_API const char* zpi_stdlib_env_get(const char* name) noexcept {
+    return guard<const char*>([name] { if (!name) throw std::invalid_argument("name must not be null"); return allocateManagedString(zplus::stdlib::environmentGet(name)); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_env_set(const char* name, const char* value) noexcept {
+    return guard<std::int64_t>([name, value] { if (!name || !value) throw std::invalid_argument("environment arguments must not be null"); zplus::stdlib::environmentSet(name, value); return std::int64_t{0}; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_env_exists(const char* name) noexcept {
+    return guard<std::int64_t>([name] { if (!name) throw std::invalid_argument("name must not be null"); return zplus::stdlib::environmentExists(name) ? 1 : 0; });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_env_homeDirectory() noexcept {
+    return guard<const char*>([] { return allocateManagedString(zplus::stdlib::homeDirectory()); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_env_currentDirectory() noexcept {
+    return guard<const char*>([] { return allocateManagedString(zplus::stdlib::currentDirectory()); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_args_count() noexcept {
+    return guard<std::int64_t>([] { return encodeNativeNumber(static_cast<double>(nativeProcessArguments().size())); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_args_get(std::int64_t index) noexcept {
+    return guard<const char*>([index] {
+        const double decoded = decodeNativeNumber(index);
+        if (!std::isfinite(decoded) || std::trunc(decoded) != decoded || decoded < 0 ||
+            decoded >= static_cast<double>(std::numeric_limits<std::size_t>::max())) {
+            throw std::out_of_range("command-line argument index is out of range");
+        }
+        const auto arguments = nativeProcessArguments();
+        const auto position = static_cast<std::size_t>(decoded);
+        if (position >= arguments.size()) throw std::out_of_range("command-line argument index is out of range");
+        return allocateManagedString(arguments[position]);
+    });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_args_has(const char* value) noexcept {
+    return guard<std::int64_t>([value] {
+        if (!value) throw std::invalid_argument("value must not be null");
+        const auto arguments = nativeProcessArguments();
+        return std::find(arguments.begin(), arguments.end(), value) != arguments.end() ? 1 : 0;
+    });
+}
+ZPLUS_INPUT_API std::uintptr_t zpi_stdlib_args_all() noexcept {
+    return guard<std::uintptr_t>([] {
+        const auto arguments = nativeProcessArguments();
+        std::vector<std::uintptr_t> handles;
+        handles.reserve(arguments.size());
+        for (const std::string& argument : arguments) handles.push_back(reinterpret_cast<std::uintptr_t>(allocateManagedString(argument)));
+        return allocateManagedArray(handles.data(), handles.size());
+    });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_time_now() noexcept {
+    return guard<std::int64_t>([] { return encodeNativeNumber(zplus::stdlib::timeNow()); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_time_monotonic() noexcept {
+    return guard<std::int64_t>([] { return encodeNativeNumber(zplus::stdlib::timeMonotonic()); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_time_elapsedSince(std::int64_t timestamp) noexcept {
+    return guard<std::int64_t>([timestamp] { return encodeNativeNumber(zplus::stdlib::timeElapsedSince(decodeNativeNumber(timestamp))); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_time_format(std::int64_t timestamp, const char* format) noexcept {
+    return guard<const char*>([timestamp, format] { if (!format) throw std::invalid_argument("format must not be null"); return allocateManagedString(zplus::stdlib::timeFormat(decodeNativeNumber(timestamp), format)); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_time_parse(const char* value, const char* format) noexcept {
+    return guard<std::int64_t>([value, format] { if (!value || !format) throw std::invalid_argument("time arguments must not be null"); return encodeNativeNumber(zplus::stdlib::timeParse(value, format)); });
+}
+#define ZPI_STDLIB_TIME_PART(Name, Part) \
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_time_##Name(std::int64_t timestamp) noexcept { \
+    return guard<std::int64_t>([timestamp] { \
+        return encodeNativeNumber(zplus::stdlib::timePart(Part, decodeNativeNumber(timestamp))); \
+    }); \
+}
+ZPI_STDLIB_TIME_PART(year, "year")
+ZPI_STDLIB_TIME_PART(month, "month")
+ZPI_STDLIB_TIME_PART(day, "day")
+ZPI_STDLIB_TIME_PART(hour, "hour")
+ZPI_STDLIB_TIME_PART(minute, "minute")
+ZPI_STDLIB_TIME_PART(second, "second")
+#undef ZPI_STDLIB_TIME_PART
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_time_sleep(std::int64_t milliseconds) noexcept {
+    return guard<std::int64_t>([milliseconds] {
+        const double decoded = decodeNativeNumber(milliseconds);
+        if (!std::isfinite(decoded) || std::trunc(decoded) != decoded || decoded < 0 ||
+            decoded >= static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+            throw std::domain_error("sleep duration must be a non-negative integer");
+        }
+        zplus::stdlib::timeSleep(static_cast<std::int64_t>(decoded));
+        return std::int64_t{0};
+    });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_log_debug(const char* message) noexcept {
+    return guard<std::int64_t>([message] { if (!message) throw std::invalid_argument("message must not be null"); zplus::stdlib::logWrite("debug", message); return std::int64_t{0}; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_log_info(const char* message) noexcept {
+    return guard<std::int64_t>([message] { if (!message) throw std::invalid_argument("message must not be null"); zplus::stdlib::logWrite("info", message); return std::int64_t{0}; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_log_warning(const char* message) noexcept {
+    return guard<std::int64_t>([message] { if (!message) throw std::invalid_argument("message must not be null"); zplus::stdlib::logWrite("warning", message); return std::int64_t{0}; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_log_error(const char* message) noexcept {
+    return guard<std::int64_t>([message] { if (!message) throw std::invalid_argument("message must not be null"); zplus::stdlib::logWrite("error", message); return std::int64_t{0}; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_log_setLevel(const char* level) noexcept {
+    return guard<std::int64_t>([level] { if (!level) throw std::invalid_argument("level must not be null"); zplus::stdlib::logSetLevel(level); return std::int64_t{0}; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_log_setOutput(const char* path) noexcept {
+    return guard<std::int64_t>([path] { if (!path) throw std::invalid_argument("path must not be null"); zplus::stdlib::logSetOutput(path); return std::int64_t{0}; });
+}
+
+ZPLUS_INPUT_API const char* zpi_stdlib_file_read(const char* path) noexcept {
+    return guard<const char*>([path] { if (!path) throw std::invalid_argument("path must not be null"); return allocateManagedString(zplus::stdlib::fileRead(path)); });
+}
+ZPLUS_INPUT_API std::uintptr_t zpi_stdlib_file_readLines(const char* path) noexcept {
+    return guard<std::uintptr_t>([path] {
+        if (!path) throw std::invalid_argument("path must not be null");
+        const auto lines = zplus::stdlib::fileReadLines(path);
+        std::vector<std::uintptr_t> handles;
+        handles.reserve(lines.size());
+        for (const std::string& line : lines) handles.push_back(reinterpret_cast<std::uintptr_t>(allocateManagedString(line)));
+        return allocateManagedArray(handles.data(), handles.size());
+    });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_file_write(const char* path, const char* contents) noexcept {
+    return guard<std::int64_t>([path, contents] { if (!path || !contents) throw std::invalid_argument("file arguments must not be null"); zplus::stdlib::fileWrite(path, contents, false); return std::int64_t{0}; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_file_append(const char* path, const char* contents) noexcept {
+    return guard<std::int64_t>([path, contents] { if (!path || !contents) throw std::invalid_argument("file arguments must not be null"); zplus::stdlib::fileWrite(path, contents, true); return std::int64_t{0}; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_file_writeLines(const char* path, std::uintptr_t handle) noexcept {
+    return guard<std::int64_t>([path, handle] {
+        if (!path) throw std::invalid_argument("path must not be null");
+        std::vector<std::string> lines;
+        {
+            std::lock_guard lock(managedMemoryMutex);
+            const ManagedInputArray& array = checkedArrayLocked(handle);
+            lines.reserve(array.elements.size());
+            for (const std::uintptr_t item : array.elements) {
+                const char* text = reinterpret_cast<const char*>(item);
+                const auto found = managedStrings.find(text);
+                lines.push_back(found == managedStrings.end() ? (text ? text : "") : found->second->value);
+            }
+        }
+        zplus::stdlib::fileWriteLines(path, lines);
+        return std::int64_t{0};
+    });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_file_exists(const char* path) noexcept {
+    return guard<std::int64_t>([path] { if (!path) throw std::invalid_argument("path must not be null"); return zplus::stdlib::fileExists(path) ? 1 : 0; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_file_delete(const char* path) noexcept {
+    return guard<std::int64_t>([path] { if (!path) throw std::invalid_argument("path must not be null"); return zplus::stdlib::fileDelete(path) ? 1 : 0; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_file_createDirectory(const char* path) noexcept {
+    return guard<std::int64_t>([path] { if (!path) throw std::invalid_argument("path must not be null"); return zplus::stdlib::fileCreateDirectory(path) ? 1 : 0; });
+}
+ZPLUS_INPUT_API std::uintptr_t zpi_stdlib_file_listDirectory(const char* path) noexcept {
+    return guard<std::uintptr_t>([path] {
+        if (!path) throw std::invalid_argument("path must not be null");
+        const auto entries = zplus::stdlib::fileListDirectory(path);
+        std::vector<std::uintptr_t> handles;
+        handles.reserve(entries.size());
+        for (const std::string& entry : entries) handles.push_back(reinterpret_cast<std::uintptr_t>(allocateManagedString(entry)));
+        return allocateManagedArray(handles.data(), handles.size());
+    });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_file_size(const char* path) noexcept {
+    return guard<std::int64_t>([path] { if (!path) throw std::invalid_argument("path must not be null"); return encodeNativeNumber(static_cast<double>(zplus::stdlib::fileSize(path))); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_file_isDirectory(const char* path) noexcept {
+    return guard<std::int64_t>([path] { if (!path) throw std::invalid_argument("path must not be null"); return zplus::stdlib::fileIsDirectory(path) ? 1 : 0; });
+}
+
+ZPLUS_INPUT_API const char* zpi_stdlib_path_normalize(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("path must not be null"); return allocateManagedString(zplus::stdlib::pathUnary("normalize", value)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_path_extension(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("path must not be null"); return allocateManagedString(zplus::stdlib::pathUnary("extension", value)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_path_filename(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("path must not be null"); return allocateManagedString(zplus::stdlib::pathUnary("filename", value)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_path_directory(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("path must not be null"); return allocateManagedString(zplus::stdlib::pathUnary("directory", value)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_path_absolute(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("path must not be null"); return allocateManagedString(zplus::stdlib::pathUnary("absolute", value)); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_path_isAbsolute(const char* value) noexcept {
+    return guard<std::int64_t>([value] { if (!value) throw std::invalid_argument("path must not be null"); return zplus::stdlib::pathUnary("isAbsolute", value) == "true" ? 1 : 0; });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_path_join(const char* left, const char* right) noexcept {
+    return guard<const char*>([left, right] { if (!left || !right) throw std::invalid_argument("path arguments must not be null"); return allocateManagedString(zplus::stdlib::pathJoin(left, right)); });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_random_integer(std::int64_t minimum, std::int64_t maximum) noexcept {
+    return guard<std::int64_t>([minimum, maximum] {
+        const double minValue = decodeNativeNumber(minimum);
+        const double maxValue = decodeNativeNumber(maximum);
+        if (!std::isfinite(minValue) || std::trunc(minValue) != minValue ||
+            !std::isfinite(maxValue) || std::trunc(maxValue) != maxValue ||
+            minValue < static_cast<double>(std::numeric_limits<std::int64_t>::min()) ||
+            minValue >= static_cast<double>(std::numeric_limits<std::int64_t>::max()) ||
+            maxValue < static_cast<double>(std::numeric_limits<std::int64_t>::min()) ||
+            maxValue >= static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+            throw std::domain_error("random integer bounds must be integers");
+        }
+        return encodeNativeNumber(static_cast<double>(zplus::stdlib::randomInteger(
+            static_cast<std::int64_t>(minValue), static_cast<std::int64_t>(maxValue))));
+    });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_random_number(std::int64_t minimum, std::int64_t maximum) noexcept {
+    return guard<std::int64_t>([minimum, maximum] {
+        return encodeNativeNumber(zplus::stdlib::randomNumber(
+            decodeNativeNumber(minimum), decodeNativeNumber(maximum)));
+    });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_random_boolean() noexcept {
+    return guard<std::int64_t>([] { return zplus::stdlib::randomBoolean() ? 1 : 0; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_random_choice(std::uintptr_t handle) noexcept {
+    return guard<std::int64_t>([handle] {
+        std::lock_guard lock(managedMemoryMutex);
+        const ManagedInputArray& values = checkedArrayLocked(handle);
+        if (values.elements.empty()) throw std::out_of_range("choice cannot be used with an empty array");
+        const auto index = static_cast<std::size_t>(zplus::stdlib::randomInteger(
+            0, static_cast<std::int64_t>(values.elements.size() - 1)));
+        return encodeNativeNumber(decodeNativeNumber(static_cast<std::int64_t>(values.elements[index])));
+    });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_random_shuffle(std::uintptr_t handle) noexcept {
+    return guard<std::int64_t>([handle] {
+        std::lock_guard lock(managedMemoryMutex);
+        ManagedInputArray& values = checkedArrayLocked(handle);
+        for (std::size_t index = values.elements.size(); index > 1; --index) {
+            const auto selected = static_cast<std::size_t>(zplus::stdlib::randomInteger(
+                0, static_cast<std::int64_t>(index - 1)));
+            std::swap(values.elements[index - 1], values.elements[selected]);
+        }
+        return static_cast<std::int64_t>(handle);
+    });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_random_seed(std::int64_t seed) noexcept {
+    return guard<std::int64_t>([seed] {
+        const double decoded = decodeNativeNumber(seed);
+        if (!std::isfinite(decoded) || std::trunc(decoded) != decoded || decoded < 0 ||
+            decoded >= static_cast<double>(std::numeric_limits<std::uint64_t>::max())) {
+            throw std::domain_error("random seed must be a non-negative integer");
+        }
+        zplus::stdlib::randomSeed(static_cast<std::uint64_t>(decoded));
+        return std::int64_t{0};
+    });
+}
+
+ZPLUS_INPUT_API const char* zpi_stdlib_string_upper(const char* value) noexcept {
+    return guard<const char*>([value] {
+        if (!value) throw std::invalid_argument("value must not be null");
+        return allocateManagedString(zplus::stdlib::stringUnary("upper", value));
+    });
+}
+
+ZPLUS_INPUT_API const char* zpi_stdlib_string_lower(const char* value) noexcept {
+    return guard<const char*>([value] {
+        if (!value) throw std::invalid_argument("value must not be null");
+        return allocateManagedString(zplus::stdlib::stringUnary("lower", value));
+    });
+}
+
+ZPLUS_INPUT_API const char* zpi_stdlib_string_trim(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("value must not be null"); return allocateManagedString(zplus::stdlib::stringUnary("trim", value)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_trimStart(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("value must not be null"); return allocateManagedString(zplus::stdlib::stringUnary("trimStart", value)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_trimEnd(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("value must not be null"); return allocateManagedString(zplus::stdlib::stringUnary("trimEnd", value)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_reverse(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("value must not be null"); return allocateManagedString(zplus::stdlib::stringUnary("reverse", value)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_hexEncode(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("value must not be null"); return allocateManagedString(zplus::stdlib::stringHexEncode(value)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_hexDecode(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("value must not be null"); return allocateManagedString(zplus::stdlib::stringHexDecode(value)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_base64Encode(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("value must not be null"); return allocateManagedString(zplus::stdlib::stringBase64Encode(value)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_base64Decode(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("value must not be null"); return allocateManagedString(zplus::stdlib::stringBase64Decode(value)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_urlEncode(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("value must not be null"); return allocateManagedString(zplus::stdlib::stringUrlEncode(value)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_urlDecode(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("value must not be null"); return allocateManagedString(zplus::stdlib::stringUrlDecode(value)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_jsonEscape(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("value must not be null"); return allocateManagedString(zplus::stdlib::stringJsonEscape(value)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_jsonUnescape(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("value must not be null"); return allocateManagedString(zplus::stdlib::stringJsonUnescape(value)); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_length(const char* value) noexcept {
+    return guard<std::int64_t>([value] { if (!value) throw std::invalid_argument("value must not be null"); return encodeNativeNumber(static_cast<double>(zplus::stdlib::stringLength(value))); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_byteLength(const char* value) noexcept {
+    return guard<std::int64_t>([value] { if (!value) throw std::invalid_argument("value must not be null"); return encodeNativeNumber(static_cast<double>(zplus::stdlib::stringByteLength(value))); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_isValidUtf8(const char* value) noexcept {
+    return guard<std::int64_t>([value] { return value ? zplus::stdlib::stringIsValidUtf8(value) : 0; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_isWhitespace(const char* value) noexcept {
+    return guard<std::int64_t>([value] { return value && zplus::stdlib::stringIsWhitespace(value) ? 1 : 0; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_isNumeric(const char* value) noexcept {
+    return guard<std::int64_t>([value] { return value && zplus::stdlib::stringIsNumeric(value) ? 1 : 0; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_isAlphabetic(const char* value) noexcept {
+    return guard<std::int64_t>([value] { return value && zplus::stdlib::stringIsAlphabetic(value) ? 1 : 0; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_isAscii(const char* value) noexcept {
+    return guard<std::int64_t>([value] { return value && zplus::stdlib::stringIsAscii(value) ? 1 : 0; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_equalsIgnoreCase(const char* value, const char* other) noexcept {
+    return guard<std::int64_t>([value, other] { if (!value || !other) throw std::invalid_argument("string arguments must not be null"); return zplus::stdlib::stringEqualsIgnoreCase(value, other) ? 1 : 0; });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_toAscii(const char* value) noexcept {
+    return guard<const char*>([value] { if (!value) throw std::invalid_argument("value must not be null"); return allocateManagedString(zplus::stdlib::stringToAscii(value)); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_contains(const char* value, const char* search) noexcept {
+    return guard<std::int64_t>([value, search] { if (!value || !search) throw std::invalid_argument("string arguments must not be null"); return value && std::string(value).find(search) != std::string::npos ? 1 : 0; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_startsWith(const char* value, const char* prefix) noexcept {
+    return guard<std::int64_t>([value, prefix] { if (!value || !prefix) throw std::invalid_argument("string arguments must not be null"); return std::string(value).starts_with(prefix) ? 1 : 0; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_endsWith(const char* value, const char* suffix) noexcept {
+    return guard<std::int64_t>([value, suffix] { if (!value || !suffix) throw std::invalid_argument("string arguments must not be null"); return std::string(value).ends_with(suffix) ? 1 : 0; });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_replace(const char* value, const char* search, const char* replacement) noexcept {
+    return guard<const char*>([value, search, replacement] { if (!value || !search || !replacement) throw std::invalid_argument("string arguments must not be null"); return allocateManagedString(zplus::stdlib::stringReplace(value, search, replacement)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_substring(const char* value, std::int64_t offset, std::int64_t size) noexcept {
+    return guard<const char*>([value, offset, size] { if (!value) throw std::invalid_argument("value must not be null"); return allocateManagedString(zplus::stdlib::substring(value, static_cast<std::int64_t>(decodeNativeNumber(offset)), static_cast<std::int64_t>(decodeNativeNumber(size)))); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_indexOf(const char* value, const char* search) noexcept {
+    return guard<std::int64_t>([value, search] { if (!value || !search) throw std::invalid_argument("string arguments must not be null"); return encodeNativeNumber(static_cast<double>(zplus::stdlib::stringIndexOf(value, search, false))); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_lastIndexOf(const char* value, const char* search) noexcept {
+    return guard<std::int64_t>([value, search] { if (!value || !search) throw std::invalid_argument("string arguments must not be null"); return encodeNativeNumber(static_cast<double>(zplus::stdlib::stringIndexOf(value, search, true))); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_count(const char* value, const char* search) noexcept {
+    return guard<std::int64_t>([value, search] { if (!value || !search) throw std::invalid_argument("string arguments must not be null"); return encodeNativeNumber(static_cast<double>(zplus::stdlib::stringCount(value, search))); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_compare(const char* value, const char* other) noexcept {
+    return guard<std::int64_t>([value, other] { if (!value || !other) throw std::invalid_argument("string arguments must not be null"); return encodeNativeNumber(static_cast<double>(zplus::stdlib::stringCompare(value, other))); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_repeat(const char* value, std::int64_t repetitions) noexcept {
+    return guard<const char*>([value, repetitions] { if (!value) throw std::invalid_argument("value must not be null"); const double decoded=decodeNativeNumber(repetitions); if (!std::isfinite(decoded)||std::trunc(decoded)!=decoded) throw std::domain_error("repeat count must be an integer"); return allocateManagedString(zplus::stdlib::repeat(value, static_cast<std::int64_t>(decoded))); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_slice(const char* value, std::int64_t offset, std::int64_t finish) noexcept {
+    return guard<const char*>([value, offset, finish] { if (!value) throw std::invalid_argument("value must not be null"); return allocateManagedString(zplus::stdlib::stringSlice(value, static_cast<std::int64_t>(decodeNativeNumber(offset)), static_cast<std::int64_t>(decodeNativeNumber(finish)))); });
+}
+ZPLUS_INPUT_API std::uintptr_t zpi_stdlib_string_split(const char* value, const char* delimiter) noexcept {
+    return guard<std::uintptr_t>([value, delimiter] {
+        if (!value || !delimiter) throw std::invalid_argument("string arguments must not be null");
+        const auto parts = zplus::stdlib::split(value, delimiter);
+        std::vector<std::uintptr_t> handles;
+        handles.reserve(parts.size());
+        for (const std::string& part : parts) {
+            handles.push_back(reinterpret_cast<std::uintptr_t>(allocateManagedString(part)));
+        }
+        return allocateManagedArray(handles.data(), handles.size());
+    });
+}
+
+ZPLUS_INPUT_API const char* zpi_stdlib_string_join(std::uintptr_t handle, const char* separator) noexcept {
+    return guard<const char*>([handle, separator] {
+        if (!separator) throw std::invalid_argument("separator must not be null");
+        std::vector<std::string> values;
+        {
+            std::lock_guard lock(managedMemoryMutex);
+            const ManagedInputArray& array = checkedArrayLocked(handle);
+            values.reserve(array.elements.size());
+            for (const std::uintptr_t element : array.elements) {
+                values.emplace_back(reinterpret_cast<const char*>(element));
+            }
+        }
+        return allocateManagedString(zplus::stdlib::stringJoin(values, separator));
+    });
+}
+
+ZPLUS_INPUT_API const char* zpi_stdlib_string_padStart(const char* value, std::int64_t targetLength, const char* padding) noexcept {
+    return guard<const char*>([value, targetLength, padding] {
+        if (!value || !padding) throw std::invalid_argument("string arguments must not be null");
+        const double decoded = decodeNativeNumber(targetLength);
+        if (!std::isfinite(decoded) || std::trunc(decoded) != decoded) throw std::domain_error("padding length must be an integer");
+        return allocateManagedString(zplus::stdlib::stringPad(value, static_cast<std::int64_t>(decoded), padding, true));
+    });
+}
+
+ZPLUS_INPUT_API const char* zpi_stdlib_string_padEnd(const char* value, std::int64_t targetLength, const char* padding) noexcept {
+    return guard<const char*>([value, targetLength, padding] {
+        if (!value || !padding) throw std::invalid_argument("string arguments must not be null");
+        const double decoded = decodeNativeNumber(targetLength);
+        if (!std::isfinite(decoded) || std::trunc(decoded) != decoded) throw std::domain_error("padding length must be an integer");
+        return allocateManagedString(zplus::stdlib::stringPad(value, static_cast<std::int64_t>(decoded), padding, false));
+    });
+}
+
+ZPLUS_INPUT_API const char* zpi_stdlib_string_insert(const char* value, std::int64_t codePointIndex, const char* insertion) noexcept {
+    return guard<const char*>([value, codePointIndex, insertion] {
+        if (!value || !insertion) throw std::invalid_argument("string arguments must not be null");
+        const double decoded = decodeNativeNumber(codePointIndex);
+        if (!std::isfinite(decoded) || std::trunc(decoded) != decoded) throw std::domain_error("code-point index must be an integer");
+        return allocateManagedString(zplus::stdlib::stringInsert(value, static_cast<std::int64_t>(decoded), insertion));
+    });
+}
+
+ZPLUS_INPUT_API const char* zpi_stdlib_string_remove(const char* value, std::int64_t codePointIndex, std::int64_t count) noexcept {
+    return guard<const char*>([value, codePointIndex, count] {
+        if (!value) throw std::invalid_argument("value must not be null");
+        const double index = decodeNativeNumber(codePointIndex);
+        const double amount = decodeNativeNumber(count);
+        if (!std::isfinite(index) || std::trunc(index) != index || !std::isfinite(amount) || std::trunc(amount) != amount) throw std::domain_error("remove arguments must be integers");
+        return allocateManagedString(zplus::stdlib::stringRemove(value, static_cast<std::int64_t>(index), static_cast<std::int64_t>(amount)));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_byteOffsetOf(const char* value, std::int64_t codePointIndex) noexcept {
+    return guard<std::int64_t>([value, codePointIndex] {
+        if (!value) throw std::invalid_argument("value must not be null");
+        const double decoded = decodeNativeNumber(codePointIndex);
+        if (!std::isfinite(decoded) || std::trunc(decoded) != decoded) throw std::domain_error("code-point index must be an integer");
+        return encodeNativeNumber(static_cast<double>(zplus::stdlib::stringByteOffsetOf(value, static_cast<std::int64_t>(decoded))));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_codePointAt(const char* value, std::int64_t codePointIndex) noexcept {
+    return guard<std::int64_t>([value, codePointIndex] {
+        if (!value) throw std::invalid_argument("value must not be null");
+        const double decoded = decodeNativeNumber(codePointIndex);
+        if (!std::isfinite(decoded) || std::trunc(decoded) != decoded) throw std::domain_error("code-point index must be an integer");
+        return encodeNativeNumber(static_cast<double>(zplus::stdlib::stringCodePointAt(value, static_cast<std::int64_t>(decoded))));
+    });
+}
+
+ZPLUS_INPUT_API const char* zpi_stdlib_string_fromCodePoint(std::int64_t codePoint) noexcept {
+    return guard<const char*>([codePoint] {
+        const double decoded = decodeNativeNumber(codePoint);
+        if (!std::isfinite(decoded) || std::trunc(decoded) != decoded) throw std::domain_error("code point must be an integer");
+        return allocateManagedString(zplus::stdlib::stringFromCodePoint(static_cast<std::int64_t>(decoded)));
+    });
+}
+
+ZPLUS_INPUT_API const char* zpi_stdlib_string_normalize(const char* value, const char* form) noexcept {
+    return guard<const char*>([value, form] {
+        if (!value || !form) throw std::invalid_argument("string arguments must not be null");
+        return allocateManagedString(zplus::stdlib::stringNormalize(value, form));
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_stdlib_string_regexMatches(const char* value, const char* pattern) noexcept {
+    return guard<std::int64_t>([value, pattern] { if (!value || !pattern) throw std::invalid_argument("string arguments must not be null"); return zplus::stdlib::stringRegexMatches(value, pattern) ? 1 : 0; });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_regexFind(const char* value, const char* pattern) noexcept {
+    return guard<const char*>([value, pattern] { if (!value || !pattern) throw std::invalid_argument("string arguments must not be null"); return allocateManagedString(zplus::stdlib::stringRegexFind(value, pattern)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_regexGroup(const char* value, const char* pattern, std::int64_t groupIndex) noexcept {
+    return guard<const char*>([value, pattern, groupIndex] { if (!value || !pattern) throw std::invalid_argument("string arguments must not be null"); const double decoded=decodeNativeNumber(groupIndex); if (!std::isfinite(decoded)||std::trunc(decoded)!=decoded) throw std::domain_error("regex group index must be an integer"); return allocateManagedString(zplus::stdlib::stringRegexGroup(value, pattern, static_cast<std::int64_t>(decoded))); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_regexReplace(const char* value, const char* pattern, const char* replacement) noexcept {
+    return guard<const char*>([value, pattern, replacement] { if (!value || !pattern || !replacement) throw std::invalid_argument("string arguments must not be null"); return allocateManagedString(zplus::stdlib::stringRegexReplace(value, pattern, replacement, true)); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_regexReplaceFirst(const char* value, const char* pattern, const char* replacement) noexcept {
+    return guard<const char*>([value, pattern, replacement] { if (!value || !pattern || !replacement) throw std::invalid_argument("string arguments must not be null"); return allocateManagedString(zplus::stdlib::stringRegexReplace(value, pattern, replacement, false)); });
+}
+
+ZPLUS_INPUT_API const char* zpi_stdlib_string_formatNumber(std::int64_t value, std::int64_t precision) noexcept {
+    return guard<const char*>([value, precision] { double decoded=decodeNativeNumber(value); double precisionDecoded=decodeNativeNumber(precision); return allocateManagedString(zplus::stdlib::stringFormatNumber(decoded, static_cast<std::int64_t>(precisionDecoded))); });
+}
+ZPLUS_INPUT_API const char* zpi_stdlib_string_formatInteger(std::int64_t value, std::int64_t base) noexcept {
+    return guard<const char*>([value, base] { double decoded=decodeNativeNumber(value); double baseDecoded=decodeNativeNumber(base); const auto integer=static_cast<std::int64_t>(decoded); return allocateManagedString(zplus::stdlib::stringFormatInteger(integer, static_cast<std::int64_t>(baseDecoded))); });
+}
+
+ZPLUS_INPUT_API const char* zpi_data_csv_parse(const char* source, const char* delimiter) noexcept {
+    return guard<const char*>([source, delimiter] {
+        if (!source || !delimiter) throw std::invalid_argument("CSV arguments must not be null");
+        const std::string separator(delimiter);
+        if (separator.size() != 1) throw std::invalid_argument("CSV delimiter must be one byte");
+        return allocateManagedString(zplus::data::csvParse(source, separator[0]));
+    });
+}
+ZPLUS_INPUT_API const char* zpi_data_csv_serialize(const char* rows, const char* delimiter) noexcept {
+    return guard<const char*>([rows, delimiter] {
+        if (!rows || !delimiter) throw std::invalid_argument("CSV arguments must not be null");
+        const std::string separator(delimiter);
+        if (separator.size() != 1) throw std::invalid_argument("CSV delimiter must be one byte");
+        return allocateManagedString(zplus::data::csvSerialize(rows, separator[0]));
+    });
+}
+ZPLUS_INPUT_API const char* zpi_data_csv_parseWithHeaders(const char* source, const char* delimiter) noexcept {
+    return guard<const char*>([source, delimiter] {
+        if (!source || !delimiter) throw std::invalid_argument("CSV arguments must not be null");
+        const std::string separator(delimiter);
+        if (separator.size() != 1) throw std::invalid_argument("CSV delimiter must be one byte");
+        return allocateManagedString(zplus::data::csvParseWithHeaders(source, separator[0]));
+    });
+}
+ZPLUS_INPUT_API const char* zpi_data_csv_field(const char* record, const char* name) noexcept {
+    return guard<const char*>([record, name] { if (!record || !name) throw std::invalid_argument("CSV arguments must not be null"); return allocateManagedString(zplus::data::csvField(record, name)); });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_data_binary_length(const char* hex) noexcept {
+    return guard<std::int64_t>([hex] { if (!hex) throw std::invalid_argument("hex must not be null"); return encodeNativeNumber(static_cast<double>(zplus::data::binaryLength(hex))); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_data_binary_readInteger(const char* hex, std::int64_t offset, std::int64_t width, std::int64_t littleEndian, std::int64_t signedValue) noexcept {
+    return guard<std::int64_t>([=] {
+        if (!hex) throw std::invalid_argument("hex must not be null");
+        return encodeNativeNumber(static_cast<double>(zplus::data::binaryReadInteger(
+            hex, checkedNativeInteger(decodeNativeNumber(offset), "binary offset"),
+            checkedNativeInteger(decodeNativeNumber(width), "binary width"),
+            decodeNativeNumber(littleEndian) != 0.0, decodeNativeNumber(signedValue) != 0.0)));
+    });
+}
+ZPLUS_INPUT_API const char* zpi_data_binary_writeInteger(const char* hex, std::int64_t offset, std::int64_t width, std::int64_t value, std::int64_t littleEndian) noexcept {
+    return guard<const char*>([=] {
+        if (!hex) throw std::invalid_argument("hex must not be null");
+        return allocateManagedString(zplus::data::binaryWriteInteger(
+            hex, checkedNativeInteger(decodeNativeNumber(offset), "binary offset"),
+            checkedNativeInteger(decodeNativeNumber(width), "binary width"),
+            checkedNativeInteger(decodeNativeNumber(value), "binary integer"),
+            decodeNativeNumber(littleEndian) != 0.0));
+    });
+}
+ZPLUS_INPUT_API const char* zpi_data_binary_slice(const char* hex, std::int64_t offset, std::int64_t length) noexcept {
+    return guard<const char*>([=] { if (!hex) throw std::invalid_argument("hex must not be null"); return allocateManagedString(zplus::data::binarySlice(hex, checkedNativeInteger(decodeNativeNumber(offset), "binary offset"), checkedNativeInteger(decodeNativeNumber(length), "binary length"))); });
+}
+ZPLUS_INPUT_API const char* zpi_data_binary_append(const char* left, const char* right) noexcept {
+    return guard<const char*>([left, right] { if (!left || !right) throw std::invalid_argument("binary arguments must not be null"); return allocateManagedString(zplus::data::binaryAppend(left, right)); });
+}
+ZPLUS_INPUT_API const char* zpi_data_binary_insert(const char* hex, std::int64_t offset, const char* inserted) noexcept {
+    return guard<const char*>([=] { if (!hex || !inserted) throw std::invalid_argument("binary arguments must not be null"); return allocateManagedString(zplus::data::binaryInsert(hex, checkedNativeInteger(decodeNativeNumber(offset), "binary offset"), inserted)); });
+}
+ZPLUS_INPUT_API const char* zpi_data_binary_remove(const char* hex, std::int64_t offset, std::int64_t length) noexcept {
+    return guard<const char*>([=] { if (!hex) throw std::invalid_argument("hex must not be null"); return allocateManagedString(zplus::data::binaryRemove(hex, checkedNativeInteger(decodeNativeNumber(offset), "binary offset"), checkedNativeInteger(decodeNativeNumber(length), "binary length"))); });
+}
+ZPLUS_INPUT_API const char* zpi_data_binary_copy(const char* hex) noexcept {
+    return guard<const char*>([hex] { if (!hex) throw std::invalid_argument("hex must not be null"); return allocateManagedString(zplus::data::binaryCopy(hex)); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_data_binary_compare(const char* left, const char* right) noexcept {
+    return guard<std::int64_t>([left, right] { if (!left || !right) throw std::invalid_argument("binary arguments must not be null"); return encodeNativeNumber(static_cast<double>(zplus::data::binaryCompare(left, right))); });
+}
+ZPLUS_INPUT_API const char* zpi_data_binary_toHex(const char* hex) noexcept {
+    return guard<const char*>([hex] { if (!hex) throw std::invalid_argument("hex must not be null"); return allocateManagedString(zplus::data::binaryToHex(hex)); });
+}
+ZPLUS_INPUT_API const char* zpi_data_binary_fromHex(const char* text) noexcept {
+    return guard<const char*>([text] { if (!text) throw std::invalid_argument("text must not be null"); return allocateManagedString(zplus::data::binaryFromHex(text)); });
+}
+ZPLUS_INPUT_API const char* zpi_data_binary_toBase64(const char* hex) noexcept {
+    return guard<const char*>([hex] { if (!hex) throw std::invalid_argument("hex must not be null"); return allocateManagedString(zplus::data::binaryToBase64(hex)); });
+}
+ZPLUS_INPUT_API const char* zpi_data_binary_fromBase64(const char* text) noexcept {
+    return guard<const char*>([text] { if (!text) throw std::invalid_argument("text must not be null"); return allocateManagedString(zplus::data::binaryFromBase64(text)); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_data_binary_readFloat(const char* hex, std::int64_t offset, std::int64_t width, std::int64_t littleEndian) noexcept {
+    return guard<std::int64_t>([=] { if (!hex) throw std::invalid_argument("hex must not be null"); return encodeNativeNumber(zplus::data::binaryReadFloat(hex, checkedNativeInteger(decodeNativeNumber(offset), "binary offset"), checkedNativeInteger(decodeNativeNumber(width), "binary width"), decodeNativeNumber(littleEndian) != 0.0)); });
+}
+ZPLUS_INPUT_API const char* zpi_data_binary_writeFloat(const char* hex, std::int64_t offset, std::int64_t width, std::int64_t value, std::int64_t littleEndian) noexcept {
+    return guard<const char*>([=] { if (!hex) throw std::invalid_argument("hex must not be null"); return allocateManagedString(zplus::data::binaryWriteFloat(hex, checkedNativeInteger(decodeNativeNumber(offset), "binary offset"), checkedNativeInteger(decodeNativeNumber(width), "binary width"), decodeNativeNumber(value), decodeNativeNumber(littleEndian) != 0.0)); });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_data_xml_valid(const char* source) noexcept {
+    return guard<std::int64_t>([source] { if (!source) throw std::invalid_argument("source must not be null"); return zplus::xml::valid(source) ? 1 : 0; });
+}
+ZPLUS_INPUT_API const char* zpi_data_xml_rootName(const char* source) noexcept {
+    return guard<const char*>([source] { if (!source) throw std::invalid_argument("source must not be null"); return allocateManagedString(zplus::xml::rootName(source)); });
+}
+ZPLUS_INPUT_API const char* zpi_data_xml_children(const char* source, const char* path) noexcept {
+    return guard<const char*>([source, path] { if (!source || !path) throw std::invalid_argument("XML arguments must not be null"); return allocateManagedString(zplus::xml::children(source, path)); });
+}
+ZPLUS_INPUT_API const char* zpi_data_xml_findAll(const char* source, const char* name) noexcept {
+    return guard<const char*>([source, name] { if (!source || !name) throw std::invalid_argument("XML arguments must not be null"); return allocateManagedString(zplus::xml::findAll(source, name)); });
+}
+ZPLUS_INPUT_API const char* zpi_data_xml_text(const char* source, const char* path) noexcept {
+    return guard<const char*>([source, path] { if (!source || !path) throw std::invalid_argument("XML arguments must not be null"); return allocateManagedString(zplus::xml::text(source, path)); });
+}
+ZPLUS_INPUT_API const char* zpi_data_xml_attribute(const char* source, const char* path, const char* name) noexcept {
+    return guard<const char*>([source, path, name] { if (!source || !path || !name) throw std::invalid_argument("XML arguments must not be null"); return allocateManagedString(zplus::xml::attribute(source, path, name)); });
+}
+ZPLUS_INPUT_API const char* zpi_data_xml_create(const char* root) noexcept {
+    return guard<const char*>([root] { if (!root) throw std::invalid_argument("root must not be null"); return allocateManagedString(zplus::xml::create(root)); });
+}
+ZPLUS_INPUT_API const char* zpi_data_xml_setAttribute(const char* source, const char* path, const char* name, const char* value) noexcept {
+    return guard<const char*>([source, path, name, value] { if (!source || !path || !name || !value) throw std::invalid_argument("XML arguments must not be null"); return allocateManagedString(zplus::xml::setAttribute(source, path, name, value)); });
+}
+ZPLUS_INPUT_API const char* zpi_data_xml_appendElement(const char* source, const char* parent, const char* name, const char* value) noexcept {
+    return guard<const char*>([source, parent, name, value] { if (!source || !parent || !name || !value) throw std::invalid_argument("XML arguments must not be null"); return allocateManagedString(zplus::xml::appendElement(source, parent, name, value)); });
+}
+ZPLUS_INPUT_API const char* zpi_data_xml_removeAttribute(const char* source, const char* path, const char* name) noexcept {
+    return guard<const char*>([source, path, name] { if (!source || !path || !name) throw std::invalid_argument("XML arguments must not be null"); return allocateManagedString(zplus::xml::removeAttribute(source, path, name)); });
+}
+ZPLUS_INPUT_API const char* zpi_data_xml_serialize(const char* source) noexcept {
+    return guard<const char*>([source] { if (!source) throw std::invalid_argument("source must not be null"); return allocateManagedString(zplus::xml::serialize(source)); });
+}
+
+ZPLUS_INPUT_API const char* zpi_data_compression_compress(const char* hex, const char* format, std::int64_t level) noexcept {
+    return guard<const char*>([hex, format, level] { if (!hex || !format) throw std::invalid_argument("compression arguments must not be null"); return allocateManagedString(zplus::compression::compressHex(hex, format, checkedNativeInteger(decodeNativeNumber(level), "compression level"))); });
+}
+ZPLUS_INPUT_API const char* zpi_data_compression_decompress(const char* hex, const char* format, std::int64_t limit) noexcept {
+    return guard<const char*>([hex, format, limit] { if (!hex || !format) throw std::invalid_argument("compression arguments must not be null"); return allocateManagedString(zplus::compression::decompressHex(hex, format, checkedNativeInteger(decodeNativeNumber(limit), "decompression limit"))); });
+}
+ZPLUS_INPUT_API const char* zpi_data_archive_list(const char* path) noexcept {
+    return guard<const char*>([path] { if (!path) throw std::invalid_argument("path must not be null"); return allocateManagedString(zplus::archive::list(path)); });
+}
+ZPLUS_INPUT_API const char* zpi_data_archive_read(const char* path, const char* name, std::int64_t limit) noexcept {
+    return guard<const char*>([path, name, limit] { if (!path || !name) throw std::invalid_argument("archive arguments must not be null"); return allocateManagedString(zplus::archive::read(path, name, checkedNativeInteger(decodeNativeNumber(limit), "archive entry limit"))); });
+}
+ZPLUS_INPUT_API std::int64_t zpi_data_archive_add(const char* path, const char* name, const char* hex, std::int64_t overwrite) noexcept {
+    return guard<std::int64_t>([path, name, hex, overwrite] { if (!path || !name || !hex) throw std::invalid_argument("archive arguments must not be null"); zplus::archive::add(path, name, hex, overwrite != 0); return std::int64_t{1}; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_data_archive_remove(const char* path, const char* name) noexcept {
+    return guard<std::int64_t>([path, name] { if (!path || !name) throw std::invalid_argument("archive arguments must not be null"); return zplus::archive::remove(path, name) ? 1 : 0; });
+}
+ZPLUS_INPUT_API std::int64_t zpi_data_archive_extract(const char* path, const char* destination, const char* name, std::int64_t overwrite, std::int64_t limit) noexcept {
+    return guard<std::int64_t>([path, destination, name, overwrite, limit] { if (!path || !destination || !name) throw std::invalid_argument("archive arguments must not be null"); zplus::archive::extract(path, destination, name, overwrite != 0, checkedNativeInteger(decodeNativeNumber(limit), "archive entry limit")); return std::int64_t{1}; });
 }
 
 ZPLUS_INPUT_API std::int64_t zpi_json_valid(const char* source) noexcept {
