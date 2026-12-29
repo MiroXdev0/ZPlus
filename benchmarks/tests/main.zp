@@ -1,0 +1,8 @@
+start {
+    // ...
+    fn HelloWorld(output) {
+        printz("Hello World!")
+    } end fn
+
+    HelloWorld(print)
+} stop

@@ -1,0 +1,8 @@
+start {
+    fn phase4Answer(): number {
+        return 42
+    } end fn
+    fn phase4Bonus(): number {
+        return 24
+    } end fn
+} stop

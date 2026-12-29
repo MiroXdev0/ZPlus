@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../Diagnostic.hpp"
 #include "Token.hpp"
 
 #include <cstddef>
@@ -11,12 +12,6 @@ namespace zplus::lexer {
 class Lexer {
 public:
 
-    struct Error {
-        std::string message;
-        int line = 1;
-        int column = 1;
-    };
-
     explicit Lexer(
         const std::string& source,
         std::string sourceFile = {}
@@ -24,7 +19,7 @@ public:
 
     std::vector<zplus::Token> tokenize();
 
-    const std::vector<Error>& errors() const;
+    const std::vector<zplus::Diagnostic>& errors() const;
 
 private:
 
@@ -96,7 +91,7 @@ private:
     int line_ = 1;
     int column_ = 1;
 
-    std::vector<Error> errors_;
+    std::vector<zplus::Diagnostic> errors_;
 };
 
 } // namespace zplus::lexer

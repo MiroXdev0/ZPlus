@@ -72,8 +72,10 @@ slots may be reused when the function does not use managed memory. Managed
 references are not allocated to XMM registers or reused stack slots.
 
 This is not a general-purpose register allocator: general-purpose registers,
-values live across blocks or calls, callee-saved register allocation, and
-garbage-collector stack maps are not implemented. SIMD, general strength
+values live across blocks or calls, and callee-saved register allocation are
+not implemented. Managed native frames register stack-slot ranges with a
+per-slot mask and clear managed values after their final IR use. Per-instruction
+precise garbage-collector stack maps are not implemented. SIMD, general strength
 reduction, and redundant conversion elimination are also not implemented;
 the IR has no explicit conversion instruction, and Z+ numbers retain floating
 point semantics.

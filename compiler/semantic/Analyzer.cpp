@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <functional>
 #include <sstream>
 #include <string_view>
 #include <utility>
@@ -11,9 +12,6 @@ namespace zplus::semantic {
 
 namespace {
 
-// ============================================================
-// Helper
-// ============================================================
 
 template <typename T, typename U>
 const T* as(const U* node) {
@@ -81,10 +79,6 @@ bool parseEnumInteger(
 
 } // namespace
 
-
-// ============================================================
-// Scope management
-// ============================================================
 
 void Analyzer::enterScope() {
 
@@ -187,10 +181,55 @@ bool Analyzer::declareSymbol(
     return true;
 }
 
+Analyzer::DefiniteAssignmentState
+Analyzer::snapshotDefiniteAssignment() const {
+    return definiteAssignment_;
+}
 
-// ============================================================
-// Errors
-// ============================================================
+void Analyzer::restoreDefiniteAssignment(
+    const DefiniteAssignmentState& state
+) {
+    definiteAssignment_ = state;
+}
+
+void Analyzer::mergeDefiniteAssignment(
+    const DefiniteAssignmentState& left,
+    const DefiniteAssignmentState& right
+) {
+    definiteAssignment_ = left;
+    for (auto& [binding, initialized] : definiteAssignment_) {
+        const auto found = right.find(binding);
+        initialized = initialized && found != right.end() && found->second;
+    }
+    for (const auto& [binding, initialized] : right) {
+        if (!definiteAssignment_.contains(binding)) {
+            definiteAssignment_[binding] = false;
+        }
+    }
+}
+
+bool Analyzer::isDefinitelyAssigned(const Symbol& symbol) const {
+    if (symbol.bindingName.empty()) return symbol.initialized;
+    const auto found = definiteAssignment_.find(symbol.bindingName);
+    return found != definiteAssignment_.end() ? found->second : symbol.initialized;
+}
+
+void Analyzer::markDefinitelyAssigned(const Symbol& symbol) {
+    if (!symbol.bindingName.empty()) {
+        definiteAssignment_[symbol.bindingName] = true;
+    }
+}
+
+void Analyzer::markDefinitelyAssigned(
+    const zplus::ast::Identifier& identifier
+) {
+    if (Symbol* symbol = findSymbol(identifier.name)) {
+        if (!symbol->bindingName.empty()) {
+            definiteAssignment_[symbol->bindingName] = true;
+        }
+    }
+}
+
 
 void Analyzer::error(
     const zplus::ast::Node& node,
@@ -233,10 +272,6 @@ void Analyzer::warning(
     );
 }
 
-
-// ============================================================
-// Type helpers
-// ============================================================
 
 bool Analyzer::isUnknown(
     const Type& type
@@ -284,10 +319,6 @@ bool Analyzer::isAssignable(
     return zplus::semantic::isAssignable(target, value);
 }
 
-
-// ============================================================
-// Resolve AST type
-// ============================================================
 
 Type Analyzer::resolveType(
     const zplus::ast::Type& type
@@ -390,11 +421,31 @@ Type Analyzer::resolveType(
             }
             return Type::array(resolveType(*type.elementType));
 
-        case zplus::ast::Type::Kind::Pointer:
+        case zplus::ast::Type::Kind::Optional:
             if (!type.elementType) {
-                return Type(TypeKind::Pointer);
+                return Type(TypeKind::Optional);
             }
-            return Type::pointer(resolveType(*type.elementType));
+            return Type::optional(resolveType(*type.elementType));
+
+        case zplus::ast::Type::Kind::Pointer:
+            error(type, "pointer and reference types are not implemented",
+                  zplus::DiagnosticCategory::Type);
+            if (!type.elementType) return Type(TypeKind::Pointer);
+            return Type(TypeKind::Pointer);
+
+        case zplus::ast::Type::Kind::Function: {
+            std::vector<Type> parameters;
+            parameters.reserve(type.parameters.size());
+            for (const auto& parameter : type.parameters) {
+                parameters.push_back(parameter
+                    ? resolveType(*parameter)
+                    : Type::unknown());
+            }
+            const Type returnType = type.returnType
+                ? resolveType(*type.returnType)
+                : Type::voidType();
+            return Type::function(std::move(parameters), returnType);
+        }
 
         default:
             return Type::unknown();
@@ -461,10 +512,6 @@ const Type* Analyzer::findGenericTypeParameter(const std::string& name) const {
 }
 
 
-// ============================================================
-// Program analysis
-// ============================================================
-
 Analyzer::Analyzer()
     : currentReturnType_(Type::voidType()) {
 }
@@ -492,6 +539,7 @@ bool Analyzer::analyze(
 
     loopDepth_ = 0;
     functionDepth_ = 0;
+    definiteAssignment_.clear();
 
     currentReturnType_ =
         Type::voidType();
@@ -501,9 +549,6 @@ bool Analyzer::analyze(
 
     enterScope();
 
-    // --------------------------------------------------------
-    // Built-ins
-    // --------------------------------------------------------
 
     auto registerBuiltin = [this](
         const std::string& name,
@@ -520,6 +565,7 @@ bool Analyzer::analyze(
         builtinRegistry_.add(name, symbol.type, variadic);
         symbol.isFunction = true;
         symbol.initialized = true;
+        definiteAssignment_[symbol.bindingName] = true;
         symbol.isBuiltin = true;
         (void)declareSymbol(symbol);
     };
@@ -588,7 +634,7 @@ bool Analyzer::analyze(
     }
     declareBuiltin("__zstdlib_math_pi", {}, number);
     declareBuiltin("__zstdlib_math_e", {}, number);
-    for (const char* operation : {"upper", "lower", "trim", "reverse"}) {
+    for (const char* operation : {"upper", "lower", "trim", "trimStart", "trimEnd", "reverse"}) {
         declareBuiltin(std::string("__zstdlib_string_") + operation, {string}, string);
     }
     for (const char* operation : {"contains", "startsWith", "endsWith"}) {
@@ -599,8 +645,46 @@ bool Analyzer::analyze(
     declareBuiltin("__zstdlib_string_substring", {string, number, number}, string);
     declareBuiltin("__zstdlib_string_repeat", {string, number}, string);
     declareBuiltin("__zstdlib_string_length", {string}, number);
+    declareBuiltin("__zstdlib_string_indexOf", {string, string}, number);
+    declareBuiltin("__zstdlib_string_lastIndexOf", {string, string}, number);
     declareBuiltin("__zstdlib_string_split", {string, string}, Type::array(string));
     declareBuiltin("__zstdlib_string_join", {Type::array(string), string}, string);
+    declareBuiltin("__zstdlib_string_byteLength", {string}, number);
+    declareBuiltin("__zstdlib_string_isValidUtf8", {string}, boolean);
+    declareBuiltin("__zstdlib_string_byteOffsetOf", {string, number}, number);
+    declareBuiltin("__zstdlib_string_codePointAt", {string, number}, number);
+    declareBuiltin("__zstdlib_string_fromCodePoint", {number}, string);
+    declareBuiltin("__zstdlib_string_isAscii", {string}, boolean);
+    declareBuiltin("__zstdlib_string_toAscii", {string}, string);
+    declareBuiltin("__zstdlib_string_slice", {string, number, number}, string);
+    declareBuiltin("__zstdlib_string_count", {string, string}, number);
+    for (const char* operation : {"padStart", "padEnd"}) {
+        declareBuiltin(std::string("__zstdlib_string_") + operation,
+                       {string, number, string}, string);
+    }
+    for (const char* operation : {"insert", "remove"}) {
+        declareBuiltin(std::string("__zstdlib_string_") + operation,
+                       {string, number, operation == std::string("insert") ? string : number}, string);
+    }
+    declareBuiltin("__zstdlib_string_compare", {string, string}, number);
+    for (const char* operation : {"equalsIgnoreCase", "isWhitespace", "isNumeric", "isAlphabetic", "regexMatches"}) {
+        const bool binary = std::string(operation) == "equalsIgnoreCase" ||
+                            std::string(operation) == "regexMatches";
+        declareBuiltin(std::string("__zstdlib_string_") + operation,
+                       binary ? std::vector<Type>{string, string}
+                              : std::vector<Type>{string}, boolean);
+    }
+    declareBuiltin("__zstdlib_string_normalize", {string, string}, string);
+    declareBuiltin("__zstdlib_string_regexFind", {string, string}, string);
+    declareBuiltin("__zstdlib_string_regexGroup", {string, string, number}, string);
+    declareBuiltin("__zstdlib_string_regexReplace", {string, string, string}, string);
+    declareBuiltin("__zstdlib_string_regexReplaceFirst", {string, string, string}, string);
+    for (const char* operation : {"hexEncode", "hexDecode", "base64Encode", "base64Decode",
+                                  "urlEncode", "urlDecode", "jsonEscape", "jsonUnescape"}) {
+        declareBuiltin(std::string("__zstdlib_string_") + operation, {string}, string);
+    }
+    declareBuiltin("__zstdlib_string_formatNumber", {number, number}, string);
+    declareBuiltin("__zstdlib_string_formatInteger", {number, number}, string);
     for (const char* operation : {"sum", "average", "min", "max"}) {
         declareBuiltin(std::string("__zstdlib_collections_") + operation,
                        {Type::array(number)}, number);
@@ -667,6 +751,8 @@ bool Analyzer::analyze(
     declareBuiltin("__zstdlib_env_homeDirectory", {}, string);
     declareBuiltin("__zstdlib_env_currentDirectory", {}, string);
     declareBuiltin("__zstdlib_time_now", {}, number);
+    declareBuiltin("__zstdlib_time_monotonic", {}, number);
+    declareBuiltin("__zstdlib_time_elapsedSince", {number}, number);
     declareBuiltin("__zstdlib_time_format", {number, string}, string);
     declareBuiltin("__zstdlib_time_parse", {string, string}, number);
     for (const char* part : {"year", "month", "day", "hour", "minute", "second"}) {
@@ -692,6 +778,43 @@ bool Analyzer::analyze(
     declareBuiltin("__zjson_arrayLength", {string, string}, number);
     declareBuiltin("__zjson_arrayGet", {string, string, number}, string);
     declareBuiltin("__zjson_kind", {string, string}, string);
+    declareBuiltin("__zdata_csv_parse", {string, string}, string);
+    declareBuiltin("__zdata_csv_serialize", {string, string}, string);
+    declareBuiltin("__zdata_csv_parseWithHeaders", {string, string}, string);
+    declareBuiltin("__zdata_csv_field", {string, string}, string);
+    declareBuiltin("__zdata_binary_length", {string}, number);
+    declareBuiltin("__zdata_binary_readInteger", {string, number, number, boolean, boolean}, number);
+    declareBuiltin("__zdata_binary_writeInteger", {string, number, number, number, boolean}, string);
+    declareBuiltin("__zdata_binary_slice", {string, number, number}, string);
+    declareBuiltin("__zdata_binary_append", {string, string}, string);
+    declareBuiltin("__zdata_binary_insert", {string, number, string}, string);
+    declareBuiltin("__zdata_binary_remove", {string, number, number}, string);
+    declareBuiltin("__zdata_binary_copy", {string}, string);
+    declareBuiltin("__zdata_binary_compare", {string, string}, number);
+    declareBuiltin("__zdata_binary_toHex", {string}, string);
+    declareBuiltin("__zdata_binary_fromHex", {string}, string);
+    declareBuiltin("__zdata_binary_toBase64", {string}, string);
+    declareBuiltin("__zdata_binary_fromBase64", {string}, string);
+    declareBuiltin("__zdata_binary_readFloat", {string, number, number, boolean}, number);
+    declareBuiltin("__zdata_binary_writeFloat", {string, number, number, number, boolean}, string);
+    declareBuiltin("__zdata_xml_valid", {string}, boolean);
+    declareBuiltin("__zdata_xml_rootName", {string}, string);
+    declareBuiltin("__zdata_xml_children", {string, string}, string);
+    declareBuiltin("__zdata_xml_findAll", {string, string}, string);
+    declareBuiltin("__zdata_xml_text", {string, string}, string);
+    declareBuiltin("__zdata_xml_attribute", {string, string, string}, string);
+    declareBuiltin("__zdata_xml_create", {string}, string);
+    declareBuiltin("__zdata_xml_setAttribute", {string, string, string, string}, string);
+    declareBuiltin("__zdata_xml_appendElement", {string, string, string, string}, string);
+    declareBuiltin("__zdata_xml_removeAttribute", {string, string, string}, string);
+    declareBuiltin("__zdata_xml_serialize", {string}, string);
+    declareBuiltin("__zdata_compression_compress", {string, string, number}, string);
+    declareBuiltin("__zdata_compression_decompress", {string, string, number}, string);
+    declareBuiltin("__zdata_archive_list", {string}, string);
+    declareBuiltin("__zdata_archive_read", {string, string, number}, string);
+    declareBuiltin("__zdata_archive_add", {string, string, string, boolean}, voidType);
+    declareBuiltin("__zdata_archive_remove", {string, string}, boolean);
+    declareBuiltin("__zdata_archive_extract", {string, string, string, boolean, number}, voidType);
     declareBuiltin("__zhttp_serverCreate", {string, number}, number);
     declareBuiltin("__zhttp_serverStart", {number}, boolean);
     declareBuiltin("__zhttp_serverRunning", {number}, boolean);
@@ -889,6 +1012,8 @@ bool Analyzer::analyze(
                    {number, number, number, number, number, string, boolean, number}, voidType);
     declareBuiltin("__zgraphics_drawCircle",
                    {number, number, number, number, string, boolean, number}, voidType);
+    declareBuiltin("__zgraphics_drawEllipse",
+                   {number, number, number, number, number, string, boolean, number}, voidType);
     declareBuiltin("__zgraphics_clear", {number}, voidType);
     declareBuiltin("__zgraphics_pollEvent", {number}, number);
     declareBuiltin("__zgraphics_waitEvent", {number}, number);
@@ -909,9 +1034,6 @@ bool Analyzer::analyze(
     declareBuiltin("__zgraphics_mouseButtonPressed", {number, number}, boolean);
     declareBuiltin("__zgraphics_mouseButtonReleased", {number, number}, boolean);
 
-    // --------------------------------------------------------
-    // Predeclare user types/functions
-    // --------------------------------------------------------
 
     predeclareTypes(
         program.statements
@@ -920,9 +1042,6 @@ bool Analyzer::analyze(
         program.statements
     );
 
-    // --------------------------------------------------------
-    // Analyze statements
-    // --------------------------------------------------------
 
     for (const auto& statement :
          program.statements) {
@@ -939,10 +1058,6 @@ bool Analyzer::analyze(
     return errors_.empty();
 }
 
-
-// ============================================================
-// Predeclare types
-// ============================================================
 
 void Analyzer::predeclareTypes(
     const std::vector<zplus::ast::Stmt>& statements
@@ -1102,10 +1217,6 @@ void Analyzer::predeclareTypes(
 }
 
 
-// ============================================================
-// Predeclare functions
-// ============================================================
-
 void Analyzer::predeclareFunctions(
     const std::vector<zplus::ast::Stmt>& statements
 ) {
@@ -1237,10 +1348,6 @@ void Analyzer::predeclareFunctions(
     }
 }
 
-
-// ============================================================
-// Statement dispatcher
-// ============================================================
 
 void Analyzer::analyzeStatement(
     const zplus::ast::Statement& statement
@@ -1516,10 +1623,15 @@ void Analyzer::analyzeThrow(
 void Analyzer::analyzeTry(
     const zplus::ast::TryStatement& statement
 ) {
+    const DefiniteAssignmentState before =
+        snapshotDefiniteAssignment();
     enterScope();
     analyzeBlock(statement.tryBody);
     exitScope();
+    DefiniteAssignmentState tryState =
+        snapshotDefiniteAssignment();
 
+    restoreDefiniteAssignment(before);
     enterScope();
     Symbol errorSymbol;
     errorSymbol.name = statement.catchName;
@@ -1528,10 +1640,14 @@ void Analyzer::analyzeTry(
     errorSymbol.isConst = true;
     errorSymbol.initialized = true;
     errorSymbol.bindingName = createBindingName();
+    definiteAssignment_[errorSymbol.bindingName] = true;
     statement.catchBindingName = errorSymbol.bindingName;
     declareSymbol(errorSymbol);
     analyzeBlock(statement.catchBody);
     exitScope();
+    DefiniteAssignmentState catchState =
+        snapshotDefiniteAssignment();
+    mergeDefiniteAssignment(tryState, catchState);
 }
 
 void Analyzer::analyzeDefer(
@@ -1556,10 +1672,6 @@ void Analyzer::analyzeDefer(
 }
 
 
-// ============================================================
-// Start
-// ============================================================
-
 void Analyzer::analyzeStart(
     const zplus::ast::StartStatement& statement
 ) {
@@ -1572,13 +1684,10 @@ void Analyzer::analyzeStart(
         statement.body
     );
 
+
     exitScope();
 }
 
-
-// ============================================================
-// Block
-// ============================================================
 
 void Analyzer::analyzeBlock(
     const std::vector<zplus::ast::Stmt>& statements
@@ -1595,10 +1704,131 @@ void Analyzer::analyzeBlock(
     }
 }
 
+Analyzer::ControlFlowOutcome Analyzer::analyzeControlFlow(
+        const zplus::ast::Statement& statement
+    ) {
+        if (dynamic_cast<const zplus::ast::ReturnStatement*>(&statement)) {
+            return ControlFlowOutcome::Returns;
+        }
+        if (dynamic_cast<const zplus::ast::ThrowStatement*>(&statement)) {
+            return ControlFlowOutcome::Throws;
+        }
+        if (dynamic_cast<const zplus::ast::BreakStatement*>(&statement)) {
+            return ControlFlowOutcome::Breaks;
+        }
+        if (dynamic_cast<const zplus::ast::ContinueStatement*>(&statement)) {
+            return ControlFlowOutcome::Continues;
+        }
+        if (const auto* block =
+                dynamic_cast<const zplus::ast::BlockStatement*>(&statement)) {
+            return analyzeControlFlowBlock(block->statements);
+        }
+        if (const auto* conditional =
+                dynamic_cast<const zplus::ast::IfStatement*>(&statement)) {
+            const ControlFlowOutcome thenOutcome =
+                analyzeControlFlowBlock(conditional->thenBody);
+            if (!conditional->hasElse) return ControlFlowOutcome::Normal;
+            const ControlFlowOutcome elseOutcome =
+                analyzeControlFlowBlock(conditional->elseBody);
+            if (thenOutcome == ControlFlowOutcome::Normal ||
+                elseOutcome == ControlFlowOutcome::Normal) {
+                return ControlFlowOutcome::Normal;
+            }
+            if (thenOutcome == ControlFlowOutcome::Returns ||
+                elseOutcome == ControlFlowOutcome::Returns) {
+                return ControlFlowOutcome::Returns;
+            }
+            return thenOutcome != ControlFlowOutcome::Normal
+                ? thenOutcome
+                : elseOutcome;
+        }
+        if (const auto* tryStatement =
+                dynamic_cast<const zplus::ast::TryStatement*>(&statement)) {
+            const ControlFlowOutcome tryOutcome =
+                analyzeControlFlowBlock(tryStatement->tryBody);
+            const ControlFlowOutcome catchOutcome =
+                analyzeControlFlowBlock(tryStatement->catchBody);
+            if (tryOutcome == ControlFlowOutcome::Normal ||
+                catchOutcome == ControlFlowOutcome::Normal) {
+                return ControlFlowOutcome::Normal;
+            }
+            if (tryOutcome == ControlFlowOutcome::Returns ||
+                catchOutcome == ControlFlowOutcome::Returns) {
+                return ControlFlowOutcome::Returns;
+            }
+            return tryOutcome != ControlFlowOutcome::Normal
+                ? tryOutcome
+                : catchOutcome;
+        }
+        if (dynamic_cast<const zplus::ast::RepeatStatement*>(&statement)) {
+            return ControlFlowOutcome::Normal;
+        }
+        if (const auto* whileStatement =
+                dynamic_cast<const zplus::ast::WhileStatement*>(&statement)) {
+            const auto* condition =
+                as<zplus::ast::Literal>(whileStatement->condition.get());
+            if (condition &&
+                condition->kind == zplus::ast::Literal::Kind::Boolean &&
+                condition->value == "true") {
+                const ControlFlowOutcome bodyOutcome =
+                    analyzeControlFlowBlock(whileStatement->body);
+                if (bodyOutcome == ControlFlowOutcome::Returns ||
+                    bodyOutcome == ControlFlowOutcome::Throws) {
+                    return bodyOutcome;
+                }
+            }
+            return ControlFlowOutcome::Normal;
+        }
+        if (const auto* forStatement =
+                dynamic_cast<const zplus::ast::ForStatement*>(&statement)) {
+            if (!forStatement->condition) {
+                const ControlFlowOutcome bodyOutcome =
+                    analyzeControlFlowBlock(forStatement->body);
+                if (bodyOutcome == ControlFlowOutcome::Returns ||
+                    bodyOutcome == ControlFlowOutcome::Throws) {
+                    return bodyOutcome;
+                }
+            }
+            return ControlFlowOutcome::Normal;
+        }
+        if (const auto* switchStatement =
+                dynamic_cast<const zplus::ast::SwitchStatement*>(&statement)) {
+            if (!switchStatement->hasDefault) return ControlFlowOutcome::Normal;
+            for (const auto& caseNode : switchStatement->cases) {
+                if (!caseNode) continue;
+                const ControlFlowOutcome caseOutcome =
+                    analyzeControlFlowBlock(caseNode->body);
+                if (caseOutcome == ControlFlowOutcome::Normal ||
+                    caseOutcome == ControlFlowOutcome::Breaks ||
+                    caseOutcome == ControlFlowOutcome::Continues) {
+                    return ControlFlowOutcome::Normal;
+                }
+            }
+            const ControlFlowOutcome defaultOutcome =
+                analyzeControlFlowBlock(switchStatement->defaultBody);
+            if (defaultOutcome == ControlFlowOutcome::Normal) {
+                return ControlFlowOutcome::Normal;
+            }
+            if (defaultOutcome == ControlFlowOutcome::Returns) {
+                return ControlFlowOutcome::Returns;
+            }
+            return defaultOutcome;
+        }
+        return ControlFlowOutcome::Normal;
+    }
 
-// ============================================================
-// Variable
-// ============================================================
+Analyzer::ControlFlowOutcome Analyzer::analyzeControlFlowBlock(
+        const std::vector<zplus::ast::Stmt>& statements
+    ) {
+        for (const auto& statement : statements) {
+            if (!statement) continue;
+            const ControlFlowOutcome outcome =
+                analyzeControlFlow(*statement);
+            if (outcome != ControlFlowOutcome::Normal) return outcome;
+        }
+        return ControlFlowOutcome::Normal;
+    }
+
 
 void Analyzer::analyzeVariable(
     const zplus::ast::VariableDeclaration& statement
@@ -1616,7 +1846,7 @@ void Analyzer::analyzeVariable(
         : statement.internalName;
     if (findSymbol(symbolName) != nullptr) {
 
-        // Only reject if same scope.
+        // Shadowing is allowed; duplicate names are rejected within a scope.
         const auto& scope =
             scopes_.back();
 
@@ -1696,6 +1926,28 @@ void Analyzer::analyzeVariable(
     symbol.initialized =
         statement.initializer != nullptr;
 
+    if (!statement.initializer && declaredType.kind == TypeKind::Custom) {
+        const auto declaration = structDeclarations_.find(declaredType.name);
+        if (declaration != structDeclarations_.end()) {
+            bool allFieldsDefaulted = true;
+            for (const auto& field : declaration->second->fields) {
+                if (field && !field->defaultValue) {
+                    allFieldsDefaulted = false;
+                    break;
+                }
+            }
+            if (allFieldsDefaulted) {
+                symbol.initialized = true;
+            }
+        }
+    }
+
+    if (symbol.initialized) {
+        definiteAssignment_[symbol.bindingName] = true;
+    } else {
+        definiteAssignment_[symbol.bindingName] = false;
+    }
+
     if (!declareSymbol(symbol)) {
 
         error(
@@ -1732,10 +1984,6 @@ void Analyzer::analyzeVariable(
 }
 
 
-// ============================================================
-// Assignment statement
-// ============================================================
-
 void Analyzer::analyzeAssignmentStatement(
     const zplus::ast::AssignmentStatement& statement
 ) {
@@ -1756,6 +2004,20 @@ void Analyzer::analyzeAssignmentStatement(
         targetType(
             *statement.target
         );
+
+    if (statement.operatorType != zplus::TokenType::Equal) {
+        const auto* identifier =
+            as<zplus::ast::Identifier>(statement.target.get());
+        if (identifier) {
+        if (const Symbol* symbol = findSymbol(identifier->name);
+            symbol && !isDefinitelyAssigned(*symbol)) {
+            error(*identifier,
+                  "variable '" + identifier->name +
+                      "' is used before it has been initialized",
+                  zplus::DiagnosticCategory::Type);
+        }
+        }
+    }
 
     const auto* arrayValue =
         as<zplus::ast::ArrayExpression>(statement.value.get());
@@ -1819,13 +2081,10 @@ void Analyzer::analyzeAssignmentStatement(
         }
 
         symbol->initialized = true;
+        markDefinitelyAssigned(*symbol);
     }
 }
 
-
-// ============================================================
-// Expression statement
-// ============================================================
 
 void Analyzer::analyzeExpressionStatement(
     const zplus::ast::ExpressionStatement& statement
@@ -1839,10 +2098,6 @@ void Analyzer::analyzeExpressionStatement(
     }
 }
 
-
-// ============================================================
-// Return
-// ============================================================
 
 void Analyzer::analyzeReturn(
     const zplus::ast::ReturnStatement& statement
@@ -1887,10 +2142,6 @@ void Analyzer::analyzeReturn(
 }
 
 
-// ============================================================
-// If
-// ============================================================
-
 void Analyzer::analyzeIf(
     const zplus::ast::IfStatement& statement
 ) {
@@ -1921,30 +2172,28 @@ void Analyzer::analyzeIf(
         }
     }
 
+    const DefiniteAssignmentState before =
+        snapshotDefiniteAssignment();
+
     enterScope();
-
-    analyzeBlock(
-        statement.thenBody
-    );
-
+    analyzeBlock(statement.thenBody);
     exitScope();
+    DefiniteAssignmentState thenState =
+        snapshotDefiniteAssignment();
 
     if (statement.hasElse) {
-
+        restoreDefiniteAssignment(before);
         enterScope();
-
-        analyzeBlock(
-            statement.elseBody
-        );
-
+        analyzeBlock(statement.elseBody);
         exitScope();
+        DefiniteAssignmentState elseState =
+            snapshotDefiniteAssignment();
+        mergeDefiniteAssignment(thenState, elseState);
+    } else {
+        mergeDefiniteAssignment(thenState, before);
     }
 }
 
-
-// ============================================================
-// While
-// ============================================================
 
 void Analyzer::analyzeWhile(
     const zplus::ast::WhileStatement& statement
@@ -1969,6 +2218,8 @@ void Analyzer::analyzeWhile(
         }
     }
 
+    const DefiniteAssignmentState before =
+        snapshotDefiniteAssignment();
     ++loopDepth_;
 
     enterScope();
@@ -1980,12 +2231,9 @@ void Analyzer::analyzeWhile(
     exitScope();
 
     --loopDepth_;
+    restoreDefiniteAssignment(before);
 }
 
-
-// ============================================================
-// Repeat
-// ============================================================
 
 void Analyzer::analyzeRepeat(
     const zplus::ast::RepeatStatement& statement
@@ -2017,6 +2265,8 @@ void Analyzer::analyzeRepeat(
         }
     }
 
+    const DefiniteAssignmentState before =
+        snapshotDefiniteAssignment();
     ++loopDepth_;
 
     enterScope();
@@ -2028,12 +2278,9 @@ void Analyzer::analyzeRepeat(
     exitScope();
 
     --loopDepth_;
+    restoreDefiniteAssignment(before);
 }
 
-
-// ============================================================
-// For
-// ============================================================
 
 void Analyzer::analyzeFor(
     const zplus::ast::ForStatement& statement
@@ -2047,6 +2294,9 @@ void Analyzer::analyzeFor(
             *statement.initializer
         );
     }
+
+    const DefiniteAssignmentState beforeBody =
+        snapshotDefiniteAssignment();
 
     if (statement.condition) {
 
@@ -2083,12 +2333,9 @@ void Analyzer::analyzeFor(
     --loopDepth_;
 
     exitScope();
+    restoreDefiniteAssignment(beforeBody);
 }
 
-
-// ============================================================
-// Break
-// ============================================================
 
 void Analyzer::analyzeBreak(
     const zplus::ast::BreakStatement& statement
@@ -2104,10 +2351,6 @@ void Analyzer::analyzeBreak(
 }
 
 
-// ============================================================
-// Continue
-// ============================================================
-
 void Analyzer::analyzeContinue(
     const zplus::ast::ContinueStatement& statement
 ) {
@@ -2121,10 +2364,6 @@ void Analyzer::analyzeContinue(
     }
 }
 
-
-// ============================================================
-// Function
-// ============================================================
 
 void Analyzer::analyzeFunction(
     const zplus::ast::FunctionDeclaration& statement
@@ -2228,9 +2467,6 @@ void Analyzer::analyzeFunction(
         declareSymbol(receiver);
     }
 
-    // --------------------------------------------------------
-    // Parameters
-    // --------------------------------------------------------
 
     bool hasDefaultParameter = false;
     for (const auto& parameter :
@@ -2269,6 +2505,7 @@ void Analyzer::analyzeFunction(
             parameterType;
 
         symbol.initialized = true;
+        definiteAssignment_[symbol.bindingName] = true;
 
         symbol.isConst =
             parameter->isConst;
@@ -2311,13 +2548,23 @@ void Analyzer::analyzeFunction(
         }
     }
 
-    // --------------------------------------------------------
-    // Body
-    // --------------------------------------------------------
 
     analyzeBlock(
         statement.body
     );
+    if (insideFunction() &&
+        !statement.body.empty() &&
+        currentReturnType_.kind != TypeKind::Void &&
+        currentReturnType_.kind != TypeKind::Unknown) {
+        const ControlFlowOutcome outcome =
+            analyzeControlFlowBlock(statement.body);
+        if (outcome == ControlFlowOutcome::Normal) {
+            error(statement,
+                  "function '" + statement.name +
+                      "' does not return a value on every control-flow path",
+                  zplus::DiagnosticCategory::Semantic);
+        }
+    }
 
     exitScope();
 
@@ -2333,10 +2580,6 @@ void Analyzer::analyzeFunction(
 }
 
 
-// ============================================================
-// Switch
-// ============================================================
-
 void Analyzer::analyzeSwitch(
     const zplus::ast::SwitchStatement& statement
 ) {
@@ -2347,6 +2590,12 @@ void Analyzer::analyzeSwitch(
                 *statement.expression
             )
             : Type::unknown();
+
+    const DefiniteAssignmentState before =
+        snapshotDefiniteAssignment();
+    DefiniteAssignmentState merged =
+        before;
+    bool haveCaseState = false;
 
     for (const auto& caseNode :
          statement.cases) {
@@ -2391,10 +2640,20 @@ void Analyzer::analyzeSwitch(
         );
 
         exitScope();
+        DefiniteAssignmentState caseState =
+            snapshotDefiniteAssignment();
+        if (!haveCaseState) {
+            merged = caseState;
+            haveCaseState = true;
+        } else {
+            mergeDefiniteAssignment(merged, caseState);
+        }
+        restoreDefiniteAssignment(before);
     }
 
     if (statement.hasDefault) {
 
+        restoreDefiniteAssignment(before);
         enterScope();
 
         analyzeBlock(
@@ -2402,13 +2661,19 @@ void Analyzer::analyzeSwitch(
         );
 
         exitScope();
+        DefiniteAssignmentState defaultState =
+            snapshotDefiniteAssignment();
+        if (haveCaseState) {
+            mergeDefiniteAssignment(merged, defaultState);
+        } else {
+            merged = defaultState;
+        }
+    } else if (haveCaseState) {
+        mergeDefiniteAssignment(merged, before);
     }
+    restoreDefiniteAssignment(merged);
 }
 
-
-// ============================================================
-// Struct
-// ============================================================
 
 void Analyzer::analyzeStruct(
     const zplus::ast::StructDeclaration& statement
@@ -2490,10 +2755,6 @@ void Analyzer::analyzeStruct(
 }
 
 
-// ============================================================
-// Class
-// ============================================================
-
 void Analyzer::analyzeClass(
     const zplus::ast::ClassDeclaration& statement
 ) {
@@ -2561,10 +2822,6 @@ void Analyzer::analyzeClass(
 }
 
 
-// ============================================================
-// Enum
-// ============================================================
-
 void Analyzer::analyzeEnum(
     const zplus::ast::EnumDeclaration& statement
 ) {
@@ -2607,10 +2864,6 @@ void Analyzer::analyzeEnum(
 }
 
 
-// ============================================================
-// Namespace
-// ============================================================
-
 void Analyzer::analyzeNamespace(
     const zplus::ast::NamespaceDeclaration& statement
 ) {
@@ -2649,14 +2902,10 @@ void Analyzer::analyzeNamespace(
 }
 
 
-// ============================================================
-// Import
-// ============================================================
-
 void Analyzer::analyzeImport(
     const zplus::ast::ImportDeclaration&
 ) {
-    // Import resolution belongs to the module system.
+    // Module loading resolves imports before semantic analysis.
 }
 
 void Analyzer::analyzeUse(
@@ -2665,10 +2914,6 @@ void Analyzer::analyzeUse(
     error(statement, "'use' is only valid at module scope");
 }
 
-
-// ============================================================
-// Export
-// ============================================================
 
 void Analyzer::analyzeExport(
     const zplus::ast::ExportDeclaration& statement
@@ -2682,10 +2927,6 @@ void Analyzer::analyzeExport(
     }
 }
 
-
-// ============================================================
-// Expression dispatcher
-// ============================================================
 
 Type Analyzer::expressionType(
     const zplus::ast::Expression& expression
@@ -2747,6 +2988,15 @@ Type Analyzer::expressionType(
         );
     } else if (
         const auto* node =
+            as<zplus::ast::LambdaExpression>(
+                &expression
+            )
+    ) {
+        result = typeOfLambda(
+            *node
+        );
+    } else if (
+        const auto* node =
             as<zplus::ast::CallExpression>(
                 &expression
             )
@@ -2789,9 +3039,6 @@ Type Analyzer::expressionType(
     return result;
 }
 
-// ============================================================
-// Literal
-// ============================================================
 
 Type Analyzer::typeOfLiteral(
     const zplus::ast::Literal& expression
@@ -2819,22 +3066,15 @@ Type Analyzer::typeOfLiteral(
 }
 
 
-// ============================================================
-// Identifier
-// ============================================================
-
 Type Analyzer::typeOfIdentifier(
     const zplus::ast::Identifier& expression
 ) {
 
     const std::string sourceModule =
         moduleNameForFile(expression.location.sourceFile);
-    const Symbol* symbol = nullptr;
-    if (!sourceModule.empty()) {
+    const Symbol* symbol = findSymbol(expression.name);
+    if (!symbol && !sourceModule.empty()) {
         symbol = findModuleSymbol(sourceModule, expression.name);
-    }
-    if (!symbol) {
-        symbol = findSymbol(expression.name);
     }
 
     if (!symbol) {
@@ -2893,16 +3133,17 @@ Type Analyzer::typeOfIdentifier(
                               "' is private to module '" + symbol->moduleName + "'");
         return Type::unknown();
     }
+    if (!symbol->isFunction && !isDefinitelyAssigned(*symbol)) {
+        error(expression, "variable '" + expression.name +
+                              "' is used before it has been initialized",
+              zplus::DiagnosticCategory::Type);
+    }
     expression.bindingName = symbol->bindingName.empty()
         ? symbol->name
         : symbol->bindingName;
     return symbol->type;
 }
 
-
-// ============================================================
-// Unary
-// ============================================================
 
 Type Analyzer::typeOfUnary(
     const zplus::ast::UnaryExpression& expression
@@ -2922,6 +3163,12 @@ Type Analyzer::typeOfUnary(
         expressionType(
             *expression.operand
         );
+    if (isUnknown(operand)) {
+        error(expression,
+              "unary operator operand has unresolved type 'unknown'",
+              zplus::DiagnosticCategory::Type);
+        return Type::unknown();
+    }
 
     switch (expression.operatorType) {
 
@@ -3001,33 +3248,15 @@ Type Analyzer::typeOfUnary(
             return operand;
 
         case zplus::TokenType::BitAnd:
-
-            return Type::pointer(
-                operand
-            );
+            error(expression,
+                  "address-of and pointer operations are not implemented",
+                  zplus::DiagnosticCategory::Type);
+            return Type::unknown();
 
         case zplus::TokenType::Star:
-
-            if (
-                operand.kind !=
-                TypeKind::Pointer &&
-                !isUnknown(operand)
-            ) {
-
-                error(
-                    expression,
-                    "dereference requires a pointer"
-                );
-
-                return Type::unknown();
-            }
-
-            if (
-                operand.elementType
-            ) {
-                return *operand.elementType;
-            }
-
+            error(expression,
+                  "dereference and pointer operations are not implemented",
+                  zplus::DiagnosticCategory::Type);
             return Type::unknown();
 
         default:
@@ -3041,10 +3270,6 @@ Type Analyzer::typeOfUnary(
     }
 }
 
-
-// ============================================================
-// Binary
-// ============================================================
 
 Type Analyzer::typeOfBinary(
     const zplus::ast::BinaryExpression& expression
@@ -3097,11 +3322,15 @@ Type Analyzer::typeOfBinary(
             *expression.right
         );
 
+    if (isUnknown(left) || isUnknown(right)) {
+        error(expression,
+              "operator operands have unresolved type 'unknown'",
+              zplus::DiagnosticCategory::Type);
+        return Type::unknown();
+    }
+
     switch (expression.operatorType) {
 
-        // ----------------------------------------------------
-        // Arithmetic
-        // ----------------------------------------------------
 
         case zplus::TokenType::Plus:
 
@@ -3152,9 +3381,6 @@ Type Analyzer::typeOfBinary(
             }
             return Type::number();
 
-        // ----------------------------------------------------
-        // Comparison
-        // ----------------------------------------------------
 
         case zplus::TokenType::Less:
         case zplus::TokenType::LessEqual:
@@ -3180,12 +3406,16 @@ Type Analyzer::typeOfBinary(
 
             return Type::boolean();
 
-        // ----------------------------------------------------
-        // Equality
-        // ----------------------------------------------------
 
         case zplus::TokenType::EqualEqual:
         case zplus::TokenType::NotEqual:
+
+            if ((left.kind == TypeKind::Optional &&
+                 right.kind == TypeKind::Null) ||
+                (right.kind == TypeKind::Optional &&
+                 left.kind == TypeKind::Null)) {
+                return Type::boolean();
+            }
 
             if (
                 !typesEqual(
@@ -3206,9 +3436,6 @@ Type Analyzer::typeOfBinary(
 
             return Type::boolean();
 
-        // ----------------------------------------------------
-        // Logical
-        // ----------------------------------------------------
 
         case zplus::TokenType::And:
         case zplus::TokenType::AndAnd:
@@ -3234,9 +3461,6 @@ Type Analyzer::typeOfBinary(
 
             return Type::boolean();
 
-        // ----------------------------------------------------
-        // Bitwise / shift
-        // ----------------------------------------------------
 
         case zplus::TokenType::BitAnd:
         case zplus::TokenType::BitOr:
@@ -3263,9 +3487,6 @@ Type Analyzer::typeOfBinary(
 
             return Type::number();
 
-        // ----------------------------------------------------
-        // Type relation
-        // ----------------------------------------------------
 
         default:
 
@@ -3278,10 +3499,6 @@ Type Analyzer::typeOfBinary(
     }
 }
 
-
-// ============================================================
-// Assignment expression
-// ============================================================
 
 Type Analyzer::typeOfAssignment(
     const zplus::ast::AssignmentExpression& expression
@@ -3304,6 +3521,20 @@ Type Analyzer::typeOfAssignment(
         targetType(
             *expression.target
         );
+
+    if (expression.operatorType != zplus::TokenType::Equal) {
+        const auto* identifier =
+            as<zplus::ast::Identifier>(expression.target.get());
+        if (identifier) {
+            if (const Symbol* symbol = findSymbol(identifier->name);
+                symbol && !isDefinitelyAssigned(*symbol)) {
+                error(*identifier,
+                      "variable '" + identifier->name +
+                          "' is used before it has been initialized",
+                      zplus::DiagnosticCategory::Type);
+            }
+        }
+    }
 
     const auto* arrayValue =
         as<zplus::ast::ArrayExpression>(expression.value.get());
@@ -3330,9 +3561,6 @@ Type Analyzer::typeOfAssignment(
         return Type::unknown();
     }
 
-    // --------------------------------------------------------
-    // Compound assignments
-    // --------------------------------------------------------
 
     if (
         expression.operatorType !=
@@ -3453,15 +3681,12 @@ Type Analyzer::typeOfAssignment(
         }
 
         symbol->initialized = true;
+        markDefinitelyAssigned(*symbol);
     }
 
     return target;
 }
 
-
-// ============================================================
-// Conditional
-// ============================================================
 
 Type Analyzer::typeOfConditional(
     const zplus::ast::ConditionalExpression& expression
@@ -3527,10 +3752,171 @@ Type Analyzer::typeOfConditional(
     return thenType;
 }
 
+Type Analyzer::typeOfLambda(
+    const zplus::ast::LambdaExpression& expression
+) {
+    const Type previousReturnType = currentReturnType_;
+    const std::string previousFunction = currentFunctionName_;
 
-// ============================================================
-// Function call
-// ============================================================
+    std::vector<Type> parameterTypes;
+    parameterTypes.reserve(expression.parameters.size());
+    std::unordered_set<std::string> parameterNames;
+    for (const auto& parameter : expression.parameters) {
+        if (!parameter) {
+            parameterTypes.push_back(Type::unknown());
+            continue;
+        }
+        if (parameter->bindingName.empty()) {
+            const_cast<zplus::ast::Parameter*>(parameter.get())->bindingName =
+                createBindingName();
+        }
+        parameterNames.insert(parameter->name);
+        parameterTypes.push_back(parameter->type
+            ? resolveType(*parameter->type)
+            : Type::unknown());
+        parameter->resolvedType = parameterTypes.back();
+    }
+
+    const Type returnType = expression.returnType
+        ? resolveType(*expression.returnType)
+        : Type::voidType();
+    if (expression.returnType) {
+        expression.returnType->resolvedType = returnType;
+    }
+
+    const_cast<zplus::ast::LambdaExpression&>(expression).captures.clear();
+    const_cast<zplus::ast::LambdaExpression&>(expression).captureNames.clear();
+    const_cast<zplus::ast::LambdaExpression&>(expression).captureBindings.clear();
+    const_cast<zplus::ast::LambdaExpression&>(expression).captureTypes.clear();
+    std::unordered_set<std::string> seenCaptures;
+    std::function<void(const zplus::ast::Node&)> scanNode =
+        [&](const zplus::ast::Node& node) {
+            if (const auto* identifier =
+                    dynamic_cast<const zplus::ast::Identifier*>(&node)) {
+                if (parameterNames.contains(identifier->name) ||
+                    seenCaptures.contains(identifier->name)) {
+                    return;
+                }
+                if (const Symbol* symbol = findSymbol(identifier->name);
+                    symbol && !symbol->isFunction &&
+                    !symbol->bindingName.empty()) {
+                    const_cast<zplus::ast::LambdaExpression&>(expression).captures.push_back(symbol->bindingName);
+                    const_cast<zplus::ast::LambdaExpression&>(expression).captureNames.push_back(identifier->name);
+                    const_cast<zplus::ast::LambdaExpression&>(expression).captureBindings.push_back(createBindingName());
+                    const_cast<zplus::ast::LambdaExpression&>(expression).captureTypes.push_back(symbol->type);
+                    seenCaptures.insert(identifier->name);
+                }
+                return;
+            }
+            if (const auto* unary =
+                    dynamic_cast<const zplus::ast::UnaryExpression*>(&node)) {
+                if (unary->operand) scanNode(*unary->operand);
+            } else if (const auto* binary =
+                           dynamic_cast<const zplus::ast::BinaryExpression*>(&node)) {
+                if (binary->left) scanNode(*binary->left);
+                if (binary->right) scanNode(*binary->right);
+            } else if (const auto* assignment =
+                           dynamic_cast<const zplus::ast::AssignmentExpression*>(&node)) {
+                if (assignment->target) scanNode(*assignment->target);
+                if (assignment->value) scanNode(*assignment->value);
+            } else if (const auto* conditional =
+                           dynamic_cast<const zplus::ast::ConditionalExpression*>(&node)) {
+                if (conditional->condition) scanNode(*conditional->condition);
+                if (conditional->thenExpression) scanNode(*conditional->thenExpression);
+                if (conditional->elseExpression) scanNode(*conditional->elseExpression);
+            } else if (const auto* call =
+                           dynamic_cast<const zplus::ast::CallExpression*>(&node)) {
+                if (call->callee) scanNode(*call->callee);
+                for (const auto& argument : call->arguments) {
+                    if (argument) scanNode(*argument);
+                }
+            } else if (const auto* member =
+                           dynamic_cast<const zplus::ast::MemberExpression*>(&node)) {
+                if (member->object) scanNode(*member->object);
+            } else if (const auto* index =
+                           dynamic_cast<const zplus::ast::IndexExpression*>(&node)) {
+                if (index->object) scanNode(*index->object);
+                if (index->index) scanNode(*index->index);
+            } else if (const auto* array =
+                           dynamic_cast<const zplus::ast::ArrayExpression*>(&node)) {
+                for (const auto& element : array->elements) {
+                    if (element) scanNode(*element);
+                }
+            } else if (const auto* statement =
+                           dynamic_cast<const zplus::ast::ExpressionStatement*>(&node)) {
+                if (statement->expression) scanNode(*statement->expression);
+            } else if (const auto* variable =
+                           dynamic_cast<const zplus::ast::VariableDeclaration*>(&node)) {
+                if (variable->initializer) scanNode(*variable->initializer);
+            } else if (const auto* assignment =
+                           dynamic_cast<const zplus::ast::AssignmentStatement*>(&node)) {
+                if (assignment->target) scanNode(*assignment->target);
+                if (assignment->value) scanNode(*assignment->value);
+            } else if (const auto* blockIf =
+                           dynamic_cast<const zplus::ast::IfStatement*>(&node)) {
+                if (blockIf->condition) scanNode(*blockIf->condition);
+                for (const auto& statement : blockIf->thenBody) {
+                    if (statement) scanNode(*statement);
+                }
+                for (const auto& statement : blockIf->elseBody) {
+                    if (statement) scanNode(*statement);
+                }
+            } else if (const auto* blockReturn =
+                           dynamic_cast<const zplus::ast::ReturnStatement*>(&node)) {
+                if (blockReturn->value) scanNode(*blockReturn->value);
+            }
+        };
+
+    for (const auto& statement : expression.body) {
+        if (statement) scanNode(*statement);
+    }
+
+    enterScope();
+    ++functionDepth_;
+    currentReturnType_ = returnType;
+    currentFunctionName_ = "<lambda>";
+
+    for (std::size_t index = 0;
+         index < expression.captureNames.size(); ++index) {
+        const std::string& captureName = expression.captureNames[index];
+        const Symbol* source = findSymbol(captureName);
+        if (!source || index >= expression.captureBindings.size() ||
+            index >= expression.captureTypes.size()) {
+            continue;
+        }
+        Symbol capture;
+        capture.name = captureName;
+        capture.bindingName = expression.captureBindings[index];
+        capture.originalName = captureName;
+        capture.type = expression.captureTypes[index];
+        capture.isConst = source->isConst;
+        capture.initialized = true;
+        definiteAssignment_[capture.bindingName] = true;
+        declareSymbol(capture);
+    }
+
+    for (std::size_t index = 0; index < expression.parameters.size(); ++index) {
+        const auto& parameter = expression.parameters[index];
+        if (!parameter) continue;
+        parameter->bindingName = createBindingName();
+        Symbol symbol;
+        symbol.name = parameter->name;
+        symbol.bindingName = parameter->bindingName;
+        symbol.originalName = parameter->name;
+        symbol.type = parameterTypes[index];
+        symbol.initialized = true;
+        definiteAssignment_[symbol.bindingName] = true;
+        declareSymbol(symbol);
+    }
+    analyzeBlock(expression.body);
+    exitScope();
+    --functionDepth_;
+    currentReturnType_ = previousReturnType;
+    currentFunctionName_ = previousFunction;
+
+    return Type::function(std::move(parameterTypes), returnType);
+}
+
 
 Type Analyzer::typeOfCall(
     const zplus::ast::CallExpression& expression
@@ -3795,9 +4181,6 @@ Type Analyzer::typeOfCall(
         );
     }
 
-    // --------------------------------------------------------
-    // Evaluate arguments
-    // --------------------------------------------------------
 
     std::vector<Type> argumentTypes;
 
@@ -3888,6 +4271,18 @@ Type Analyzer::typeOfCall(
                 if (parameterCount == 0) break;
                 const Type& expected =
                     builtin->signature.parameters[std::min(i, parameterCount - 1)];
+                if (argumentTypes[i].kind == TypeKind::Unknown &&
+                    expected.kind == TypeKind::Unknown) {
+                    error(expression, builtin->name +
+                        " argument " + std::to_string(i + 1) +
+                        " has unresolved type 'unknown'",
+                        zplus::DiagnosticCategory::Type);
+                    validArguments = false;
+                    continue;
+                }
+                if (expected.kind == TypeKind::Unknown) {
+                    continue;
+                }
                 if (i == 0 && expected.kind == TypeKind::Array &&
                     argumentTypes[i].kind != TypeKind::Array &&
                     argumentTypes[i].kind != TypeKind::Unknown) {
@@ -3930,6 +4325,9 @@ Type Analyzer::typeOfCall(
     }
 
     if (calleeType.kind == TypeKind::Unknown) {
+        error(expression,
+              "call target has unresolved type 'unknown'",
+              zplus::DiagnosticCategory::Type);
         return Type::unknown();
     }
 
@@ -4067,9 +4465,6 @@ Type Analyzer::typeOfCall(
         return Type::unknown();
     }
 
-    // --------------------------------------------------------
-    // Parameter count
-    // --------------------------------------------------------
 
     if (
         argumentTypes.size() >
@@ -4089,9 +4484,6 @@ Type Analyzer::typeOfCall(
         );
     }
 
-    // --------------------------------------------------------
-    // Parameter types
-    // --------------------------------------------------------
 
     const std::size_t count =
         argumentTypes.size() <
@@ -4139,13 +4531,16 @@ Type Analyzer::typeOfCall(
 }
 
 
-// ============================================================
-// Member
-// ============================================================
-
 Type Analyzer::typeOfMember(
     const zplus::ast::MemberExpression& expression
 ) {
+
+    if (expression.pointerAccess) {
+        error(expression,
+              "pointer-member access with '->' is not implemented",
+              zplus::DiagnosticCategory::Type);
+        return Type::unknown();
+    }
 
     if (!expression.object) {
 
@@ -4412,10 +4807,6 @@ Type Analyzer::typeOfMember(
 }
 
 
-// ============================================================
-// Index
-// ============================================================
-
 Type Analyzer::typeOfIndex(
     const zplus::ast::IndexExpression& expression
 ) {
@@ -4489,10 +4880,6 @@ Type Analyzer::typeOfIndex(
 }
 
 
-// ============================================================
-// Array
-// ============================================================
-
 Type Analyzer::typeOfArray(
     const zplus::ast::ArrayExpression& expression
 ) {
@@ -4553,10 +4940,6 @@ Type Analyzer::typeOfArray(
     );
 }
 
-
-// ============================================================
-// Assignment target
-// ============================================================
 
 bool Analyzer::isValidAssignmentTarget(
     const zplus::ast::Expression& target

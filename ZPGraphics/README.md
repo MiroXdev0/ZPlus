@@ -73,16 +73,17 @@ start {
 | `line(window, x1, y1, x2, y2, color, thickness)` | Draws a line. |
 | `rectangle(window, x, y, width, height, color, filled, thickness)` | Draws a filled or outlined rectangle. |
 | `circle(window, x, y, radius, color, filled, thickness)` | Draws a filled or outlined circle. |
+| `ellipse(window, x, y, radiusX, radiusY, color, filled, thickness)` | Draws a filled or outlined ellipse centered at `(x, y)`. Each radius must be 1–8192. |
 | `clear(window)` | Clears recorded drawing commands and redraws the background. |
 | `numberText(value) -> string` | Formats a number for display. |
 
-Colors must use exactly `#RRGGBB`. A new window defaults to black until a background color is set. Drawing commands are collected offscreen; `update` publishes the completed set once, while window exposure and resizing repaint the most recently completed frame. `show` and `run` also publish any pending drawing. This keeps incremental draw calls from exposing a partially rendered frame. Text size is limited to 1–512; line and outline thickness to 1–256. The APIs raise a runtime error for invalid handles, dimensions, sizes, thicknesses, colors, or frame presentation.
+Colors accept `#RRGGBB` or `#RRGGBBAA`; the alpha byte is last and defaults to 255. The Windows renderer alpha-blends translucent drawing commands in submission order. A new window defaults to black until a background color is set. Drawing commands are collected offscreen; `update` publishes the completed set once, while window exposure and resizing repaint the most recently completed frame. `show` and `run` also publish any pending drawing. This keeps incremental draw calls from exposing a partially rendered frame. Text size is limited to 1–512; line and outline thickness to 1–256. The APIs raise a runtime error for invalid handles, dimensions, sizes, thicknesses, colors, or frame presentation.
 
 ### Frame and input state
 
 Call `update(window)` once per loop iteration before reading input. It waits to meet the configured frame interval, publishes the completed drawing pass from the preceding iteration, then processes pending native messages and updates per-window timing and input state. Initial drawing is published on the first `update`, `show`, or `run`. `setTargetFPS(window, fps)` accepts 0–1000; 0 disables frame limiting. Timing uses a monotonic clock; `deltaTimeMs(window)` reports elapsed milliseconds, clamped to 250, and `framesPerSecond(window)` reports the measured integer FPS. The GDI and X11 backends do not provide a portable VSync control; frame pacing uses the target-FPS limiter.
 
-Call `update` once per frame before reading input. `keyDown`, `keyPressed`, and `keyReleased` provide current and per-update keyboard state. The mouse equivalents are `mouseButtonDown`, `mouseButtonPressed`, and `mouseButtonReleased`; `mouseX` and `mouseY` report the latest client position. A focus-loss event clears held keys/buttons and reports them as released. Key codes are platform-native (Win32 virtual keys or X11 key symbols); mouse buttons are 1=left, 2=right, 3=middle.
+Call `update` once per frame before reading input. `keyDown`, `keyPressed`, and `keyReleased` provide current and per-update keyboard state. The mouse equivalents are `mouseButtonDown`, `mouseButtonPressed`, and `mouseButtonReleased`; `mouseX` and `mouseY` report the latest client position. A focus-loss event clears held keys/buttons and reports them as released. Input queries accept the platform key code and a portable alias for common keys: ASCII letters are uppercase, Escape is 27, Enter is 13, and arrows use 37–40 on both Win32 and X11. X11 key events keep their original keysym in event records; key-state queries track both the original code and its portable alias. Mouse buttons are 1=left, 2=right, 3=middle.
 
 Example continuous loop:
 
@@ -120,7 +121,7 @@ start {
 | 10 | Resized | `eventX` / `eventY` give the client width and height. |
 | 11 | MouseWheel | `eventX` / `eventY` give client coordinates; `eventKey` is wheel delta. |
 
-`eventX(window)`, `eventY(window)`, `eventKey(window)`, and `eventText(window)` read the most recently polled or waited event. Key codes are platform-native and are not normalized between Win32 and X11.
+`eventX(window)`, `eventY(window)`, `eventKey(window)`, and `eventText(window)` read the most recently polled or waited event. `eventKey` retains the platform-native code for compatibility; use the portable aliases with `keyDown`, `keyPressed`, and `keyReleased` for common gameplay controls.
 
 The `buttons.zp` example implements a clickable area by checking mouse coordinates. It does not create a native button control or use callbacks.
 
@@ -128,7 +129,7 @@ The `buttons.zp` example implements a clickable area by checking mouse coordinat
 
 ### Geometry helpers
 
-The Z+ module also provides `pointInRectangle(pointX, pointY, x, y, width, height)`, `rectanglesIntersect(firstX, firstY, firstWidth, firstHeight, secondX, secondY, secondWidth, secondHeight)`, `pointInCircle(pointX, pointY, centerX, centerY, radius)`, and `circlesIntersect(firstX, firstY, firstRadius, secondX, secondY, secondRadius)`. Rectangle edges use half-open point containment and strict overlap; circle tests include the perimeter. These are pure Z+ arithmetic functions, not native graphics calls.
+The Z+ module provides `pointInRectangle(pointX, pointY, x, y, width, height)`, `rectanglesIntersect(firstX, firstY, firstWidth, firstHeight, secondX, secondY, secondWidth, secondHeight)`, `pointInCircle(pointX, pointY, centerX, centerY, radius)`, `circlesIntersect(firstX, firstY, firstRadius, secondX, secondY, secondRadius)`, `circleRectangleIntersect(centerX, centerY, radius, x, y, width, height)`, and `lineSegmentsIntersect(firstStartX, firstStartY, firstEndX, firstEndY, secondStartX, secondStartY, secondEndX, secondEndY)`. Circle-rectangle tests use the nearest point on the closed rectangle and include tangency. Segment tests include endpoint touches and collinear overlap, using a scale-aware tolerance around zero cross products. Negative circle radii or rectangle dimensions return `false`. These are pure Z+ arithmetic functions, not native graphics calls.
 
 ## Examples
 
@@ -149,7 +150,7 @@ These are interactive desktop programs. `zp check` validates their source and `z
 - The native backend currently supports integer numeric values; decimal literals and general floating-point operations are not supported.
 - The language runtime has no object values or function references. Handles are numbers, APIs are module functions, and callbacks are unavailable.
 - There are no native buttons, labels, text-input widgets, checkboxes, sliders, panels, layout managers, or callback registration.
-- Minimum/maximum dimensions, fullscreen, VSync, polygons, ellipses, rounded rectangles, opacity, transforms, clipping, rich text styles, alignment, and text measurement are not exposed.
+- Minimum/maximum dimensions, fullscreen, VSync, polygons, rounded rectangles, sprite transforms, clipping, rich text styles, alignment, and text measurement are not exposed. Translucent colors are supported by the Windows renderer; X11 currently renders RGB and ignores alpha.
 - Images/textures, sprites, reusable GUI controls, callbacks, and audio are not implemented.
 - `update` supplies a basic frame limiter, elapsed time, and input state, but there is no separate presentation/batch API or high-resolution delta-time value exposed to Z+.
 - Drawing commands persist until `clear`; callers should clear each frame to avoid retaining old draw operations.

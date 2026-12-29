@@ -1,0 +1,53 @@
+use zp.csv as csv
+use zp.xml as xml
+use zp.binary as binary
+use zp.compression as compression
+use zp.archive as archive
+
+start {
+    let parsed: string = csv.parse("name,note\r\n\"A, B\",\"line 1\nline 2\"", ",")
+    if parsed != "[[\"name\",\"note\"],[\"A, B\",\"line 1\\nline 2\"]]" {
+        say("csv-failed")
+    } else {
+        say("csv-ok")
+    } end if
+    let xmlDoc: string = xml.appendElement(xml.create("root"), "/root", "item", "A & B")
+    if xml.text(xmlDoc, "/root/item") != "A & B" {
+        say("xml-failed")
+    } else {
+        say("xml-ok")
+    } end if
+    let bytes: string = binary.writeInteger("00000000", 0, 4, 305419896, true)
+    if binary.readInteger(bytes, 0, 4, true, false) != 305419896 {
+        say("binary-failed")
+    } else {
+        let inserted: string = binary.insert(bytes, 2, "ff")
+        let removed: string = binary.remove(inserted, 2, 1)
+        let copied: string = binary.copy(removed)
+        let base64: string = binary.toBase64(copied)
+        let restored: string = binary.fromBase64(base64)
+        let floatBytes: string = binary.writeFloat("0000000000000000", 0, 8, 1.25, true)
+        if binary.compare(restored, copied) == 0 {
+            if binary.readFloat(floatBytes, 0, 8, true) == 1.25 {
+                say("binary-ok")
+            } else {
+                say("binary-failed")
+            } end if
+        } else {
+            say("binary-failed")
+        } end if
+    } end if
+    let packed: string = compression.compress("48656c6c6f", "gzip", 6)
+    if compression.decompress(packed, "gzip", 100) != "48656c6c6f" {
+        say("compression-failed")
+    } else {
+        say("compression-ok")
+    } end if
+    archive.add("data-modules-test.zip", "hello.txt", "6869", true)
+    if archive.read("data-modules-test.zip", "hello.txt", 32) != "6869" {
+        say("archive-failed")
+    } else {
+        say("archive-ok")
+    } end if
+    archive.remove("data-modules-test.zip", "hello.txt")
+} stop

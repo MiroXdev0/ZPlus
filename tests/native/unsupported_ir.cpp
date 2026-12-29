@@ -1,6 +1,7 @@
 #include "compiler/backend/native/X64CodeGenerator.hpp"
 #include "compiler/backend/native/ELFWriter.hpp"
 #include "compiler/backend/native/PEWriter.hpp"
+#include "compiler/semantic/Type.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -76,30 +77,64 @@ bool testExecutableFormats(const char* elfOutputPath) {
     return true;
 }
 
-} // namespace
-
-int main(int argc, char** argv) {
-    if (argc > 2 || !testExecutableFormats(argc == 2 ? argv[1] : nullptr)) {
-        return 1;
-    }
-
+bool testInvalidOpcodeIsRejected() {
     zplus::ir::Module module;
     auto& function = module.createFunction("main");
     auto& block = function.createBlock("entry");
-    block.emit(zplus::ir::Instruction("unsupported_native_opcode"));
+    block.emit(zplus::ir::Instruction{});
 
     try {
         (void)zplus::backend::native::generateX64(module, false);
-    }
-    catch (const std::runtime_error& error) {
+    } catch (const std::runtime_error& error) {
         const std::string message = error.what();
-        if (message.find("unsupported_native_opcode") != std::string::npos) {
-            return 0;
+        if (message.find("unknown IR opcode '<invalid>'") != std::string::npos) {
+            return true;
         }
-        std::cerr << "unexpected native backend diagnostic: " << message << '\n';
+        std::cerr << "unexpected invalid opcode diagnostic: " << message << '\n';
+        return false;
+    }
+    std::cerr << "native backend accepted an invalid IR opcode\n";
+    return false;
+}
+
+bool testUnsupportedTypedOpcodeIsRejected() {
+    using zplus::ir::Instruction;
+    using zplus::ir::Opcode;
+    using zplus::ir::Value;
+    using zplus::semantic::Type;
+
+    zplus::ir::Module module;
+    auto& function = module.createFunction("main");
+    function.returnType = Type::voidType();
+    auto& block = function.createBlock("entry");
+    Instruction memberPointer{
+        Opcode::MemberPointer, "%field", {Value{"object"}, Value{"field"}}};
+    memberPointer.resultType = Type::pointer(Type::unknown());
+    memberPointer.resultTypeIsResolved = true;
+    block.emit(std::move(memberPointer));
+    block.emit(Instruction{Opcode::Ret});
+
+    try {
+        (void)zplus::backend::native::generateX64(module, false);
+    } catch (const std::runtime_error& error) {
+        const std::string message = error.what();
+        if (message.find("unsupported IR opcode 'member_ptr'") !=
+            std::string::npos) {
+            return true;
+        }
+        std::cerr << "unexpected typed opcode diagnostic: " << message << '\n';
+        return false;
+    }
+    std::cerr << "native backend accepted an unsupported typed IR opcode\n";
+    return false;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc > 2 || !testExecutableFormats(argc == 2 ? argv[1] : nullptr) ||
+        !testInvalidOpcodeIsRejected() || !testUnsupportedTypedOpcodeIsRejected()) {
         return 1;
     }
-
-    std::cerr << "native backend accepted an unsupported IR opcode\n";
-    return 1;
+    return 0;
 }

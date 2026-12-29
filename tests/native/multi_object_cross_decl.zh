@@ -1,0 +1,6 @@
+start {
+    pub fn phase4Answer(): number {
+    } end fn
+    pub fn phase4Bonus(): number {
+    } end fn
+} stop

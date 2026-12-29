@@ -13,6 +13,7 @@ namespace zplus::graphics {
 namespace {
 
 constexpr wchar_t kWindowClass[] = L"ZPlusGraphicsWindow";
+constexpr DWORD kWindowStyle = WS_OVERLAPPEDWINDOW;
 
 std::wstring toWide(const std::string& value) {
     if (value.empty()) return {};
@@ -29,6 +30,14 @@ COLORREF nativeColor(Color color) {
     return RGB(color.red, color.green, color.blue);
 }
 
+RECT outerWindowBoundsForClientSize(int width, int height) {
+    RECT bounds{0, 0, width, height};
+    if (!AdjustWindowRectEx(&bounds, kWindowStyle, FALSE, 0)) {
+        throw std::runtime_error("cannot calculate native graphics window dimensions");
+    }
+    return bounds;
+}
+
 } // namespace
 
 struct PlatformApplication::Window {
@@ -40,7 +49,7 @@ struct PlatformApplication::Window {
         int height = 0;
     };
 
-    enum class CommandType { Text, Image, Line, Rectangle, Circle };
+    enum class CommandType { Text, Image, Line, Rectangle, Circle, Ellipse };
     struct Command {
         CommandType type;
         std::wstring text;
@@ -112,9 +121,11 @@ int PlatformApplication::createWindow(const std::string& title, int width, int h
     auto window = std::make_unique<Window>();
     auto* raw = window.get();
     const auto wideTitle = toWide(title);
+    const RECT bounds = outerWindowBoundsForClientSize(width, height);
     raw->handle = CreateWindowExW(
-        0, kWindowClass, wideTitle.c_str(), WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT, width, height, nullptr, nullptr,
+        0, kWindowClass, wideTitle.c_str(), kWindowStyle,
+        CW_USEDEFAULT, CW_USEDEFAULT, bounds.right - bounds.left,
+        bounds.bottom - bounds.top, nullptr, nullptr,
         GetModuleHandleW(nullptr), raw);
     if (!raw->handle) throw std::runtime_error("cannot create native graphics window");
     windows_.push_back(std::move(window));
@@ -135,7 +146,9 @@ void PlatformApplication::setPosition(int id, int x, int y) {
 }
 
 void PlatformApplication::resize(int id, int width, int height) {
-    if (!SetWindowPos(getOpen(id).handle, nullptr, 0, 0, width, height,
+    const RECT bounds = outerWindowBoundsForClientSize(width, height);
+    if (!SetWindowPos(getOpen(id).handle, nullptr, 0, 0,
+                      bounds.right - bounds.left, bounds.bottom - bounds.top,
                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)) {
         throw std::runtime_error("cannot resize window");
     }
@@ -172,7 +185,9 @@ bool PlatformApplication::isOpen(int id) {
 
 void PlatformApplication::close(int id) {
     auto& window = get(id);
-    if (window.handle && IsWindow(window.handle)) DestroyWindow(window.handle);
+    if (window.handle && IsWindow(window.handle)) {
+        SendMessageW(window.handle, WM_CLOSE, 0, 0);
+    }
 }
 
 void PlatformApplication::drawText(
@@ -222,6 +237,15 @@ void PlatformApplication::drawCircle(
 ) {
     auto& window = getOpen(id);
     window.commands.push_back({Window::CommandType::Circle, {}, x, y, radius, 0,
+                               thickness, filled, 16, color});
+    window.frameDirty = true;
+}
+
+void PlatformApplication::drawEllipse(
+    int id, int x, int y, int radiusX, int radiusY, Color color, bool filled, int thickness
+) {
+    auto& window = getOpen(id);
+    window.commands.push_back({Window::CommandType::Ellipse, {}, x, y, radiusX, radiusY,
                                thickness, filled, 16, color});
     window.frameDirty = true;
 }
@@ -359,6 +383,71 @@ bool PlatformApplication::render(Window& window, HDC dc, bool completed) {
 
     for (const auto& command : commands) {
         const COLORREF color = nativeColor(command.color);
+        if (command.color.alpha != 255) {
+            Gdiplus::Graphics graphics(dc);
+            graphics.SetSmoothingMode(Gdiplus::SmoothingModeNone);
+            const Gdiplus::Color alphaColor(command.color.alpha, command.color.red,
+                                             command.color.green, command.color.blue);
+            Gdiplus::SolidBrush alphaBrush(alphaColor);
+            Gdiplus::Pen alphaPen(alphaColor, static_cast<Gdiplus::REAL>(command.thickness));
+            Gdiplus::Status status = Gdiplus::Ok;
+            switch (command.type) {
+                case Window::CommandType::Text: {
+                    Gdiplus::FontFamily family(L"Segoe UI");
+                    Gdiplus::Font font(&family, static_cast<Gdiplus::REAL>(command.fontSize),
+                                       Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+                    const Gdiplus::REAL textWidth = bounds.right > command.x1
+                        ? static_cast<Gdiplus::REAL>(bounds.right - command.x1) : 0.0f;
+                    const Gdiplus::REAL textHeight = bounds.bottom > command.y1
+                        ? static_cast<Gdiplus::REAL>(bounds.bottom - command.y1) : 0.0f;
+                    const Gdiplus::RectF text(
+                        static_cast<Gdiplus::REAL>(command.x1),
+                        static_cast<Gdiplus::REAL>(command.y1),
+                        textWidth, textHeight);
+                    status = graphics.DrawString(command.text.c_str(),
+                        static_cast<INT>(command.text.size()), &font, text, nullptr, &alphaBrush);
+                    break;
+                }
+                case Window::CommandType::Image: {
+                    Gdiplus::Image image(command.text.c_str());
+                    if (image.GetLastStatus() != Gdiplus::Ok) return false;
+                    status = graphics.DrawImage(&image, command.x1, command.y1,
+                                                command.x2, command.y2);
+                    break;
+                }
+                case Window::CommandType::Line:
+                    status = graphics.DrawLine(&alphaPen, command.x1, command.y1,
+                                               command.x2, command.y2);
+                    break;
+                case Window::CommandType::Rectangle:
+                    status = command.filled
+                        ? graphics.FillRectangle(&alphaBrush, command.x1, command.y1,
+                                                 command.x2, command.y2)
+                        : graphics.DrawRectangle(&alphaPen, command.x1, command.y1,
+                                                 command.x2, command.y2);
+                    break;
+                case Window::CommandType::Circle:
+                    status = command.filled
+                        ? graphics.FillEllipse(&alphaBrush, command.x1 - command.x2,
+                                               command.y1 - command.x2,
+                                               command.x2 * 2, command.x2 * 2)
+                        : graphics.DrawEllipse(&alphaPen, command.x1 - command.x2,
+                                               command.y1 - command.x2,
+                                               command.x2 * 2, command.x2 * 2);
+                    break;
+                case Window::CommandType::Ellipse:
+                    status = command.filled
+                        ? graphics.FillEllipse(&alphaBrush, command.x1 - command.x2,
+                                               command.y1 - command.y2,
+                                               command.x2 * 2, command.y2 * 2)
+                        : graphics.DrawEllipse(&alphaPen, command.x1 - command.x2,
+                                               command.y1 - command.y2,
+                                               command.x2 * 2, command.y2 * 2);
+                    break;
+            }
+            if (status != Gdiplus::Ok) return false;
+            continue;
+        }
         const int penStyle = command.filled ? PS_NULL : PS_SOLID;
         HPEN pen = CreatePen(penStyle, command.thickness, color);
         if (!pen) return false;
@@ -434,6 +523,10 @@ bool PlatformApplication::render(Window& window, HDC dc, bool completed) {
             case Window::CommandType::Circle:
                 succeeded = Ellipse(dc, command.x1 - command.x2, command.y1 - command.x2,
                                     command.x1 + command.x2, command.y1 + command.x2) != 0;
+                break;
+            case Window::CommandType::Ellipse:
+                succeeded = Ellipse(dc, command.x1 - command.x2, command.y1 - command.y2,
+                                    command.x1 + command.x2, command.y1 + command.y2) != 0;
                 break;
         }
         SelectObject(dc, oldPen);

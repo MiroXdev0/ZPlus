@@ -250,13 +250,28 @@ bool moveFile(const std::string& source, const std::string& destination, bool ov
     const auto from = checkedPath(source, "move source");
     const auto to = checkedPath(destination, "move destination");
     std::error_code error;
-    if (overwrite && std::filesystem::exists(to, error)) {
-        if (error) throw std::filesystem::filesystem_error("inspect move destination failed", to, error);
-        std::filesystem::remove(to, error);
-        if (error) throw std::filesystem::filesystem_error("replace move destination failed", to, error);
+    const bool destinationExists = std::filesystem::exists(to, error);
+    if (error) {
+        throw std::filesystem::filesystem_error(
+            "inspect move destination failed", to, error);
     }
+    if (!overwrite && destinationExists) {
+        throw std::filesystem::filesystem_error(
+            "move file failed", from, to,
+            std::make_error_code(std::errc::file_exists));
+    }
+#ifdef _WIN32
+    const DWORD flags = overwrite ? MOVEFILE_REPLACE_EXISTING : 0;
+    if (!MoveFileExW(from.c_str(), to.c_str(), flags)) {
+        const DWORD nativeError = GetLastError();
+        throw std::filesystem::filesystem_error(
+            "move file failed", from, to,
+            std::error_code(static_cast<int>(nativeError), std::system_category()));
+    }
+#else
     std::filesystem::rename(from, to, error);
     if (error) throw std::filesystem::filesystem_error("move file failed", from, to, error);
+#endif
     return true;
 }
 

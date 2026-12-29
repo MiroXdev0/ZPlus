@@ -259,18 +259,7 @@ write_invalid("uninitialized field access" [=[
     let item: Required
     say(item.value)
 ]=])
-execute_process(
-    COMMAND "${ZP}" run main.zp
-    WORKING_DIRECTORY "${WORK_DIR}/uninitialized field access"
-    RESULT_VARIABLE runtime_status
-    OUTPUT_VARIABLE runtime_output
-    ERROR_VARIABLE runtime_error
-    TIMEOUT 20
-)
-if(runtime_status EQUAL 0 OR
-   NOT "${runtime_output}${runtime_error}" MATCHES "member access requires a struct value")
-    message(FATAL_ERROR "uninitialized struct access was not rejected safely\n${runtime_output}${runtime_error}")
-endif()
+check_failure("uninitialized field access" "variable 'item' is used before it has been initialized")
 set(uninitialized_native "${WORK_DIR}/uninitialized field access/uninitialized-native.exe")
 execute_process(
     COMMAND "${ZP}" build main.zp -o "${uninitialized_native}"
@@ -280,20 +269,9 @@ execute_process(
     ERROR_VARIABLE native_build_error
     TIMEOUT 30
 )
-if(NOT native_build_status EQUAL 0)
-    message(FATAL_ERROR "uninitialized struct native fixture failed to build\n${native_build_output}${native_build_error}")
-endif()
-execute_process(
-    COMMAND "${uninitialized_native}"
-    WORKING_DIRECTORY "${WORK_DIR}/uninitialized field access"
-    RESULT_VARIABLE native_runtime_status
-    OUTPUT_VARIABLE native_runtime_output
-    ERROR_VARIABLE native_runtime_error
-    TIMEOUT 20
-)
-if(native_runtime_status EQUAL 0 OR
-   NOT "${native_runtime_output}${native_runtime_error}" MATCHES "struct")
-    message(FATAL_ERROR "native uninitialized struct access did not fail safely\n${native_runtime_output}${native_runtime_error}")
+if(native_build_status EQUAL 0 OR
+   NOT "${native_build_output}${native_build_error}" MATCHES "variable 'item' is used before it has been initialized")
+    message(FATAL_ERROR "uninitialized struct native fixture was not rejected safely\n${native_build_output}${native_build_error}")
 endif()
 
 write_invalid("wrong constructor type" [=[

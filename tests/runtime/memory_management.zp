@@ -1,11 +1,31 @@
 use zp.memory.management
+use zp.string as text
 use "modules/memory_values.zh" as values
 
 start {
 
+struct CycleNode {
+    children: CycleNode[]
+} end struct
+
+struct Inventory {
+    labels: string[]
+} end struct
+
 fn collectWhileActive(items: number[][]): number {
     memory.collect()
     return items[1][0]
+} end fn
+
+fn createCycle(): number {
+    let children: CycleNode[] = []
+    let node = CycleNode(children)
+    push(children, node)
+    return 0
+} end fn
+
+fn splitLarge(): string[] {
+    return text.split(text.repeat("p,", 1500) + "p", ",")
 } end fn
 
 fn allocateRepeatedly(count: number): number {
@@ -38,4 +58,18 @@ fn allocateRepeatedly(count: number): number {
     memory.collect()
     say(memory.heapObjects() < beforeCollect)
     say(length(nested))
+
+    let cycleBaseline: number = memory.heapObjects()
+    createCycle()
+    say(memory.heapObjects() >= cycleBaseline + 2)
+    memory.collect()
+    say(memory.heapObjects() == cycleBaseline)
+
+    let inventory = Inventory(["first", "second"])
+    memory.collect()
+    say(inventory.labels[1])
+    let parts: string[] = splitLarge()
+    memory.collect()
+    say(length(parts))
+    say(parts[0] + ":" + parts[1500])
 } stop

@@ -8,8 +8,10 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -36,32 +38,32 @@ bool isReference(const Value& value) {
 }
 
 bool isUseOperand(const Instruction& instruction, std::size_t index) {
-    const std::string& opcode = instruction.opcode;
-    if (opcode == "store") return index == 1;
-    if (opcode.ends_with("_assign")) return index < 2;
-    if (opcode == "pre_inc" || opcode == "post_inc" ||
-        opcode == "pre_dec" || opcode == "post_dec" ||
-        opcode == "dec") {
+    const Opcode opcode = instruction.opcode();
+    if (opcode == Opcode::Store) return index == 1;
+    if (isCompoundAssignmentOpcode(opcode)) return index < 2;
+    if (opcode == Opcode::PreInc || opcode == Opcode::PostInc ||
+        opcode == Opcode::PreDec || opcode == Opcode::PostDec ||
+        opcode == Opcode::Dec) {
         return index == 0;
     }
-    if (opcode == "alloc" || opcode == "freeze" ||
-        opcode == "param" || opcode == "scope_push" ||
-        opcode == "scope_pop" || opcode == "try_push" ||
-        opcode == "try_pop" || opcode == "br") {
+    if (opcode == Opcode::Alloc || opcode == Opcode::Freeze ||
+        opcode == Opcode::Param || opcode == Opcode::ScopePush ||
+        opcode == Opcode::ScopePop || opcode == Opcode::TryPush ||
+        opcode == Opcode::TryPop || opcode == Opcode::Branch) {
         return false;
     }
-    if (opcode == "condbr") return index == 0;
-    if (opcode == "switch") {
+    if (opcode == Opcode::ConditionalBranch) return index == 0;
+    if (opcode == Opcode::Switch) {
         return index == 0 ||
             (index > 0 && index + 1 < instruction.operands.size() &&
              index % 2 == 1);
     }
-    if (opcode == "call" || opcode == "defer_push") return index > 0;
-    if (opcode == "struct_new") return index > 0;
-    if (opcode == "member" || opcode == "member_ptr" || opcode == "is") {
+    if (opcode == Opcode::Call || opcode == Opcode::DeferPush) return index > 0;
+    if (opcode == Opcode::StructNew) return index > 0;
+    if (opcode == Opcode::Member || opcode == Opcode::MemberPointer || opcode == Opcode::Is) {
         return index == 0;
     }
-    if (opcode == "member_store") return index == 0 || index == 2;
+    if (opcode == Opcode::MemberStore) return index == 0 || index == 2;
     return true;
 }
 
@@ -122,7 +124,7 @@ TypeFacts collectTypeFacts(const Function& function) {
     }
     for (const BasicBlock& block : function.blocks) {
         for (const Instruction& instruction : block.instructions) {
-            if (instruction.opcode == "alloc" &&
+            if (instruction.opcode() == Opcode::Alloc &&
                 !instruction.operands.empty() &&
                 instruction.operands.front().type.kind != TypeKind::Unknown) {
                 types.insert_or_assign(
@@ -191,7 +193,7 @@ void rewriteUses(
 
 bool replaceWithMove(Instruction& instruction, Value value) {
     if (!instruction.hasResult()) return false;
-    instruction.opcode = "mov";
+    instruction.setOpcode(Opcode::Move);
     instruction.operands.clear();
     instruction.operands.push_back(std::move(value));
     instruction.comment.clear();
@@ -202,7 +204,7 @@ bool foldInstruction(
     Instruction& instruction,
     const TypeFacts& types
 ) {
-    if (instruction.opcode == "select" &&
+    if (instruction.opcode() == Opcode::Select &&
         instruction.operands.size() == 3) {
         bool condition = false;
         if (isBoolean(instruction.operands[0], condition)) {
@@ -212,7 +214,7 @@ bool foldInstruction(
         }
     }
 
-    if (instruction.opcode == "not" &&
+    if (instruction.opcode() == Opcode::Not &&
         instruction.operands.size() == 1) {
         bool operand = false;
         if (isBoolean(instruction.operands.front(), operand)) {
@@ -220,22 +222,22 @@ bool foldInstruction(
         }
     }
 
-    if ((instruction.opcode == "neg" ||
-         instruction.opcode == "pos") &&
+    if ((instruction.opcode() == Opcode::Neg ||
+         instruction.opcode() == Opcode::Pos) &&
         instruction.operands.size() == 1 &&
         instruction.resultType.kind == TypeKind::Number) {
         double operand = 0.0;
         if (isNumber(instruction.operands.front(), operand) &&
             std::isfinite(operand)) {
             const double result =
-                instruction.opcode == "neg" ? -operand : operand;
+                instruction.opcode() == Opcode::Neg ? -operand : operand;
             if (std::isfinite(result)) {
                 return replaceWithMove(instruction, makeNumber(result));
             }
         }
     }
 
-    if (instruction.opcode == "and" || instruction.opcode == "or") {
+    if (instruction.opcode() == Opcode::And || instruction.opcode() == Opcode::Or) {
         if (instruction.operands.size() != 2 ||
             instruction.resultType.kind != TypeKind::Boolean) {
             return false;
@@ -246,16 +248,16 @@ bool foldInstruction(
             isBoolean(instruction.operands[1], right)) {
             return replaceWithMove(
                 instruction,
-                makeBoolean(instruction.opcode == "and"
+                makeBoolean(instruction.opcode() == Opcode::And
                     ? left && right
                     : left || right));
         }
     }
 
     if (instruction.operands.size() != 2) return false;
-    const std::string& opcode = instruction.opcode;
-    if (opcode == "add" || opcode == "sub" ||
-        opcode == "mul" || opcode == "div") {
+    const Opcode opcode = instruction.opcode();
+    if (opcode == Opcode::Add || opcode == Opcode::Sub ||
+        opcode == Opcode::Mul || opcode == Opcode::Div) {
         if (instruction.resultType.kind != TypeKind::Number ||
             !operandsAreNumbers(instruction, types)) {
             return false;
@@ -265,19 +267,19 @@ bool foldInstruction(
         if (!isNumber(instruction.operands[0], left) ||
             !isNumber(instruction.operands[1], right) ||
             !std::isfinite(left) || !std::isfinite(right) ||
-            (opcode == "div" && right == 0.0)) {
+            (opcode == Opcode::Div && right == 0.0)) {
             return false;
         }
         double result = 0.0;
-        if (opcode == "add") result = left + right;
-        else if (opcode == "sub") result = left - right;
-        else if (opcode == "mul") result = left * right;
+        if (opcode == Opcode::Add) result = left + right;
+        else if (opcode == Opcode::Sub) result = left - right;
+        else if (opcode == Opcode::Mul) result = left * right;
         else result = left / right;
         if (!std::isfinite(result)) return false;
         return replaceWithMove(instruction, makeNumber(result));
     }
 
-    if (opcode.starts_with("cmp_") &&
+    if (isComparisonOpcode(opcode) &&
         instruction.resultType.kind == TypeKind::Boolean &&
         operandsAreNumbers(instruction, types)) {
         double left = 0.0;
@@ -288,12 +290,12 @@ bool foldInstruction(
             return false;
         }
         bool result = false;
-        if (opcode == "cmp_eq") result = left == right;
-        else if (opcode == "cmp_ne") result = left != right;
-        else if (opcode == "cmp_lt") result = left < right;
-        else if (opcode == "cmp_le") result = left <= right;
-        else if (opcode == "cmp_gt") result = left > right;
-        else if (opcode == "cmp_ge") result = left >= right;
+        if (opcode == Opcode::CmpEq) result = left == right;
+        else if (opcode == Opcode::CmpNe) result = left != right;
+        else if (opcode == Opcode::CmpLt) result = left < right;
+        else if (opcode == Opcode::CmpLe) result = left <= right;
+        else if (opcode == Opcode::CmpGt) result = left > right;
+        else if (opcode == Opcode::CmpGe) result = left >= right;
         else return false;
         return replaceWithMove(instruction, makeBoolean(result));
     }
@@ -307,9 +309,9 @@ bool isPureNumericExpression(
 ) {
     return instruction.hasResult() &&
         instruction.resultType.kind == TypeKind::Number &&
-        (instruction.opcode == "add" ||
-         instruction.opcode == "sub" ||
-         instruction.opcode == "mul") &&
+        (instruction.opcode() == Opcode::Add ||
+         instruction.opcode() == Opcode::Sub ||
+         instruction.opcode() == Opcode::Mul) &&
         operandsAreNumbers(instruction, types);
 }
 
@@ -318,27 +320,27 @@ bool isSafeToDiscard(
     const TypeFacts& types
 ) {
     if (!instruction.hasResult()) return false;
-    const std::string& opcode = instruction.opcode;
-    if (opcode == "mov" || opcode == "pos" || opcode == "neg") {
+    const Opcode opcode = instruction.opcode();
+    if (opcode == Opcode::Move || opcode == Opcode::Pos || opcode == Opcode::Neg) {
         return instruction.resultType.kind != TypeKind::Unknown;
     }
-    if ((opcode == "add" || opcode == "sub" || opcode == "mul") &&
+    if ((opcode == Opcode::Add || opcode == Opcode::Sub || opcode == Opcode::Mul) &&
         isPureNumericExpression(instruction, types)) {
         return true;
     }
-    if ((opcode == "and" || opcode == "or") &&
+    if ((opcode == Opcode::And || opcode == Opcode::Or) &&
         instruction.resultType.kind == TypeKind::Boolean &&
         instruction.operands.size() == 2 &&
         valueType(instruction.operands[0], types) == TypeKind::Boolean &&
         valueType(instruction.operands[1], types) == TypeKind::Boolean) {
         return true;
     }
-    if (opcode == "not" && instruction.resultType.kind == TypeKind::Boolean &&
+    if (opcode == Opcode::Not && instruction.resultType.kind == TypeKind::Boolean &&
         instruction.operands.size() == 1 &&
         valueType(instruction.operands.front(), types) == TypeKind::Boolean) {
         return true;
     }
-    if (opcode.starts_with("cmp_") &&
+    if (isComparisonOpcode(opcode) &&
         instruction.resultType.kind == TypeKind::Boolean &&
         operandsAreNumbers(instruction, types)) {
         return true;
@@ -390,14 +392,14 @@ std::size_t eliminateUnreachableBlocksUnchecked(Module& module) {
             if (!reachable.insert(index).second) continue;
             const BasicBlock& block = function.blocks[index];
             const Instruction* last = block.lastInstruction();
-            if (last && last->opcode == "br" &&
+            if (last && last->opcode() == Opcode::Branch &&
                 last->operands.size() == 1) {
                 addTarget(last->operands.front());
-            } else if (last && last->opcode == "condbr" &&
+            } else if (last && last->opcode() == Opcode::ConditionalBranch &&
                        last->operands.size() == 3) {
                 addTarget(last->operands[1]);
                 addTarget(last->operands[2]);
-            } else if (last && last->opcode == "switch" &&
+            } else if (last && last->opcode() == Opcode::Switch &&
                        last->operands.size() >= 2 &&
                        last->operands.size() % 2 == 0) {
                 for (std::size_t targetIndex = 2;
@@ -406,13 +408,13 @@ std::size_t eliminateUnreachableBlocksUnchecked(Module& module) {
                     addTarget(last->operands[targetIndex]);
                 }
                 addTarget(last->operands.back());
-            } else if ((!last || (last->opcode != "ret" &&
-                                  last->opcode != "throw")) &&
+            } else if ((!last || (last->opcode() != Opcode::Ret &&
+                                  last->opcode() != Opcode::Throw)) &&
                        index + 1 < function.blocks.size()) {
                 worklist.push_back(index + 1);
             }
             for (const Instruction& instruction : block.instructions) {
-                if (instruction.opcode == "try_push" &&
+                if (instruction.opcode() == Opcode::TryPush &&
                     !instruction.operands.empty()) {
                     addTarget(instruction.operands.front());
                 }
@@ -467,7 +469,7 @@ static std::size_t propagateConstantsUnchecked(Module& module) {
                 if (instruction.hasResult()) {
                     constants.erase(instruction.result);
                 }
-                if (instruction.opcode == "mov" &&
+                if (instruction.opcode() == Opcode::Move &&
                     instruction.operands.size() == 1 &&
                     instruction.hasResult() &&
                     instruction.resultType.kind != TypeKind::Unknown) {
@@ -502,13 +504,13 @@ static std::size_t foldConstantsUnchecked(Module& module) {
         for (BasicBlock& block : function.blocks) {
             for (Instruction& instruction : block.instructions) {
                 if (foldInstruction(instruction, types)) ++folded;
-                if (instruction.opcode == "condbr" &&
+                if (instruction.opcode() == Opcode::ConditionalBranch &&
                     instruction.operands.size() == 3) {
                     bool condition = false;
                     if (isBoolean(instruction.operands[0], condition)) {
                         Value target =
                             instruction.operands[condition ? 1 : 2];
-                        instruction.opcode = "br";
+                        instruction.setOpcode(Opcode::Branch);
                         instruction.operands.assign(1, std::move(target));
                         ++folded;
                     }
@@ -531,7 +533,7 @@ static std::size_t simplifyAlgebraicUnchecked(Module& module) {
         const TypeFacts types = collectTypeFacts(function);
         for (BasicBlock& block : function.blocks) {
             for (Instruction& instruction : block.instructions) {
-                if (instruction.opcode == "pos" &&
+                if (instruction.opcode() == Opcode::Pos &&
                     instruction.operands.size() == 1 &&
                     instruction.resultType.kind == TypeKind::Number &&
                     valueType(instruction.operands.front(), types) ==
@@ -560,7 +562,13 @@ static std::size_t eliminateCommonSubexpressionsUnchecked(Module& module) {
              blockIndex < function.blocks.size();
              ++blockIndex) {
             BasicBlock& block = function.blocks[blockIndex];
-            std::unordered_map<std::string, std::string> expressions;
+            using ExpressionKey = std::tuple<
+                Opcode,
+                Value::Kind,
+                std::string,
+                Value::Kind,
+                std::string>;
+            std::map<ExpressionKey, std::string> expressions;
             std::unordered_map<std::string, Value> aliases;
             for (std::size_t instructionIndex = 0;
                  instructionIndex < block.instructions.size();
@@ -573,13 +581,13 @@ static std::size_t eliminateCommonSubexpressionsUnchecked(Module& module) {
                     analysis.blocks[blockIndex].instructions[instructionIndex],
                     aliases,
                     ignored);
-                if (instruction.opcode == "call" ||
-                    instruction.opcode == "store" ||
-                    instruction.opcode.ends_with("_assign") ||
-                    instruction.opcode == "scope_pop" ||
-                    instruction.opcode == "throw" ||
-                    instruction.opcode == "index_store" ||
-                    instruction.opcode == "member_store") {
+                if (instruction.opcode() == Opcode::Call ||
+                    instruction.opcode() == Opcode::Store ||
+                    isCompoundAssignmentOpcode(instruction.opcode()) ||
+                    instruction.opcode() == Opcode::ScopePop ||
+                    instruction.opcode() == Opcode::Throw ||
+                    instruction.opcode() == Opcode::IndexStore ||
+                    instruction.opcode() == Opcode::MemberStore) {
                     expressions.clear();
                 }
                 if (analysis.blocks[blockIndex]
@@ -600,21 +608,19 @@ static std::size_t eliminateCommonSubexpressionsUnchecked(Module& module) {
                     !pureOperand(instruction.operands[1])) {
                     continue;
                 }
-                const std::string key =
-                    instruction.opcode + "\x1f" +
-                    std::to_string(static_cast<int>(
-                        instruction.operands[0].kind)) + "\x1f" +
-                    instruction.operands[0].name + "\x1f" +
-                    std::to_string(static_cast<int>(
-                        instruction.operands[1].kind)) + "\x1f" +
-                    instruction.operands[1].name;
+                const ExpressionKey key{
+                    instruction.opcode(),
+                    instruction.operands[0].kind,
+                    instruction.operands[0].name,
+                    instruction.operands[1].kind,
+                    instruction.operands[1].name};
                 if (const auto found = expressions.find(key);
                     found != expressions.end()) {
                     Value alias{found->second, Value::Kind::Unknown};
                     alias.type = instruction.resultType;
                     aliases.insert_or_assign(
                         instruction.result, std::move(alias));
-                    instruction.opcode.clear();
+                    instruction.markRemoved();
                     ++eliminated;
                 } else {
                     expressions.emplace(key, instruction.result);
@@ -625,7 +631,7 @@ static std::size_t eliminateCommonSubexpressionsUnchecked(Module& module) {
                     block.instructions.begin(),
                     block.instructions.end(),
                     [](const Instruction& instruction) {
-                        return instruction.opcode.empty();
+                        return instruction.isEmpty();
                     }),
                 block.instructions.end());
         }
@@ -687,11 +693,11 @@ static std::size_t simplifyControlFlowUnchecked(Module& module) {
     for (Function& function : module.functions) {
         for (BasicBlock& block : function.blocks) {
             Instruction* last = block.lastInstruction();
-            if (last && last->opcode == "condbr" &&
+            if (last && last->opcode() == Opcode::ConditionalBranch &&
                 last->operands.size() == 3 &&
                 last->operands[1].name == last->operands[2].name) {
                 Value target = last->operands[1];
-                last->opcode = "br";
+                last->setOpcode(Opcode::Branch);
                 last->operands.assign(1, std::move(target));
                 ++simplified;
             }
@@ -714,23 +720,23 @@ static bool inlineCandidate(const Function& function) {
     }
     const Instruction* last =
         function.blocks.front().lastInstruction();
-    if (!last || last->opcode != "ret") return false;
+    if (!last || last->opcode() != Opcode::Ret) return false;
     for (const Instruction& instruction : function.blocks.front().instructions) {
         if (instruction.hasResult() &&
             instruction.result.starts_with('%')) {
             return false;
         }
-        const std::string& opcode = instruction.opcode;
-        if (opcode == "call" || opcode == "defer_push" ||
-            opcode == "throw" || opcode == "try_push" ||
-            opcode == "try_pop" || opcode == "alloc" ||
-            opcode == "store" || opcode == "scope_push" ||
-            opcode == "scope_pop" || opcode == "br" ||
-            opcode == "condbr" || opcode == "switch" ||
-            opcode == "array" || opcode == "index" ||
-            opcode == "index_store" || opcode == "member" ||
-            opcode == "member_store" || opcode == "struct_new" ||
-            opcode == "is") {
+        const Opcode opcode = instruction.opcode();
+        if (opcode == Opcode::Call || opcode == Opcode::DeferPush ||
+            opcode == Opcode::Throw || opcode == Opcode::TryPush ||
+            opcode == Opcode::TryPop || opcode == Opcode::Alloc ||
+            opcode == Opcode::Store || opcode == Opcode::ScopePush ||
+            opcode == Opcode::ScopePop || opcode == Opcode::Branch ||
+            opcode == Opcode::ConditionalBranch || opcode == Opcode::Switch ||
+            opcode == Opcode::Array || opcode == Opcode::Index ||
+            opcode == Opcode::IndexStore || opcode == Opcode::Member ||
+            opcode == Opcode::MemberStore || opcode == Opcode::StructNew ||
+            opcode == Opcode::Is) {
             if (&instruction != last) return false;
         }
     }
@@ -745,7 +751,7 @@ static std::size_t inlineSmallFunctionsUnchecked(Module& module) {
             replacement.reserve(block.instructions.size());
             bool changedBlock = false;
             for (const Instruction& instruction : block.instructions) {
-                if (instruction.opcode != "call" ||
+                if (instruction.opcode() != Opcode::Call ||
                     instruction.operands.empty() ||
                     instruction.operands[0].name == caller.name) {
                     replacement.push_back(instruction);
@@ -770,7 +776,7 @@ static std::size_t inlineSmallFunctionsUnchecked(Module& module) {
                 }
                 for (const Instruction& source :
                      callee->blocks.front().instructions) {
-                    if (source.opcode == "ret") {
+                    if (source.opcode() == Opcode::Ret) {
                         if (!instruction.result.empty() &&
                             !source.operands.empty()) {
                             Value returned = source.operands.front();
@@ -780,7 +786,7 @@ static std::size_t inlineSmallFunctionsUnchecked(Module& module) {
                                 returned = substitution->second;
                             }
                             Instruction mov(
-                                "mov",
+                                Opcode::Move,
                                 instruction.result,
                                 {std::move(returned)});
                             mov.resultType = instruction.resultType;

@@ -1,0 +1,27 @@
+use zp.graphics
+
+start {
+pub fn drawTitle(window: number, bestScore: number) {
+    graphics.text(window, "Z+ DASH", 340, 165, "#F3F8FF", 54)
+    graphics.text(window, "A tiny rhythm-platform runner built with Z+", 250, 215, "#8FA9D0", 19)
+    graphics.rectangle(window, 350, 270, 260, 58, "#173B58", true, 1)
+    graphics.rectangle(window, 350, 270, 260, 58, "#35D7FF", false, 3)
+    graphics.text(window, "PRESS SPACE TO PLAY", 375, 307, "#E8FBFF", 18)
+    graphics.text(window, "Best: " + graphics.numberText(bestScore), 420, 365, "#B8C9E8", 17)
+    graphics.text(window, "SPACE / LEFT CLICK = JUMP     ESC = QUIT", 260, 490, "#7188B2", 15)
+} end fn
+
+pub fn drawGameHud(window: number, score: number, bestScore: number, speed: number) {
+    graphics.text(window, "SCORE " + graphics.numberText(score), 24, 34, "#F3F8FF", 20)
+    graphics.text(window, "BEST " + graphics.numberText(bestScore), 24, 60, "#8FA9D0", 15)
+    graphics.text(window, "SPEED " + graphics.numberText(speed), 820, 34, "#35D7FF", 17)
+} end fn
+
+pub fn drawGameOver(window: number, score: number) {
+    graphics.rectangle(window, 235, 170, 490, 180, "#101B34", true, 1)
+    graphics.rectangle(window, 235, 170, 490, 180, "#FF4F8B", false, 3)
+    graphics.text(window, "LEVEL FAILED", 355, 220, "#FF78A5", 36)
+    graphics.text(window, "Score: " + graphics.numberText(score), 390, 260, "#F3F8FF", 21)
+    graphics.text(window, "SPACE / CLICK / R TO RESTART", 300, 310, "#B8C9E8", 18)
+} end fn
+} stop

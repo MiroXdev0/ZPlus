@@ -6,6 +6,46 @@ pub fn e(): number {
     return __zstdlib_math_e()
 } end fn
 
+pub fn clamp(value: number, lower: number, upper: number): number {
+    if lower > upper {
+        throw "clamp lower bound must not exceed upper bound"
+    } end if
+    if value < lower {
+        return lower
+    } end if
+    if value > upper {
+        return upper
+    } end if
+    return value
+} end fn
+
+pub fn lerp(fromValue: number, toValue: number, amount: number): number {
+    return fromValue + (toValue - fromValue) * amount
+} end fn
+
+pub fn inverseLerp(fromValue: number, toValue: number, value: number): number {
+    if fromValue == toValue {
+        throw "inverseLerp endpoints must differ"
+    } end if
+    return (value - fromValue) / (toValue - fromValue)
+} end fn
+
+pub fn mapRange(value: number, inputFrom: number, inputTo: number, outputFrom: number, outputTo: number): number {
+    if inputFrom == inputTo {
+        throw "mapRange input endpoints must differ"
+    } end if
+    let amount: number = (value - inputFrom) / (inputTo - inputFrom)
+    return outputFrom + (outputTo - outputFrom) * amount
+} end fn
+
+pub fn radians(angleDegrees: number): number {
+    return angleDegrees * __zstdlib_math_pi() / 180
+} end fn
+
+pub fn degrees(radiansValue: number): number {
+    return radiansValue * 180 / __zstdlib_math_pi()
+} end fn
+
 pub fn sqrt(value: number): number {
     return __zstdlib_math_sqrt(value)
 } end fn

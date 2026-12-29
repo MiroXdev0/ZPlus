@@ -1,0 +1,5 @@
+start {
+    let value: number = 1
+    let pointer: number* = &value
+    say(*pointer)
+} stop

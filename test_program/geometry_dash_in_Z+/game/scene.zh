@@ -1,0 +1,225 @@
+use zp.graphics
+use zp.math
+use "levels.zh" as levels
+
+start {
+    pub fn background(window: number, scroll: number, tick: number, theme: number) {
+        let color: string = levels.accent(theme)
+        let sky: string = "#070B18"
+        let mid: string = "#0B1429"
+        let city: string = "#101C35"
+        if theme == 0 { sky = "#07101E" mid = "#0B1830" city = "#102442" } else if theme == 1 { sky = "#110A1E" mid = "#1A1030" city = "#261541" } else if theme == 2 { sky = "#06161C" mid = "#0A2029" city = "#10313A" } else if theme == 3 { sky = "#190D13" mid = "#27141B" city = "#3A1D24" } else { sky = "#160817" mid = "#230E25" city = "#351336" } end if
+        graphics.rectangle(window, 0, 0, 1280, 720, sky, true, 1)
+        let moonX: number = 1000 - math.floor(scroll / 8) % 1500
+        graphics.circle(window, moonX, 155, 138, "#101C38", true, 1)
+        graphics.circle(window, moonX, 155, 98, "#14274A", true, 1)
+        graphics.circle(window, moonX, 155, 65, "#172E50", true, 1)
+        graphics.rectangle(window, 0, 360, 1280, 208, mid, true, 1)
+        for i in 0..16 {
+            let x: number = i * 96 - math.floor(scroll / 5) % 96
+            let height: number = 46 + (i * 43) % 115
+            graphics.rectangle(window, x, 568 - height, 68, height, city, true, 1)
+            graphics.rectangle(window, x + 9, 568 - height + 14, 4, 19, "#203958", true, 1)
+            graphics.rectangle(window, x + 26, 568 - height + 14, 4, 19, "#203958", true, 1)
+            graphics.line(window, x, 568 - height, x + 68, 568 - height, color, 1)
+        } end for
+        for i in 0..22 {
+            let sx: number = (i * 113 + 37 - math.floor(scroll / 3)) % 1280
+            let sy: number = 37 + (i * 71) % 285
+            let pulse: number = 1 + (tick + i * 7) % 3
+            graphics.circle(window, sx, sy, pulse, "#52749C", true, 1)
+        } end for
+        for i in 0..7 {
+            let beamX: number = (i * 187 - math.floor(scroll / 2)) % 1480
+            graphics.line(window, beamX, 0, beamX + 110, 568, "#111B34", 2)
+        } end for
+        graphics.rectangle(window, 0, 0, 1280, 6, color, true, 1)
+    } end fn
+
+    pub fn ground(window: number, scroll: number, color: string) {
+        graphics.rectangle(window, 0, 568, 1280, 152, "#080F20", true, 1)
+        graphics.line(window, 0, 568, 1280, 568, color, 5)
+        graphics.line(window, 0, 574, 1280, 574, "#213252", 2)
+        for i in 0..24 {
+            let x: number = i * 64 - scroll % 64
+            graphics.line(window, x, 585, x - 40, 720, "#14243D", 2)
+            graphics.line(window, x, 590, x + 21, 590, color, 1)
+        } end for
+        for i in 0..10 {
+            let x: number = i * 143 - math.floor(scroll / 2) % 143
+            graphics.rectangle(window, x, 602, 52, 4, "#172A47", true, 1)
+            graphics.rectangle(window, x + 11, 620, 29, 3, "#172A47", true, 1)
+        } end for
+    } end fn
+
+    pub fn spike(window: number, x: number, floorY: number, color: string) {
+        graphics.line(window, x, floorY, x + 21, floorY - 44, color, 9)
+        graphics.line(window, x + 21, floorY - 44, x + 42, floorY, color, 9)
+        graphics.line(window, x + 2, floorY - 2, x + 21, floorY - 39, "#FFF2FC", 2)
+        graphics.line(window, x + 21, floorY - 39, x + 39, floorY - 2, "#FFF2FC", 2)
+        graphics.line(window, x, floorY - 2, x + 42, floorY - 2, "#FFFFFF", 2)
+    } end fn
+
+    pub fn block(window: number, x: number, floorY: number, color: string) {
+        graphics.rectangle(window, x, floorY - 48, 48, 48, "#162540", true, 1)
+        graphics.rectangle(window, x, floorY - 48, 48, 48, color, false, 4)
+        graphics.rectangle(window, x + 7, floorY - 41, 34, 34, "#1E3354", true, 1)
+        graphics.line(window, x + 9, floorY - 38, x + 39, floorY - 38, "#FFFFFF", 2)
+        graphics.line(window, x + 9, floorY - 12, x + 39, floorY - 12, color, 2)
+        graphics.line(window, x + 11, floorY - 36, x + 11, floorY - 14, color, 2)
+        graphics.line(window, x + 36, floorY - 36, x + 36, floorY - 14, color, 2)
+    } end fn
+
+    pub fn coin(window: number, x: number, y: number, tick: number, color: string) {
+        let radius: number = 13 + math.floor(tick / 6) % 3
+        graphics.circle(window, x, y, radius + 5, "#1E3B57", true, 1)
+        graphics.circle(window, x, y, radius, color, true, 1)
+        graphics.circle(window, x, y, radius - 5, "#FFF5C9", true, 1)
+        graphics.rectangle(window, x - 2, y - 7, 4, 14, color, true, 1)
+    } end fn
+
+    pub fn player(window: number, x: number, y: number, tick: number, grounded: boolean, color: string) {
+        let bob: number = 0
+        if grounded and tick % 16 > 7 { bob = 1 } else { } end if
+        graphics.rectangle(window, x - 4, y + 31 + bob, 50, 12, "#07101D", true, 1)
+        graphics.rectangle(window, x, y, 42, 42, color, true, 1)
+        graphics.rectangle(window, x + 4, y + 4, 34, 34, "#172943", true, 1)
+        graphics.rectangle(window, x + 7, y + 7, 28, 28, color, false, 3)
+        graphics.line(window, x + 6, y + 6, x + 18, y + 6, "#FFFFFF", 2)
+        graphics.line(window, x + 6, y + 6, x + 6, y + 18, "#FFFFFF", 2)
+        graphics.rectangle(window, x + 11, y + 13, 6, 7, "#F5FDFF", true, 1)
+        graphics.rectangle(window, x + 26, y + 13, 6, 7, "#F5FDFF", true, 1)
+        graphics.rectangle(window, x + 13, y + 15, 3, 4, "#07101D", true, 1)
+        graphics.rectangle(window, x + 28, y + 15, 3, 4, "#07101D", true, 1)
+        graphics.line(window, x + 13, y + 29, x + 29, y + 29, "#F5FDFF", 2)
+        graphics.line(window, x + 21, y + 8, x + 21, y + 34, "#FFFFFF", 1)
+        graphics.line(window, x + 8, y + 21, x + 34, y + 21, "#FFFFFF", 1)
+    } end fn
+
+    pub fn land(window: number, x: number, y: number, color: string) {
+        graphics.line(window, x - 10, y, x + 52, y, color, 4)
+        graphics.circle(window, x + 21, y, 24, color, false, 2)
+    } end fn
+
+    pub fn jumpFx(window: number, x: number, y: number, strength: number, color: string) {
+        let spread: number = (7 - strength) * 4
+        graphics.line(window, x - 18 - spread, y - 4, x - 7 - spread, y - 4, color, 2)
+        graphics.line(window, x + 30 + spread, y - 4, x + 41 + spread, y - 4, color, 2)
+        graphics.circle(window, x + 11, y, 8 + spread, color, false, 1)
+    } end fn
+
+    pub fn title(window: number, tick: number, b0: number, b1: number, b2: number, b3: number, b4: number) {
+        graphics.text(window, "Z+", 92, 123, "#36E4FF", 29)
+        graphics.text(window, "DASH", 84, 166, "#F4F8FF", 76)
+        graphics.rectangle(window, 88, 258, 344, 6, "#36E4FF", true, 1)
+        graphics.text(window, "RHYTHM // RUN // REPEAT", 96, 304, "#A5B8D2", 20)
+        graphics.rectangle(window, 90, 350, 335, 80, "#122441", true, 1)
+        graphics.rectangle(window, 90, 350, 335, 80, "#36E4FF", false, 3)
+        graphics.text(window, "ENTER THE CIRCUIT", 125, 399, "#F4FBFF", 23)
+        graphics.text(window, "SPACE / CLICK", 175, 462, "#8299B8", 16)
+        graphics.text(window, "FIVE WORLDS  ·  ONE PERFECT RUN", 90, 645, "#526781", 16)
+        graphics.rectangle(window, 603, 115, 572, 440, "#0C152A", true, 1)
+        graphics.rectangle(window, 603, 115, 572, 440, "#203A5B", false, 2)
+        graphics.text(window, "THE NIGHT RUN", 646, 170, "#E9F3FF", 25)
+        graphics.text(window, "A neon rhythm platformer", 646, 201, "#8098BA", 17)
+        for i in 0..9 {
+            let px: number = 665 + i * 46
+            let py: number = 392 + (i * 37) % 78
+            graphics.rectangle(window, px, py, 34, 34, "#17304D", true, 1)
+            graphics.rectangle(window, px, py, 34, 34, "#36E4FF", false, 2)
+        } end for
+        graphics.line(window, 632, 477, 1145, 477, "#213958", 2)
+        graphics.text(window, "BEST DISTANCE", 646, 518, "#7187A5", 14)
+        graphics.text(window, graphics.numberText(b0 + b1 + b2 + b3 + b4), 1020, 522, "#36E4FF", 20)
+        graphics.circle(window, 1115, 310 + (tick % 8), 26, "#36E4FF", false, 3)
+    } end fn
+
+    pub fn selection(window: number, tick: number, selected: number, b0: number, b1: number, b2: number, b3: number, b4: number) {
+        graphics.text(window, "SELECT YOUR LEVEL", 390, 105, "#F3F7FF", 38)
+        graphics.text(window, "ARROWS OR 1–5  ·  ENTER TO LAUNCH", 430, 143, "#8499B8", 16)
+        for i in 0..5 {
+            let x: number = 80 + i * 240
+            if i < 5 {
+                let color: string = levels.accent(i)
+                graphics.rectangle(window, x, 195, 216, 316, "#111D34", true, 1)
+                graphics.rectangle(window, x, 195, 216, 316, "#263958", false, 2)
+                if selected == i { graphics.rectangle(window, x - 4, 191, 224, 324, color, false, 4) } else { } end if
+                graphics.circle(window, x + 108, 267, 42, "#1A2B45", true, 1)
+                graphics.circle(window, x + 108, 267, 35, color, false, 3)
+                graphics.text(window, graphics.numberText(i + 1), x + 99, 276, "#F4F8FF", 27)
+                graphics.text(window, levels.name(i), x + 12, 339, "#E8F1FF", 17)
+                graphics.text(window, levels.subtitle(i), x + 12, 371, color, 14)
+                graphics.text(window, "DIFFICULTY", x + 12, 419, "#788DAA", 12)
+                for d in 0..5 { if d <= i { graphics.rectangle(window, x + 12 + d * 27, 435, 19, 6, color, true, 1) } else { graphics.rectangle(window, x + 12 + d * 27, 435, 19, 6, "#27354C", true, 1) } end if } end for
+                let best: number = b0
+                if i == 1 { best = b1 } else { } end if
+                if i == 2 { best = b2 } else { } end if
+                if i == 3 { best = b3 } else { } end if
+                if i == 4 { best = b4 } else { } end if
+                graphics.text(window, "BEST " + graphics.numberText(best), x + 12, 482, "#AFC1D9", 14)
+            } else { } end if
+        } end for
+        graphics.rectangle(window, 445, 564, 390, 68, "#152A44", true, 1)
+        graphics.rectangle(window, 445, 564, 390, 68, levels.accent(selected), false, 3)
+        graphics.text(window, "START LEVEL", 541, 607, "#F5FAFF", 22)
+        graphics.text(window, "ESC  ·  BACK", 562, 676, "#7186A2", 14)
+        graphics.line(window, 84, 537, 1196, 537, "#1B2D49", 1)
+        graphics.circle(window, 1165, 88 + tick % 6, 6, levels.accent(selected), true, 1)
+    } end fn
+
+    pub fn hud(window: number, level: number, progress: number, length: number, score: number, coins: number, speed: number, color: string) {
+        let percent: number = math.floor(progress * 100 / length)
+        if percent > 100 { percent = 100 } else { } end if
+        graphics.rectangle(window, 360, 28, 560, 16, "#17253A", true, 1)
+        let barWidth: number = math.floor(percent * 56 / 10)
+        if barWidth < 1 { barWidth = 1 } else { } end if
+        graphics.rectangle(window, 360, 28, barWidth, 16, color, true, 1)
+        graphics.rectangle(window, 358, 26, 564, 20, "#B8D2EA", false, 2)
+        graphics.text(window, levels.name(level), 34, 44, "#EAF4FF", 20)
+        graphics.text(window, graphics.numberText(percent) + "%", 940, 43, color, 18)
+        graphics.text(window, "DIST " + graphics.numberText(score), 34, 76, "#9AAFC9", 15)
+        graphics.text(window, "SPEED " + graphics.numberText(speed), 1070, 43, "#A8BCD2", 15)
+        graphics.text(window, "COINS " + graphics.numberText(coins), 1080, 72, "#FFE58A", 14)
+        graphics.text(window, "SPACE / W / UP  JUMP     ESC  PAUSE", 413, 684, "#697F9C", 14)
+    } end fn
+
+    pub fn pause(window: number, tick: number) {
+        graphics.rectangle(window, 0, 0, 1280, 720, "#050914", true, 1)
+        graphics.rectangle(window, 390, 178, 500, 382, "#101D33", true, 1)
+        graphics.rectangle(window, 390, 178, 500, 382, "#36E4FF", false, 3)
+        graphics.text(window, "PAUSED", 531, 255, "#F4F8FF", 42)
+        graphics.text(window, "Take a breath. The beat will wait.", 460, 294, "#90A6C3", 17)
+        graphics.rectangle(window, 445, 350, 390, 62, "#1B3552", true, 1)
+        graphics.rectangle(window, 445, 350, 390, 62, "#36E4FF", false, 2)
+        graphics.text(window, "RESUME  ·  SPACE", 518, 390, "#F4FBFF", 19)
+        graphics.rectangle(window, 445, 430, 390, 62, "#1B263B", true, 1)
+        graphics.text(window, "RESTART  ·  R", 546, 470, "#CCD7E6", 18)
+        graphics.rectangle(window, 445, 505, 390, 62, "#1B263B", true, 1)
+        graphics.text(window, "RETURN TO TITLE", 537, 545, "#CCD7E6", 18)
+        graphics.circle(window, 640, 211 + tick % 5, 5, "#36E4FF", true, 1)
+    } end fn
+
+    pub fn crash(window: number, tick: number, score: number, deaths: number) {
+        graphics.rectangle(window, 0, 0, 1280, 720, "#080816", true, 1)
+        for i in 0..12 { let x: number = 420 + (i * 71 + tick * 3) % 440 let y: number = 220 + (i * 47 + tick * 5) % 260 graphics.line(window, 640, 350, x, y, "#5D1E52", 2) } end for
+        graphics.rectangle(window, 390, 191, 500, 338, "#15182D", true, 1)
+        graphics.rectangle(window, 390, 191, 500, 338, "#FF4F91", false, 3)
+        graphics.text(window, "RUN ENDED", 515, 271, "#FF78AA", 38)
+        graphics.text(window, "Distance  " + graphics.numberText(score), 518, 322, "#E8F0FC", 20)
+        graphics.text(window, "Attempt  " + graphics.numberText(deaths), 541, 352, "#93A8C4", 16)
+        graphics.text(window, "SPACE / CLICK  ·  RETRY", 460, 424, "#F4F8FF", 18)
+        graphics.text(window, "M  ·  LEVEL SELECT", 516, 466, "#8499B8", 16)
+    } end fn
+
+    pub fn complete(window: number, tick: number, level: number, coins: number, color: string) {
+        graphics.rectangle(window, 0, 0, 1280, 720, "#070F1B", true, 1)
+        for i in 0..14 { graphics.circle(window, 160 + (i * 83 + tick * 2) % 960, 115 + (i * 51 + tick) % 465, 3 + i % 3, color, true, 1) } end for
+        graphics.rectangle(window, 345, 186, 590, 348, "#0F1F31", true, 1)
+        graphics.rectangle(window, 345, 186, 590, 348, color, false, 4)
+        graphics.text(window, "LEVEL CLEARED", 470, 273, "#F6FBFF", 42)
+        graphics.text(window, levels.name(level), 521, 318, color, 19)
+        graphics.text(window, "COINS  " + graphics.numberText(coins), 557, 365, "#FFE68E", 18)
+        graphics.text(window, "N  ·  NEXT LEVEL", 500, 437, "#F4F8FF", 18)
+        graphics.text(window, "SPACE  ·  LEVEL SELECT", 465, 477, "#92A9C4", 16)
+    } end fn
+} stop

@@ -1,0 +1,8 @@
+start {
+    fn double(value: number): number {
+        return value * 2
+    } end fn
+
+    let transform: fn(number): number = double
+    say(transform(5))
+} stop

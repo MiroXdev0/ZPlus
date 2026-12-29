@@ -6,18 +6,6 @@
 
 namespace zplus::ir {
 
-// ============================================================
-// IRBuilder helpers
-// ============================================================
-//
-// The actual AST -> IR lowering lives in IRBuilder.cpp.
-// These helpers manage temporary registers, labels, and
-// basic-block creation.
-// ============================================================
-
-// ============================================================
-// Create basic block
-// ============================================================
 
 BasicBlock& IRBuilder::createBlock(
     Function& function,
@@ -31,10 +19,6 @@ BasicBlock& IRBuilder::createBlock(
 }
 
 
-// ============================================================
-// Temporary values
-// ============================================================
-
 std::string IRBuilder::nextTemporary() const {
 
     std::ostringstream stream;
@@ -46,10 +30,6 @@ std::string IRBuilder::nextTemporary() const {
     return stream.str();
 }
 
-
-// ============================================================
-// Labels
-// ============================================================
 
 std::string IRBuilder::nextLabel(
     const std::string& prefix

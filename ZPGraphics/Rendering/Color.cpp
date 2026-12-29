@@ -5,8 +5,8 @@
 namespace zplus::graphics {
 
 Color parseColor(const std::string& value) {
-    if (value.size() != 7 || value.front() != '#') {
-        throw std::invalid_argument("color must use #RRGGBB format");
+    if ((value.size() != 7 && value.size() != 9) || value.front() != '#') {
+        throw std::invalid_argument("color must use #RRGGBB or #RRGGBBAA format");
     }
 
     auto channel = [&value](std::size_t offset) {
@@ -23,7 +23,8 @@ Color parseColor(const std::string& value) {
         return static_cast<std::uint8_t>(result);
     };
 
-    return {channel(1), channel(3), channel(5), 255};
+    return {channel(1), channel(3), channel(5),
+            static_cast<std::uint8_t>(value.size() == 9 ? channel(7) : 255)};
 }
 
 } // namespace zplus::graphics

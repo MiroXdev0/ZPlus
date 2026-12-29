@@ -1,0 +1,7 @@
+start {
+    pub fn writeValues() {
+        say(42)
+        say(43)
+        say("object runtime ok")
+    } end fn
+} stop

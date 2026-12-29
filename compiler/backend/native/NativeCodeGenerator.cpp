@@ -1,6 +1,7 @@
 #include "NativeCodeGenerator.hpp"
 
 #include "ELFWriter.hpp"
+#include "ObjectFile.hpp"
 #include "PEWriter.hpp"
 #include "X64CodeGenerator.hpp"
 
@@ -317,6 +318,188 @@ void NativeCodeGenerator::writeExecutable(
         std::filesystem::perm_options::replace
     );
 #endif
+}
+
+void NativeCodeGenerator::writeObjectFile(
+    const zplus::ir::Module& module,
+    const std::filesystem::path& output,
+    const NativeTarget& target
+) const {
+    if (target.architecture != Architecture::X86_64) {
+        throw std::runtime_error("native object output requires x86-64");
+    }
+    const bool windowsAbi =
+        target.callingConvention == CallingConvention::MicrosoftX64;
+    const NativeImage image =
+        generateX64(module, windowsAbi, true, true);
+
+    ObjectFile object;
+    object.target = target;
+    const auto exportedSymbolName =
+        [](const std::string& name) {
+            const std::size_t separator = name.rfind("::");
+            return separator == std::string::npos
+                ? name
+                : name.substr(separator + 2);
+        };
+    ObjectSection text;
+    text.name = ".text";
+    text.kind = ObjectSectionKind::Text;
+    text.alignment = 16;
+    text.data = image.code;
+    bool ordinaryFunctionExists = false;
+    for (const zplus::ir::Function& candidate : module.functions) {
+        if (!candidate.external &&
+            candidate.name != zplus::ir::kTopLevelEntryName &&
+            candidate.name != zplus::ir::kModuleInitializerName &&
+            !candidate.name.starts_with("__zp_lambda_") &&
+            !candidate.name.starts_with("__zplus_default$")) {
+            ordinaryFunctionExists = true;
+            break;
+        }
+    }
+    if (module.findFunction("main") || !ordinaryFunctionExists) {
+        object.symbols.push_back({
+            "__zplus_entry",
+            ".text",
+            image.entryOffset,
+            ObjectSymbolVisibility::Global,
+            ObjectSymbolBinding::Global,
+            ObjectSymbolType::Function,
+            0
+        });
+    }
+    for (const NativeImage::CallFixup& fixup : image.callFixups) {
+        text.relocations.push_back({
+            fixup.displacementOffset,
+            exportedSymbolName(fixup.name),
+            MachineRelocationKind::Relative32
+        });
+    }
+    for (const NativeImage::ImportFixup& fixup : image.importFixups) {
+        text.relocations.push_back({
+            fixup.displacementOffset,
+            fixup.name,
+            MachineRelocationKind::RipRelative32
+        });
+        bool symbolExists = false;
+        for (const ObjectSymbol& symbol : object.symbols) {
+            if (symbol.name == fixup.name) symbolExists = true;
+        }
+        if (!symbolExists) {
+            object.symbols.push_back({
+                fixup.name,
+                {},
+                0,
+                ObjectSymbolVisibility::External
+            });
+        }
+    }
+    for (const NativeImage::CallFixup& fixup : image.callFixups) {
+        bool symbolExists = false;
+        const std::string externalName =
+            exportedSymbolName(fixup.name);
+        for (const ObjectSymbol& symbol : object.symbols) {
+            if (symbol.name == externalName)
+                symbolExists = true;
+        }
+        if (!symbolExists) {
+            object.symbols.push_back({
+                externalName,
+                {},
+                0,
+                ObjectSymbolVisibility::External
+            });
+        }
+    }
+    for (const NativeImage::RelativeFixup& fixup : image.dataFixups) {
+        if (fixup.targetDataOffset >
+            static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max())) {
+            throw std::runtime_error(
+                "native object data relocation addend is too large");
+        }
+        text.relocations.push_back({
+            fixup.displacementOffset,
+            "__zplus_data",
+            MachineRelocationKind::RipRelative32,
+            static_cast<std::int64_t>(fixup.targetDataOffset)
+        });
+    }
+    object.sections.push_back(std::move(text));
+    if (!image.data.empty()) {
+        ObjectSection data;
+        data.name = ".data";
+        data.kind = ObjectSectionKind::Data;
+        data.alignment = 8;
+        data.data = image.data;
+        object.sections.push_back(std::move(data));
+        object.symbols.push_back({
+            "__zplus_data",
+            ".data",
+            0,
+            ObjectSymbolVisibility::Local,
+            ObjectSymbolBinding::Local,
+            ObjectSymbolType::Object,
+            static_cast<std::size_t>(image.data.size())
+        });
+    }
+    for (const zplus::ir::Function& function : module.functions) {
+        if (function.external) continue;
+        ObjectSymbolVisibility visibility =
+            ObjectSymbolVisibility::Global;
+        if (function.name == zplus::ir::kModuleInitializerName ||
+            function.name.starts_with("__zp_lambda_")) {
+            visibility = ObjectSymbolVisibility::Local;
+        }
+        if (function.name == zplus::ir::kTopLevelEntryName) {
+            visibility =
+                module.findFunction("main")
+                    ? ObjectSymbolVisibility::Global
+                    : ObjectSymbolVisibility::Local;
+        }
+        const auto generated = std::find_if(
+            image.functionSymbols.begin(),
+            image.functionSymbols.end(),
+            [&function](const NativeImage::FunctionSymbol& symbol) {
+                return symbol.name == function.name;
+            });
+        if (generated == image.functionSymbols.end()) {
+            throw std::runtime_error(
+                "native object output is missing generated function '" +
+                function.name + "'");
+        }
+        object.symbols.push_back({
+            exportedSymbolName(function.name),
+            ".text",
+            generated->offset,
+            visibility,
+            visibility == ObjectSymbolVisibility::Local
+                ? ObjectSymbolBinding::Local
+                : ObjectSymbolBinding::Global,
+            ObjectSymbolType::Function,
+            generated->size
+        });
+    }
+
+    std::vector<std::uint8_t> bytes;
+    if (target.objectFormat == ObjectFormat::COFF) {
+        bytes = writeCoffObject(object);
+    } else if (target.objectFormat == ObjectFormat::ELF) {
+        bytes = writeElfObject(object);
+    } else {
+        throw std::runtime_error("native object output has an unsupported object format");
+    }
+    std::ofstream file(output, std::ios::binary | std::ios::trunc);
+    if (!file) {
+        throw std::runtime_error("cannot open native object file '" +
+                                 output.string() + "'");
+    }
+    file.write(reinterpret_cast<const char*>(bytes.data()),
+               static_cast<std::streamsize>(bytes.size()));
+    if (!file) {
+        throw std::runtime_error("failed writing native object file '" +
+                                 output.string() + "'");
+    }
 }
 
 } // namespace zplus::backend::native
