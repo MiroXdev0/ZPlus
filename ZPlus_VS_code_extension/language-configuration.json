@@ -48,7 +48,7 @@
     "folding": {
         "markers": {
             "start": "^\\s*(?:start|fn\\b.*|if\\b.*|else|while\\b.*|for\\b.*|repeat\\b.*|switch\\b.*|case\\b.*|default|struct\\b.*|class\\b.*|enum\\b.*|namespace\\b.*)(?:\\s*:\\s*|\\s*\\{\\s*)$",
-            "end": "^\\s*(?:\\}\\s*end\\s+\\w+|stop|end)\\b.*$"
+            "end": "^\\s*(?:\\}|stop\\b|end\\b).*$"
         }
     },
 

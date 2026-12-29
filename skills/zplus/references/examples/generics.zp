@@ -1,0 +1,14 @@
+fn identity<T>(value: T): T {
+    return value
+} end fn
+
+fn addNumbers<T: number>(left: T, right: T): T {
+    return left + right
+} end fn
+
+start {
+    let greeting: string = identity<string>("Z+")
+    let total: number = addNumbers<number>(20, 22)
+    say(greeting)
+    say(total)
+} stop

@@ -1,0 +1,7 @@
+start {
+    let value: u32 = 7
+    unsafe {
+        let pointer: u8* = ptrCast<u8*>(&value)
+        say(*pointer)
+    }
+} stop

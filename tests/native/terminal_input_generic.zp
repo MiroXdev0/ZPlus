@@ -1,0 +1,33 @@
+start {
+    let name = read<string>("Name: ")
+    say(name)
+
+    let age = read<int>("Age: ")
+    let exactAge: int = 9007199254740993
+    if age == exactAge {
+        say("int input passed")
+    } else {
+        say("int input failed")
+    } end if
+
+    let height = read<number>("Height: ")
+    if height == 1.75 {
+        say("number input passed")
+    } else {
+        say("number input failed")
+    } end if
+
+    let active = read<bool>("Active? ")
+    if active {
+        say("bool input passed")
+    } else {
+        say("bool input failed")
+    } end if
+
+    let label = read("Message: ")
+    if label == "shorthand" {
+        say("string shorthand passed")
+    } else {
+        say("string shorthand failed")
+    } end if
+} stop

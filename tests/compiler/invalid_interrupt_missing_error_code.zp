@@ -1,0 +1,5 @@
+interrupt(32) fn irqWithErrorCode(errorCode: u64): void {
+} end fn
+
+start {
+} stop

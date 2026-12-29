@@ -85,19 +85,22 @@ inline std::string_view trimAsciiWhitespace(std::string_view value) {
     return value;
 }
 
-inline double parseNumber(std::string_view text) {
+inline double parseNumber(
+    std::string_view text,
+    std::string_view reader = "read_number"
+) {
     text = trimAsciiWhitespace(text);
     if (text.empty()) {
-        throw std::runtime_error("read_number: invalid numeric input");
+        throw std::runtime_error(std::string(reader) + ": invalid numeric input");
     }
     if (text.front() == '+') {
         text.remove_prefix(1);
         if (text.empty() || text.front() == '+' || text.front() == '-') {
-            throw std::runtime_error("read_number: invalid numeric input");
+            throw std::runtime_error(std::string(reader) + ": invalid numeric input");
         }
     }
     if (text.empty()) {
-        throw std::runtime_error("read_number: invalid numeric input");
+        throw std::runtime_error(std::string(reader) + ": invalid numeric input");
     }
 
     double value = 0.0;
@@ -106,7 +109,29 @@ inline double parseNumber(std::string_view text) {
     const auto result = std::from_chars(
         begin, end, value, std::chars_format::general);
     if (result.ec != std::errc{} || result.ptr != end || !std::isfinite(value)) {
-        throw std::runtime_error("read_number: invalid numeric input");
+        throw std::runtime_error(std::string(reader) + ": invalid numeric input");
+    }
+    return value;
+}
+
+inline std::int64_t parseInt64(std::string_view text) {
+    text = trimAsciiWhitespace(text);
+    if (text.empty()) {
+        throw std::runtime_error("read<int>: invalid integer input");
+    }
+    if (text.front() == '+') {
+        text.remove_prefix(1);
+        if (text.empty() || text.front() == '+' || text.front() == '-') {
+            throw std::runtime_error("read<int>: invalid integer input");
+        }
+    }
+
+    std::int64_t value = 0;
+    const char* const begin = text.data();
+    const char* const end = begin + text.size();
+    const auto result = std::from_chars(begin, end, value, 10);
+    if (result.ec != std::errc{} || result.ptr != end) {
+        throw std::runtime_error("read<int>: invalid integer input");
     }
     return value;
 }
@@ -141,7 +166,10 @@ inline double parseInteger(std::string_view text) {
     return static_cast<double>(value);
 }
 
-inline bool parseBoolean(std::string_view text) {
+inline bool parseBoolean(
+    std::string_view text,
+    std::string_view reader = "read_boolean"
+) {
     text = trimAsciiWhitespace(text);
     if (text.size() == 4 &&
         (text[0] == 't' || text[0] == 'T') &&
@@ -158,7 +186,7 @@ inline bool parseBoolean(std::string_view text) {
         (text[4] == 'e' || text[4] == 'E')) {
         return false;
     }
-    throw std::runtime_error("read_boolean: invalid boolean input");
+    throw std::runtime_error(std::string(reader) + ": invalid boolean input");
 }
 
 } // namespace zplus::runtime::input

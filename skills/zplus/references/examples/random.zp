@@ -1,0 +1,12 @@
+use zp.random as random
+
+start {
+    random.seed(23)
+    let roll: number = random.integer(1, 6)
+    let selected: number = random.choice([10, 20, 30])
+    let values: number[] = [1, 2, 3, 4]
+    random.shuffle(values)
+    say(roll >= 1 and roll <= 6)
+    say(selected == 10 or selected == 20 or selected == 30)
+    say(length(values))
+} stop

@@ -1,0 +1,5 @@
+fn main(): void {
+} end fn
+
+fn invalid(first: string = "first", required: number): void {
+} end fn

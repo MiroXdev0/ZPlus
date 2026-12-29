@@ -1,0 +1,5 @@
+use zp.graphics
+
+start {
+    graphics.framebufferCreate(0, 4, "#000000")
+} stop

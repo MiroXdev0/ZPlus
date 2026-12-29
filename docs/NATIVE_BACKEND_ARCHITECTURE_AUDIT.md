@@ -1,5 +1,9 @@
 # Z+ Native Backend Architecture Audit
 
+Historical read-only architecture audit. It may describe older implementation
+states and is not the current native support matrix; see
+[BACKEND.md](./BACKEND.md) and [NATIVE_BACKEND_ARCHITECTURE.md](./NATIVE_BACKEND_ARCHITECTURE.md).
+
 **Audit date:** 2026-12-02
 **Scope:** Read-only audit of the existing compiler, native runtime interfaces,
 build configuration, and native tests. This document proposes a development

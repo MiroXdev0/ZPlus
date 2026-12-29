@@ -317,6 +317,8 @@ private:
         const zplus::ast::ArrayExpression& expression
     );
 
+    std::optional<std::size_t> nativeSizeOf(const Type& type);
+
 
     bool isValidAssignmentTarget(
         const zplus::ast::Expression& target
@@ -405,6 +407,7 @@ private:
         classDeclarations_;
     std::unordered_map<std::string, const zplus::ast::EnumDeclaration*>
         enumDeclarations_;
+    std::unordered_map<std::uint16_t, zplus::ast::Location> interruptVectors_;
 
     std::string currentClassName_;
 
@@ -430,10 +433,12 @@ private:
         Type::voidType();
 
     std::string currentFunctionName_;
+    bool currentInterruptFunction_ = false;
 
     std::size_t nextBindingId_ = 0;
 
     std::string currentModuleName_;
+    std::size_t unsafeDepth_ = 0;
     std::optional<Type> expectedExpressionType_;
 };
 

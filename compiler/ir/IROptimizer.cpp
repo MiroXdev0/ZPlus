@@ -5,12 +5,15 @@
 #include "../NumericLiteral.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -58,7 +61,8 @@ bool isUseOperand(const Instruction& instruction, std::size_t index) {
             (index > 0 && index + 1 < instruction.operands.size() &&
              index % 2 == 1);
     }
-    if (opcode == Opcode::Call || opcode == Opcode::DeferPush) return index > 0;
+    if (opcode == Opcode::Call || opcode == Opcode::CallIndirect ||
+        opcode == Opcode::DeferPush) return index > 0;
     if (opcode == Opcode::StructNew) return index > 0;
     if (opcode == Opcode::Member || opcode == Opcode::MemberPointer || opcode == Opcode::Is) {
         return index == 0;
@@ -168,6 +172,81 @@ bool operandsAreNumbers(
         valueType(instruction.operands[1], types) == TypeKind::Number;
 }
 
+std::uint64_t integerMask(TypeKind type) {
+    const unsigned width = zplus::semantic::integerWidthBits(type);
+    return width == 64 ? std::numeric_limits<std::uint64_t>::max()
+                       : (std::uint64_t{1} << width) - 1;
+}
+
+bool parseIntegerValue(const Value& value, TypeKind type, std::uint64_t& bits) {
+    if (!zplus::semantic::isIntegerType(type) ||
+        value.kind != Value::Kind::Number) {
+        return false;
+    }
+    std::string_view text(value.name);
+    const bool negative = !text.empty() && text.front() == '-';
+    if (negative) text.remove_prefix(1);
+    int base = 10;
+    if (text.size() > 2 && text[0] == '0' &&
+        (text[1] == 'x' || text[1] == 'X' ||
+         text[1] == 'b' || text[1] == 'B')) {
+        base = (text[1] == 'b' || text[1] == 'B') ? 2 : 16;
+        text.remove_prefix(2);
+    }
+    std::uint64_t magnitude = 0;
+    const auto parsed = std::from_chars(
+        text.data(), text.data() + text.size(), magnitude, base);
+    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) {
+        return false;
+    }
+    const unsigned width = zplus::semantic::integerWidthBits(type);
+    const bool signedType = zplus::semantic::isSignedIntegerType(type);
+    const std::uint64_t signBit = std::uint64_t{1} << (width - 1);
+    if (negative) {
+        if (!signedType || magnitude > signBit) return false;
+        bits = std::uint64_t{0} - magnitude;
+    } else if (signedType) {
+        if (magnitude >= signBit) return false;
+        bits = magnitude;
+    } else {
+        if (magnitude > integerMask(type)) return false;
+        bits = magnitude;
+    }
+    bits &= integerMask(type);
+    return true;
+}
+
+std::int64_t signedIntegerBits(std::uint64_t bits, TypeKind type) {
+    const unsigned width = zplus::semantic::integerWidthBits(type);
+    bits &= integerMask(type);
+    if (width == 64) return std::bit_cast<std::int64_t>(bits);
+    const std::uint64_t sign = std::uint64_t{1} << (width - 1);
+    return static_cast<std::int64_t>((bits ^ sign) - sign);
+}
+
+std::uint64_t promoteIntegerBits(
+    std::uint64_t bits,
+    TypeKind source,
+    TypeKind target
+) {
+    const unsigned sourceWidth = zplus::semantic::integerWidthBits(source);
+    if (zplus::semantic::isSignedIntegerType(source) &&
+        sourceWidth < 64 &&
+        (bits & (std::uint64_t{1} << (sourceWidth - 1)))) {
+        bits |= ~integerMask(source);
+    }
+    return bits & integerMask(target);
+}
+
+Value makeIntegerValue(std::uint64_t bits, TypeKind type) {
+    const std::string text = zplus::semantic::isSignedIntegerType(type)
+        ? std::to_string(signedIntegerBits(bits, type))
+        : std::to_string(bits & integerMask(type));
+    Value value{text, Value::Kind::Number};
+    value.type = Type(type);
+    return value;
+}
+
 void rewriteUses(
     Instruction& instruction,
     const InstructionLiveness& liveness,
@@ -256,6 +335,128 @@ bool foldInstruction(
 
     if (instruction.operands.size() != 2) return false;
     const Opcode opcode = instruction.opcode();
+    const TypeKind resultKind = instruction.resultType.kind;
+    if (zplus::semantic::isIntegerType(resultKind)) {
+        const TypeKind leftKind = valueType(instruction.operands[0], types);
+        const TypeKind rightKind = valueType(instruction.operands[1], types);
+        if (!zplus::semantic::isIntegerType(leftKind) ||
+            !zplus::semantic::isIntegerType(rightKind)) {
+            return false;
+        }
+        std::uint64_t left = 0;
+        std::uint64_t right = 0;
+        if (!parseIntegerValue(instruction.operands[0], leftKind, left) ||
+            !parseIntegerValue(instruction.operands[1], rightKind, right)) {
+            return false;
+        }
+        const auto common = zplus::semantic::commonIntegerType(
+            Type(leftKind), Type(rightKind));
+        if (common.kind != resultKind) return false;
+        left = promoteIntegerBits(left, leftKind, resultKind);
+        right = promoteIntegerBits(right, rightKind, resultKind);
+        const std::uint64_t mask = integerMask(resultKind);
+        const unsigned width =
+            zplus::semantic::integerWidthBits(resultKind);
+        std::uint64_t result = 0;
+        if (opcode == Opcode::Add) result = left + right;
+        else if (opcode == Opcode::Sub) result = left - right;
+        else if (opcode == Opcode::Mul) result = left * right;
+        else if (opcode == Opcode::BitAnd) result = left & right;
+        else if (opcode == Opcode::BitOr) result = left | right;
+        else if (opcode == Opcode::BitXor) result = left ^ right;
+        else if (opcode == Opcode::Div || opcode == Opcode::Mod) {
+            if (right == 0) return false;
+            if (zplus::semantic::isSignedIntegerType(resultKind)) {
+                const std::int64_t signedLeft =
+                    signedIntegerBits(left, resultKind);
+                const std::int64_t signedRight =
+                    signedIntegerBits(right, resultKind);
+                if (width == 64 &&
+                    signedLeft == std::numeric_limits<std::int64_t>::min() &&
+                    signedRight == -1) {
+                    return false;
+                }
+                const std::int64_t signedResult =
+                    opcode == Opcode::Div
+                        ? signedLeft / signedRight
+                        : signedLeft % signedRight;
+                result = static_cast<std::uint64_t>(signedResult);
+            } else {
+                result = opcode == Opcode::Div
+                    ? left / right
+                    : left % right;
+            }
+        } else if (opcode == Opcode::ShiftLeft ||
+                   opcode == Opcode::ShiftRight) {
+            const bool negativeCount =
+                zplus::semantic::isSignedIntegerType(rightKind) &&
+                signedIntegerBits(right, rightKind) < 0;
+            const std::uint64_t count =
+                zplus::semantic::isSignedIntegerType(rightKind)
+                    ? static_cast<std::uint64_t>(
+                          std::max<std::int64_t>(
+                              0, signedIntegerBits(right, rightKind)))
+                    : right;
+            if (negativeCount || count >= width) return false;
+            if (opcode == Opcode::ShiftLeft) {
+                result = left << count;
+            } else if (zplus::semantic::isSignedIntegerType(resultKind)) {
+                result = static_cast<std::uint64_t>(
+                    signedIntegerBits(left, resultKind) >> count);
+            } else {
+                result = left >> count;
+            }
+        } else {
+            return false;
+        }
+        return replaceWithMove(
+            instruction, makeIntegerValue(result & mask, resultKind));
+    }
+
+    if (opcode == Opcode::CmpEq || opcode == Opcode::CmpNe ||
+        opcode == Opcode::CmpLt || opcode == Opcode::CmpLe ||
+        opcode == Opcode::CmpGt || opcode == Opcode::CmpGe) {
+        const TypeKind leftKind = valueType(instruction.operands[0], types);
+        const TypeKind rightKind = valueType(instruction.operands[1], types);
+        if (zplus::semantic::isIntegerType(leftKind) &&
+            zplus::semantic::isIntegerType(rightKind)) {
+            const auto common = zplus::semantic::commonIntegerType(
+                Type(leftKind), Type(rightKind));
+            if (!zplus::semantic::isIntegerType(common.kind)) return false;
+            std::uint64_t left = 0;
+            std::uint64_t right = 0;
+            if (!parseIntegerValue(
+                    instruction.operands[0], leftKind, left) ||
+                !parseIntegerValue(
+                    instruction.operands[1], rightKind, right)) {
+                return false;
+            }
+            left = promoteIntegerBits(left, leftKind, common.kind);
+            right = promoteIntegerBits(right, rightKind, common.kind);
+            bool result = false;
+            if (zplus::semantic::isSignedIntegerType(common.kind)) {
+                const auto signedLeft =
+                    signedIntegerBits(left, common.kind);
+                const auto signedRight =
+                    signedIntegerBits(right, common.kind);
+                if (opcode == Opcode::CmpEq) result = signedLeft == signedRight;
+                else if (opcode == Opcode::CmpNe) result = signedLeft != signedRight;
+                else if (opcode == Opcode::CmpLt) result = signedLeft < signedRight;
+                else if (opcode == Opcode::CmpLe) result = signedLeft <= signedRight;
+                else if (opcode == Opcode::CmpGt) result = signedLeft > signedRight;
+                else result = signedLeft >= signedRight;
+            } else {
+                if (opcode == Opcode::CmpEq) result = left == right;
+                else if (opcode == Opcode::CmpNe) result = left != right;
+                else if (opcode == Opcode::CmpLt) result = left < right;
+                else if (opcode == Opcode::CmpLe) result = left <= right;
+                else if (opcode == Opcode::CmpGt) result = left > right;
+                else result = left >= right;
+            }
+            return replaceWithMove(instruction, makeBoolean(result));
+        }
+    }
+
     if (opcode == Opcode::Add || opcode == Opcode::Sub ||
         opcode == Opcode::Mul || opcode == Opcode::Div) {
         if (instruction.resultType.kind != TypeKind::Number ||
@@ -582,7 +783,9 @@ static std::size_t eliminateCommonSubexpressionsUnchecked(Module& module) {
                     aliases,
                     ignored);
                 if (instruction.opcode() == Opcode::Call ||
+                    instruction.opcode() == Opcode::CallIndirect ||
                     instruction.opcode() == Opcode::Store ||
+                    instruction.opcode() == Opcode::StoreIndirect ||
                     isCompoundAssignmentOpcode(instruction.opcode()) ||
                     instruction.opcode() == Opcode::ScopePop ||
                     instruction.opcode() == Opcode::Throw ||
@@ -727,10 +930,12 @@ static bool inlineCandidate(const Function& function) {
             return false;
         }
         const Opcode opcode = instruction.opcode();
-        if (opcode == Opcode::Call || opcode == Opcode::DeferPush ||
+        if (opcode == Opcode::Call || opcode == Opcode::CallIndirect ||
+            opcode == Opcode::DeferPush ||
             opcode == Opcode::Throw || opcode == Opcode::TryPush ||
             opcode == Opcode::TryPop || opcode == Opcode::Alloc ||
-            opcode == Opcode::Store || opcode == Opcode::ScopePush ||
+            opcode == Opcode::Store || opcode == Opcode::StoreIndirect ||
+            opcode == Opcode::ScopePush ||
             opcode == Opcode::ScopePop || opcode == Opcode::Branch ||
             opcode == Opcode::ConditionalBranch || opcode == Opcode::Switch ||
             opcode == Opcode::Array || opcode == Opcode::Index ||

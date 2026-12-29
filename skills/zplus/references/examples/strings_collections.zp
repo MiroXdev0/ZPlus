@@ -1,0 +1,20 @@
+use zp.string as text
+use zp.collections as collections
+
+start {
+    let words: string[] = text.split("zplus,language", ",")
+    say(text.upper(words[0]))
+    say(text.join(words, " "))
+
+    let values: number[] = [3, 1, 2, 2]
+    let ordered: number[] = collections.sort(values)
+    let total: number = collections.sum(values)
+    let distinct: number[] = collections.unique(values)
+    let list = List<number>([])
+    list.add(7)
+    list.add(8)
+    say(ordered[0])
+    say(total)
+    say(length(distinct))
+    say(list.get(1))
+} stop

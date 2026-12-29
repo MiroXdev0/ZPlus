@@ -6,32 +6,37 @@
     },
     "Function": {
         "prefix": "fn",
-        "body": ["fn ${1:name}(${2:parameters})${3:: number} {", "\t$0", "} end fn"],
+        "body": ["fn ${1:name}(${2:parameters})${3:: number} {", "\t$0", "}"],
         "description": "Create a Z+ function"
+    },
+    "Entry Function": {
+        "prefix": "main",
+        "body": ["fn main(): void {", "\t$0", "}"],
+        "description": "Create the program entry function"
     },
     "If / Else": {
         "prefix": "ifelse",
-        "body": ["if ${1:condition} {", "\t${2}", "} else {", "\t$0", "} end if"],
+        "body": ["if ${1:condition} {", "\t${2}", "} else {", "\t$0", "}"],
         "description": "Create an if/else statement"
     },
     "While Loop": {
         "prefix": "while",
-        "body": ["while ${1:condition} {", "\t$0", "} end while"],
+        "body": ["while ${1:condition} {", "\t$0", "}"],
         "description": "Create a while loop"
     },
     "Repeat Loop": {
         "prefix": "repeat",
-        "body": ["repeat(${1:count}) {", "\t$0", "} end repeat"],
+        "body": ["repeat(${1:count}) {", "\t$0", "}"],
         "description": "Create a fixed-count repeat loop"
     },
     "For Loop": {
         "prefix": "for",
-        "body": ["for (let ${1:i}: number = 0; ${1:i} < ${2:count}; ${1:i}++) {", "\t$0", "} end for"],
+        "body": ["for (let ${1:i}: number = 0; ${1:i} < ${2:count}; ${1:i}++) {", "\t$0", "}"],
         "description": "Create a for loop"
     },
     "Switch": {
         "prefix": "switch",
-        "body": ["switch ${1:value} {", "\tcase ${2:1}:", "\t\t${3}", "\tdefault:", "\t\t$0", "} end switch"],
+        "body": ["switch ${1:value} {", "\tcase ${2:1} {", "\t\t${3}", "\t}", "\tdefault {", "\t\t$0", "\t}", "}"],
         "description": "Create a switch statement"
     },
     "Variable": {
@@ -86,18 +91,33 @@
     },
     "Struct": {
         "prefix": "struct",
-        "body": ["struct ${1:Name} {", "\t${2:field}: ${3:number}", "} end struct"],
+        "body": ["struct ${1:Name} {", "\t${2:field}: ${3:number}", "}"],
         "description": "Declare a struct type"
     },
     "Enum": {
         "prefix": "enum",
-        "body": ["enum ${1:Name} {", "\t${2:First}", "\t${3:Second}", "} end enum"],
+        "body": ["enum ${1:Name} {", "\t${2:First}", "\t${3:Second}", "}"],
         "description": "Declare an enum type"
     },
     "Namespace": {
         "prefix": "namespace",
-        "body": ["namespace ${1:Name} {", "\t$0", "} end namespace"],
+        "body": ["namespace ${1:Name} {", "\t$0", "}"],
         "description": "Create a namespace block"
+    },
+    "Try / Catch": {
+        "prefix": "trycatch",
+        "body": ["try {", "\t${1}", "} catch ${2:error} {", "\t$0", "}"],
+        "description": "Create a try/catch block"
+    },
+    "Defer": {
+        "prefix": "defer",
+        "body": ["defer {", "\t${1:functionCall()}", "}$0"],
+        "description": "Defer one direct named function call until scope exit"
+    },
+    "Unsafe": {
+        "prefix": "unsafe",
+        "body": ["unsafe {", "\t$0", "}"],
+        "description": "Create an unsafe block"
     },
     "Use Module": {
         "prefix": "use",

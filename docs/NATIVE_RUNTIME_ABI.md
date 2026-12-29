@@ -3,6 +3,10 @@
 This document records the runtime ABI currently visible in source. It is an
 implementation description, not a proposal for a new ABI.
 
+Windows paths are exercised in this checkout. Linux ABI exports and native
+integration fixtures are present in source, but this Windows session has not
+run them on Linux; do not treat source presence as Linux runtime verification.
+
 ## ABI version
 
 There is no separately versioned native runtime ABI yet. Compiler and runtime

@@ -1,0 +1,6 @@
+start {
+    let result: u64 = 0
+    unsafe {
+        __zp_asm("mov %1, %0", "=r", result)
+    }
+} stop

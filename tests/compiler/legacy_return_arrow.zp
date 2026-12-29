@@ -1,6 +1,6 @@
-start:
-    fn add(a: number, b: number) -> number:
+start {
+    fn add(a: number, b: number) -> number {
         return a + b
-    end
+    } end fn
     say(add(2, 3))
-stop
+} stop

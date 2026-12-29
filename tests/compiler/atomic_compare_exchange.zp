@@ -1,0 +1,17 @@
+fn main(): int {
+    let value: u64 = 10
+    let expected: u64 = 9
+    unsafe {
+        let address: usize = __zp_ptr_to_usize(&value)
+        let expectedAddress: usize = __zp_ptr_to_usize(&expected)
+        let result: u8 = __zp_atomic_compare_exchange_u64(address, expectedAddress, 11, 4, 0)
+        say(result)
+        say(expected)
+        expected = 10
+        let expectedAddressAgain: usize = __zp_ptr_to_usize(&expected)
+        let resultAgain: u8 = __zp_atomic_compare_exchange_u64(address, expectedAddressAgain, 12, 4, 0)
+        say(resultAgain)
+        say(value)
+    }
+    return 0
+} end fn

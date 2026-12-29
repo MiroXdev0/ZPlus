@@ -1,0 +1,8 @@
+start {
+    struct NativePoint native {
+        x: u32
+    } end struct
+
+    fn takeByValue(point: NativePoint): void {
+    } end fn
+} stop

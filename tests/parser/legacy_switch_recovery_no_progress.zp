@@ -1,5 +1,5 @@
-start:
+start {
     switch 1:
         pub fn broken()
     end
-stop
+} stop

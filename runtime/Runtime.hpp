@@ -3,9 +3,36 @@
 #include "compiler/ir/IR.hpp"
 
 #include <string>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace zplus::runtime {
+
+struct RuntimeStackFrame {
+    std::string name;
+    std::string sourceFile;
+    int line = 0;
+    int column = 0;
+};
+
+class RuntimeDiagnostic final : public std::runtime_error {
+public:
+    RuntimeDiagnostic(
+        const std::string& message,
+        zplus::ast::Location location,
+        std::vector<RuntimeStackFrame> frames,
+        std::vector<std::string> sourceFiles
+    )
+        : std::runtime_error(message),
+          location(std::move(location)),
+          frames(std::move(frames)),
+          sourceFiles(std::move(sourceFiles)) {}
+
+    zplus::ast::Location location;
+    std::vector<RuntimeStackFrame> frames;
+    std::vector<std::string> sourceFiles;
+};
 
 
 class Runtime {

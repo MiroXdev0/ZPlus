@@ -1,0 +1,31 @@
+start {
+    struct Point {
+        x: number
+        y: number
+    } end struct
+
+    enum State {
+        Ready
+        Done
+    } end enum
+
+    class Counter {
+        private let value: number = 0
+
+        pub fn increment(): void {
+            this.value += 1
+        } end fn
+
+        pub fn current(): number {
+            return this.value
+        } end fn
+    } end class
+
+    let point: Point = Point(3, 4)
+    let state: State = State.Ready
+    let counter = Counter()
+    counter.increment()
+    say(point.x + point.y)
+    say(state == State.Ready)
+    say(counter.current())
+} stop

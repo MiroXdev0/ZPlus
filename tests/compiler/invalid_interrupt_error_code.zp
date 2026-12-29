@@ -1,0 +1,5 @@
+interrupt fn invalidErrorCode(errorCode: number): void {
+} end fn
+
+start {
+} stop

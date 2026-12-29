@@ -20,6 +20,7 @@ public:
     void emitRet();
     void emitNop();
     std::size_t emitCallRel32Placeholder();
+    std::size_t emitLeaRipRaxPlaceholder();
     std::size_t emitJumpRel32Placeholder(std::uint8_t opcode);
     void patchRel32(std::size_t displacementOffset, std::size_t targetOffset);
 

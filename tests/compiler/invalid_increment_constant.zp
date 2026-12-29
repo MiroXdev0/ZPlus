@@ -1,0 +1,4 @@
+start {
+    const count: number = 1
+    count++
+} stop

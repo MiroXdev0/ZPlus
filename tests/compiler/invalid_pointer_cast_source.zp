@@ -1,0 +1,5 @@
+start {
+    unsafe {
+        let converted: i32* = ptrCast<i32*>(number(1))
+    }
+} stop

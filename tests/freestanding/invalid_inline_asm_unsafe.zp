@@ -1,0 +1,5 @@
+start {
+    let value: u64 = 1
+    let result: u64 = 0
+    __zp_asm("mov %1, %0", "=r", &result, "r", value)
+} stop

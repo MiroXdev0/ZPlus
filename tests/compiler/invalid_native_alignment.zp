@@ -1,0 +1,6 @@
+start {
+    struct Invalid native align(3) {
+        value: u8
+    } end struct
+    say(sizeof<Invalid>())
+} stop

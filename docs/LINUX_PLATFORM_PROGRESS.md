@@ -1,5 +1,8 @@
 # Z+ Linux Platform Progress
 
+Historical work log for the 1.4.0 Linux effort. Its commands and test counts
+describe that snapshot only; see [BACKEND.md](./BACKEND.md) for current claims.
+
 Release: Z+ 1.4.0  
 Target: Kali Linux x86-64  
 Started from `v1.4.0` at `e4add8a7ea37c8c31b7fd0d2036bfd7b9ab2e64c` with a

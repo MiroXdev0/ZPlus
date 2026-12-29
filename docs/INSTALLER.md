@@ -1,6 +1,13 @@
 # Z+ Windows installer
 
-The current Windows x64 release is a per-user Inno Setup installer. Its
+**Precompiled compiler releases are temporarily paused.** Existing downloads
+remain available from the [release repository](https://github.com/MiroXdev0/ZPluse-release/releases).
+To use the latest compiler changes, clone the source repository and build
+`zp` with the instructions in the root [README](../README.md). Building this
+installer is an optional distribution workflow and is separate from installing
+the VS Code extension.
+
+This document describes the Windows x64 per-user Inno Setup installer. Its
 version is read from the bundled `zp.exe`, so the installer and compiler
 metadata stay aligned. It includes the compiler, ZPBuild (`zpbuild` and its
 `zbuild` compatibility alias), ZPM, runtime DLLs, standard-library modules,

@@ -1,0 +1,11 @@
+fn main(): int {
+    let signedMinimum: i8 = i8(-128.0)
+    let signedMaximum: i8 = i8(127.0)
+    let unsignedMaximum: u8 = u8(255.0)
+    let wideMinimum: int = int(-9223372036854775808.0)
+    say(signedMinimum)
+    say(signedMaximum)
+    say(unsignedMaximum)
+    say(wideMinimum)
+    return 0
+} end fn

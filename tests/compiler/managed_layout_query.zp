@@ -1,0 +1,6 @@
+start {
+    struct Managed {
+        value: u32
+    } end struct
+    say(sizeof<Managed>())
+} stop

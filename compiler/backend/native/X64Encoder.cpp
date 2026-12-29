@@ -107,6 +107,15 @@ std::size_t X64Encoder::emitCallRel32Placeholder() {
     return offset;
 }
 
+std::size_t X64Encoder::emitLeaRipRaxPlaceholder() {
+    code_.emit8(0x48);
+    code_.emit8(0x8D);
+    code_.emit8(0x05);
+    const std::size_t offset = code_.size();
+    code_.emit32(0);
+    return offset;
+}
+
 std::size_t X64Encoder::emitJumpRel32Placeholder(std::uint8_t opcode) {
     if (opcode == 0xFF) {
         code_.emit8(0xE9);

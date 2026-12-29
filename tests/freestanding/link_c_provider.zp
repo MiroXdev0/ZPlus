@@ -1,0 +1,21 @@
+pub fn c_add(left: int, right: int): int {
+    return left + right
+} end fn
+
+pub fn c_read_global(): int {
+    return 0
+} end fn
+
+pub fn c_write_global(value: int): void {
+} end fn
+
+pub fn c_apply(
+    callback: fn(int, int): int,
+    left: int,
+    right: int
+): int {
+    return callback(left, right)
+} end fn
+
+start {
+} stop

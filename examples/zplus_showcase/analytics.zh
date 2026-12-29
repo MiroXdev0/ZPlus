@@ -1,0 +1,28 @@
+use "models.zh" as models
+
+pub fn identity<T: equatable>(value: T): T {
+    return value
+}
+
+pub fn firstOr<T>(values: T[], fallback: T): T {
+    if length(values) == 0 {
+        return fallback
+    }
+    return values[0]
+}
+
+pub fn averageHours(tickets: Ticket[]): number {
+    if length(tickets) == 0 {
+        return 0
+    }
+    let total: number = 0
+    for ticket in tickets {
+        total += ticket.hours
+    }
+    return total / length(tickets)
+}
+
+pub fn closeTicket(ticket: Ticket): Ticket {
+    ticket.state = TicketState.Closed
+    return ticket
+}

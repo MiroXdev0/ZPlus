@@ -1,0 +1,6 @@
+fn main(): void {
+} end fn
+
+fn invalid(value: string = 42): string {
+    return value
+} end fn

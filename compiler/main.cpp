@@ -19,6 +19,7 @@
 #include <string>
 #include <utility>
 #include <exception>
+#include <unordered_set>
 #include <vector>
 
 #ifdef _WIN32
@@ -194,10 +195,7 @@ void setupConsole() {
 void usage() {
 
     std::cout
-        << "Z+ Compiler " << zplus::VERSION << " --beta test --" << "\n"
-        << "IF YOU SEE THIS IT MEANS THAT THIS IS THE NEWEST VERSION OF Z+\n"
-        << "I DID THIS BEFORE REBUILDING SO CHATGPT CAN TELL ITS THE NEWEST 9:51PM 12/4/2026 \n" 
-
+        << "Z+ Compiler " << zplus::VERSION << '\n'
         << "Usage:\n"
         << "  zp <command> <file>\n\n"
 
@@ -213,9 +211,15 @@ void usage() {
         << "Options:\n"
         << "  -o <file>    Set native executable output path (build only)\n"
         << "  --emit-obj   Write a relocatable object instead of an executable\n"
-        << "  --target <windows-x86-64|linux-x86-64>  Select the native target\n"
-        << "  --linker <gnu|lld>  Select the Linux linker (link only)\n"
+        << "  --target <windows-x86-64|linux-x86-64|x86_64-freestanding>  Select the native target\n"
+        << "  --linker <gnu|lld|path>  Select the native linker (build/link)\n"
+        << "  --linker-arg <arg>  Pass an argument to the native linker (repeatable)\n"
         << "  --library <file>  Link a native shared library (repeatable)\n"
+        << "  --library-path <dir>  Add a native library search path (repeatable)\n"
+        << "  --linker-script <file>  Use a custom ELF linker script (freestanding/link)\n"
+        << "  --entry <symbol>  Use a custom executable entry symbol\n"
+        << "  --nostdlib  Reject and omit hosted runtime and standard libraries\n"
+        << "  --no-stack-protector  Disable stack protector instrumentation\n"
         << "  --windows-gui  Use the Windows GUI subsystem (Windows builds only)\n"
         << "  --source-stdin  Read check source from standard input\n"
         << "  -h, --help   Show this help message\n\n"
@@ -319,6 +323,120 @@ void printError(const zplus::Diagnostic& diagnostic) {
         diagnostic.category,
         diagnostic.relatedInformation
     );
+}
+
+std::string runtimeDisplayPath(
+    const std::string& sourceFile,
+    const std::vector<zplus::runtime::RuntimeStackFrame>& frames,
+    const std::vector<std::string>& sourceFiles,
+    const zplus::ast::Location& location
+) {
+    if (sourceFile.empty()) return {};
+    const std::filesystem::path path = pathFromUtf8(sourceFile);
+    const std::string filename = pathToUtf8(path.filename());
+    if (filename.empty()) return sourceFile;
+
+    std::unordered_set<std::string> matchingPaths;
+    const auto countMatch = [&](const std::string& candidate) {
+        if (candidate.empty()) return;
+        if (pathToUtf8(pathFromUtf8(candidate).filename()) == filename) {
+            matchingPaths.insert(candidate);
+        }
+    };
+    countMatch(location.sourceFile);
+    for (const auto& candidate : sourceFiles) countMatch(candidate);
+    for (const auto& frame : frames) countMatch(frame.sourceFile);
+    return matchingPaths.size() > 1 ? sourceFile : filename;
+}
+
+std::string legacyRuntimeDiagnosticMessage(
+    const zplus::runtime::RuntimeDiagnostic& diagnostic
+) {
+    std::ostringstream message;
+    const auto& location = diagnostic.location;
+    if (!location.sourceFile.empty() && location.line > 0 &&
+        location.column > 0) {
+        message << location.sourceFile << ':' << location.line << ':'
+                << location.column << ": ";
+    }
+    message << diagnostic.what();
+    for (const auto& frame : diagnostic.frames) {
+        message << "\n  at " << frame.name;
+        if (!frame.sourceFile.empty() && frame.line > 0 && frame.column > 0) {
+            message << " (" << frame.sourceFile << ':' << frame.line << ':'
+                    << frame.column << ')';
+        }
+    }
+    return std::string("runtime error: ") + message.str();
+}
+
+void printRuntimeDiagnostic(
+    const zplus::runtime::RuntimeDiagnostic& diagnostic
+) {
+    std::string message = diagnostic.what();
+    constexpr std::string_view runtimePrefix = "runtime error: ";
+    if (message.starts_with(runtimePrefix)) {
+        message.erase(0, runtimePrefix.size());
+    }
+    std::cerr << "error[E6001]: " << message << '\n';
+
+    const auto& location = diagnostic.location;
+    const int spanLine = location.spanStartLine;
+    const int spanColumn = location.spanStartColumn;
+    if (!location.sourceFile.empty()) {
+        std::cerr << "  --> "
+                  << runtimeDisplayPath(location.sourceFile,
+                                        diagnostic.frames,
+                                        diagnostic.sourceFiles, location);
+        if (spanLine > 0) {
+            std::cerr << ':' << spanLine;
+            if (spanColumn > 0) std::cerr << ':' << spanColumn;
+        }
+        std::cerr << '\n';
+
+        std::string sourceLine;
+        if (readSourceLine(location.sourceFile, spanLine, sourceLine)) {
+            const std::string expandedLine = expandTabs(sourceLine);
+            const std::size_t lineWidth =
+                std::to_string(spanLine).size();
+            std::size_t caretColumn = 0;
+            const std::size_t prefixLength = spanColumn > 1
+                ? (std::min)(static_cast<std::size_t>(spanColumn - 1),
+                             sourceLine.size())
+                : 0;
+            for (std::size_t index = 0; index < prefixLength; ++index) {
+                caretColumn += sourceLine[index] == '\t'
+                    ? 4 - (caretColumn % 4)
+                    : 1;
+            }
+            std::size_t underlineWidth = 1;
+            if (location.endLine == spanLine &&
+                location.endColumn > spanColumn) {
+                underlineWidth = static_cast<std::size_t>(
+                    location.endColumn - spanColumn);
+            } else if (spanColumn > 0 &&
+                       static_cast<std::size_t>(spanColumn - 1) <
+                           sourceLine.size()) {
+                underlineWidth = sourceLine.size() -
+                    static_cast<std::size_t>(spanColumn - 1);
+            }
+            underlineWidth = (std::max<std::size_t>)(1, (std::min)(
+                underlineWidth,
+                expandedLine.size() > caretColumn
+                    ? expandedLine.size() - caretColumn
+                    : std::size_t{1}));
+
+            std::cerr << std::string(lineWidth + 1, ' ') << "|\n"
+                      << std::setw(static_cast<int>(lineWidth))
+                      << spanLine << " | " << expandedLine << '\n'
+                      << std::string(lineWidth + 1, ' ') << "| "
+                      << std::string(caretColumn, ' ')
+                      << std::string(underlineWidth, '^') << '\n';
+        }
+    }
+    for (const auto& frame : diagnostic.frames) {
+        std::cerr << "  = in " << frame.name << '\n';
+    }
 }
 
 void printWarning(
@@ -527,10 +645,15 @@ int runCli(
     bool emitObject = false;
     std::string targetName;
     std::string linkerName;
+    std::filesystem::path linkerScript;
+    std::string entrySymbol;
+    bool nostdlib = false;
     bool sourceFromStdin = false;
     std::vector<std::string> programArguments;
     std::vector<std::filesystem::path> linkObjects;
     std::vector<std::filesystem::path> linkLibraries;
+    std::vector<std::filesystem::path> librarySearchPaths;
+    std::vector<std::string> linkerArguments;
 
 
     for (int i = 3; i < argc; ++i) {
@@ -587,16 +710,60 @@ int runCli(
         }
 
         if (argument == "--linker") {
-            if (command != "link" || !linkerName.empty() ||
+            if ((command != "link" && command != "build") || !linkerName.empty() ||
                 i + 1 >= argc || std::string(argv[i + 1]).empty()) {
-                printError("option '--linker' requires exactly one linker for 'link'");
+                printError("option '--linker' requires exactly one linker for 'build' or 'link'");
                 return 1;
             }
             linkerName = argv[++i];
-            if (linkerName != "gnu" && linkerName != "lld") {
-                printError("unsupported linker '" + linkerName + "' (expected 'gnu' or 'lld')");
+            continue;
+        }
+
+        if (argument == "--linker-arg") {
+            if ((command != "link" && command != "build") ||
+                i + 1 >= argc || std::string(argv[i + 1]).empty()) {
+                printError("option '--linker-arg' requires exactly one linker argument");
                 return 1;
             }
+            linkerArguments.emplace_back(argv[++i]);
+            continue;
+        }
+
+        if (argument == "--linker-script") {
+            if (i + 1 >= argc || std::string(argv[i + 1]).empty()) {
+                printError("option '--linker-script' requires exactly one path");
+                return 1;
+            }
+            linkerScript = pathFromUtf8(argv[++i]);
+            continue;
+        }
+
+        if (argument == "--entry") {
+            if (i + 1 >= argc || std::string(argv[i + 1]).empty()) {
+                printError("option '--entry' requires exactly one symbol");
+                return 1;
+            }
+            entrySymbol = argv[++i];
+            continue;
+        }
+
+        if (argument == "--nostdlib") {
+            if (command != "build" && command != "link") {
+                printError("option '--nostdlib' is valid only with build or link");
+                return 1;
+            }
+            nostdlib = true;
+            continue;
+        }
+
+        if (argument == "--no-stack-protector") {
+            if (command != "build" && command != "link") {
+                printError("option '--no-stack-protector' is valid only with build or link");
+                return 1;
+            }
+            printWarning(
+                "'--no-stack-protector' is unnecessary: the Z+ native backend "
+                "does not emit stack-protector instrumentation");
             continue;
         }
 
@@ -607,6 +774,16 @@ int runCli(
                 return 1;
             }
             linkLibraries.push_back(pathFromUtf8(argv[++i]));
+            continue;
+        }
+
+        if (argument == "--library-path") {
+            if (command != "link" || i + 1 >= argc ||
+                std::string(argv[i + 1]).empty()) {
+                printError("option '--library-path' requires a directory for 'link'");
+                return 1;
+            }
+            librarySearchPaths.push_back(pathFromUtf8(argv[++i]));
             continue;
         }
 
@@ -665,6 +842,8 @@ int runCli(
                 target = zplus::backend::native::NativeTarget::windowsX64();
             } else if (targetName == "linux-x86-64") {
                 target = zplus::backend::native::NativeTarget::linuxX64();
+            } else if (targetName == "x86_64-freestanding") {
+                target = zplus::backend::native::NativeTarget::x86_64Freestanding();
             } else {
                 printError("unknown native target '" + targetName + "'");
                 return 1;
@@ -674,8 +853,19 @@ int runCli(
         request.target = target;
         request.objects = std::move(linkObjects);
         request.libraries = std::move(linkLibraries);
+        request.librarySearchPaths = std::move(librarySearchPaths);
+        request.linkerArguments = std::move(linkerArguments);
         request.output = outputPath;
         request.linker = linkerName;
+        request.linkerScript = linkerScript;
+        request.entrySymbol = entrySymbol;
+        request.freestanding =
+            target.operatingSystem ==
+            zplus::backend::native::OperatingSystem::Freestanding;
+        if (nostdlib && !request.freestanding) {
+            printError("'--nostdlib' requires the x86_64-freestanding target");
+            return 1;
+        }
         const zplus::backend::native::LinkResult result =
             zplus::backend::native::linkNativeObjects(request);
         if (result.exitCode != 0) {
@@ -744,8 +934,11 @@ int runCli(
         if (!outputPathSet) {
             if (emitObject) {
                 outputPath = pathFromUtf8(filename).replace_extension(
-                    targetName == "linux-x86-64" ? ".o" : ".obj");
+                    targetName == "windows-x86-64" ? ".obj" : ".o");
             } else {
+                if (targetName == "x86_64-freestanding") {
+                    outputPath = pathFromUtf8(filename).replace_extension(".elf");
+                } else
 #ifdef _WIN32
                 outputPath = pathFromUtf8(filename).replace_extension(".exe");
 #else
@@ -773,14 +966,47 @@ int runCli(
                     target = zplus::backend::native::NativeTarget::windowsX64();
                 } else if (targetName == "linux-x86-64") {
                     target = zplus::backend::native::NativeTarget::linuxX64();
+                } else if (targetName == "x86_64-freestanding") {
+                    target = zplus::backend::native::NativeTarget::x86_64Freestanding();
                 } else {
                     throw std::runtime_error(
                         "unknown native target '" + targetName +
-                        "' (expected windows-x86-64 or linux-x86-64)");
+                        "' (expected windows-x86-64, linux-x86-64, or x86_64-freestanding)");
                 }
+            }
+            if (nostdlib &&
+                target.operatingSystem !=
+                    zplus::backend::native::OperatingSystem::Freestanding) {
+                throw std::runtime_error(
+                    "'--nostdlib' requires the x86_64-freestanding target");
             }
             if (emitObject) {
                 generator.writeObjectFile(module, outputPath, target);
+            } else if (target.operatingSystem ==
+                       zplus::backend::native::OperatingSystem::Freestanding) {
+                const auto objectPath =
+                    outputPath.parent_path() /
+                    (outputPath.filename().string() + ".o");
+                generator.writeObjectFile(module, objectPath, target);
+                zplus::backend::native::LinkRequest request;
+                request.target = target;
+                request.objects = {objectPath};
+                request.linker = linkerName;
+                request.output = outputPath;
+                request.linkerScript = linkerScript;
+                request.entrySymbol = entrySymbol;
+                request.linkerArguments = linkerArguments;
+                request.freestanding = true;
+                const auto result =
+                    zplus::backend::native::linkNativeObjects(request);
+                std::filesystem::remove(objectPath);
+                if (result.exitCode != 0) {
+                    throw std::runtime_error(
+                        "freestanding ELF linking failed" +
+                        (result.diagnostics.empty()
+                             ? std::string{}
+                             : std::string(": ") + result.diagnostics));
+                }
             } else {
                 const auto host =
                     zplus::backend::native::NativeTarget::forHost();
@@ -825,8 +1051,17 @@ int runCli(
 
             zplus::runtime::Runtime runtime;
 
-            runtime.execute(module, programArguments);
+            return runtime.execute(module, programArguments);
 
+        }
+        catch (const zplus::runtime::RuntimeDiagnostic& error) {
+            if (diagnosticsJson) {
+                printError(legacyRuntimeDiagnosticMessage(error),
+                           0, 0, {}, "E6001");
+            } else {
+                printRuntimeDiagnostic(error);
+            }
+            return 1;
         }
         catch (const std::exception& error) {
 
@@ -841,8 +1076,6 @@ int runCli(
 
             return 1;
         }
-
-        return 0;
     }
 
     return 0;

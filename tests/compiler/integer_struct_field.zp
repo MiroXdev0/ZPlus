@@ -1,0 +1,7 @@
+start {
+    struct Counter {
+        value: int
+    } end struct
+    let counter = Counter(42)
+    say(counter.value)
+} stop

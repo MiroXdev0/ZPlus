@@ -56,6 +56,7 @@ ZBuild project commands require a `zproject.toml` in the active file's directory
 - Go to Definition for declarations in the current document and directly/nested `use` dependencies.
 - Public Z+ graphics module functions participate in completion, signature help, hover, and definition navigation for `use zp.graphics` when the standard-library source is present in the workspace or beside this extension's project.
 - Document outline, snippets, bracket matching, and indentation/folding rules.
+- Block snippets use recommended brace-only closing syntax (`}`); the compiler still accepts explicit `} end <kind>` terminators and supported legacy colon blocks.
 - Format Document and Format Selection use a lexical scanner to indent brace-delimited and legacy colon-delimited blocks. They preserve code tokens, comments, and string contents and remove trailing whitespace; they do not rewrite expressions or move braces. Selection formatting only edits complete selected lines and leaves partial boundary lines untouched. Enable VS Code's `editor.formatOnSave` setting to format on save.
 - Compiler-generated diagnostics with source positions; successful checks clear old diagnostics.
 - Test Explorer discovers `zproject.toml` projects and delegates each project suite to `zpbuild test`; ZPBuild remains responsible for selecting and running test targets.

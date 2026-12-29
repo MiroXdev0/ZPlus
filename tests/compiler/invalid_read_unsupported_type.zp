@@ -1,0 +1,4 @@
+start {
+    let value = read<char>("Character: ")
+    say(value)
+} stop

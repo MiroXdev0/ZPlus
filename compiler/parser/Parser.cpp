@@ -1,8 +1,13 @@
 #include "Parser.hpp"
 
+#include <algorithm>
+#include <charconv>
 #include <functional>
 #include <initializer_list>
+#include <limits>
+#include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace zplus::parser {
@@ -24,6 +29,9 @@ void setLocation(
             token.column,
             token.sourceFile
         );
+    node.location.endLine = token.line;
+    node.location.endColumn = token.column +
+        static_cast<int>(token.value.size());
 }
 
 bool isStatementBoundary(TokenType type) {
@@ -325,6 +333,10 @@ Parser::parseProgram() {
     }
 
     std::size_t startCount = 0;
+    std::size_t explicitMainCount = 0;
+    std::unordered_set<std::string> topLevelFunctionNames;
+    const bool moduleSource = !tokens_.empty() &&
+        tokens_.front().sourceFile.ends_with(".zh");
     std::function<void(const std::vector<zplus::ast::Stmt>&, bool, const std::string&)>
         validateScope;
     std::function<void(const zplus::ast::Statement&, bool, const std::string&)>
@@ -523,11 +535,42 @@ Parser::parseProgram() {
                         "a source file must contain exactly one top-level start block");
             }
             validateScope(start->body, true, "start block");
+        } else if (moduleSource &&
+                   (isConstrainedDeclaration(*statement) ||
+                    dynamic_cast<const zplus::ast::VariableDeclaration*>(
+                       statement.get()))) {
+            const auto [kind, name] = declarationName(*statement);
+            (void)kind;
+            if (!name.empty() && !topLevelFunctionNames.insert(name).second) {
+                errorAt(Token{TokenType::Unknown, {}, statement->location.line,
+                             statement->location.column, statement->location.sourceFile},
+                       "duplicate declaration '" + name + "' in module scope");
+            }
+            validateStatement(*statement, true, "module scope");
+        } else if (const auto* function =
+                      dynamic_cast<const zplus::ast::FunctionDeclaration*>(
+                          statement.get())) {
+            if (!topLevelFunctionNames.insert(function->name).second) {
+                errorAt(Token{TokenType::Unknown, {}, function->location.line,
+                             function->location.column, function->location.sourceFile},
+                       "duplicate declaration '" + function->name +
+                           "' in module scope");
+            }
+            if (function->name == "main") {
+                ++explicitMainCount;
+                if (explicitMainCount > 1) {
+                   errorAt(Token{TokenType::Unknown, {}, function->location.line,
+                                 function->location.column, function->location.sourceFile},
+                           "multiple entry points: duplicate 'fn main' declaration");
+                }
+            }
+            validateScope(function->body, false, "function body");
         } else if (!dynamic_cast<const zplus::ast::UseDeclaration*>(statement.get()) &&
                    !dynamic_cast<const zplus::ast::ImportDeclaration*>(statement.get())) {
             const auto [kind, name] = declarationName(*statement);
             const std::string message = isConstrainedDeclaration(*statement)
-                ? "'" + kind + "' declarations must be inside the program's start block"
+                ? "'" + kind + "' declarations must be inside the program's start block "
+                  "or be a top-level function"
                 : "top-level statements must be inside the program's start block";
             errorAt(Token{TokenType::Unknown, {}, statement->location.line,
                           statement->location.column, statement->location.sourceFile},
@@ -536,9 +579,28 @@ Parser::parseProgram() {
         }
     }
 
-    if (startCount == 0) {
+    if (startCount != 0 && explicitMainCount != 0) {
+        const auto mainFunction = std::find_if(
+            program->statements.begin(), program->statements.end(),
+            [](const zplus::ast::Stmt& statement) {
+                const auto* function = statement
+                   ? dynamic_cast<const zplus::ast::FunctionDeclaration*>(
+                         statement.get())
+                   : nullptr;
+                return function && function->name == "main";
+            });
+        if (mainFunction != program->statements.end()) {
+            errorAt(Token{TokenType::Unknown, {},
+                         (*mainFunction)->location.line,
+                         (*mainFunction)->location.column,
+                         (*mainFunction)->location.sourceFile},
+                   "a program cannot contain both 'fn main()' and a top-level 'start' block");
+        }
+    }
+
+    if (!moduleSource && startCount == 0 && explicitMainCount == 0) {
         errorAt(tokens_.empty() ? Token{} : tokens_.front(),
-                "a source file must contain one top-level start block");
+                "a source file must contain an entry point: 'fn main()' or a top-level 'start' block");
     }
 
     return program;
@@ -554,7 +616,111 @@ Parser::parseStatement() {
         return nullptr;
     }
 
+    if (check(TokenType::Identifier) &&
+        (current().value == "global" ||
+         current().value == "section" ||
+         current().value == "align")) {
+        const Token modifier = advance();
+        std::optional<std::string> sectionName;
+        std::size_t alignment = 1;
+        if (modifier.value == "section") {
+            consume(TokenType::LeftParen, "expected '(' after 'section'");
+            if (!check(TokenType::String)) {
+                errorAt(current(), "section name must be a string literal");
+            } else {
+                sectionName = advance().value;
+            }
+            consume(TokenType::RightParen, "expected ')' after section name");
+        } else if (modifier.value == "align") {
+            consume(TokenType::LeftParen, "expected '(' after 'align'");
+            if (!check(TokenType::Number)) {
+                errorAt(current(), "global alignment must be a positive integer");
+            } else {
+                const Token alignmentToken = advance();
+                unsigned value = 0;
+                const auto parsed = std::from_chars(
+                    alignmentToken.value.data(),
+                    alignmentToken.value.data() + alignmentToken.value.size(),
+                    value);
+                if (parsed.ec != std::errc{} ||
+                    parsed.ptr != alignmentToken.value.data() +
+                                      alignmentToken.value.size() ||
+                    value == 0) {
+                    errorAt(alignmentToken,
+                            "global alignment must be a positive integer");
+                } else {
+                    alignment = value;
+                }
+            }
+            consume(TokenType::RightParen, "expected ')' after alignment");
+        }
+        if (!check(TokenType::Let) && !check(TokenType::Const)) {
+            errorAt(current(), "'" + modifier.value +
+                               "' must be followed by 'let' or 'const'");
+            return nullptr;
+        }
+        auto declaration = parseVariable(check(TokenType::Const));
+        if (auto* variable =
+                dynamic_cast<zplus::ast::VariableDeclaration*>(declaration.get())) {
+            variable->isGlobal = true;
+            variable->alignment = alignment;
+            if (sectionName) variable->sectionName = *sectionName;
+        }
+        return declaration;
+    }
+
+    if (check(TokenType::Identifier) && current().value == "interrupt") {
+        const Token marker = current();
+        advance();
+        std::optional<std::uint16_t> vector;
+        if (match(TokenType::LeftParen)) {
+            if (!check(TokenType::Number)) {
+                errorAt(current(), "interrupt vector must be an integer from 0 through 255");
+            } else {
+                const Token vectorToken = advance();
+                unsigned value = 0;
+                const auto parsed = std::from_chars(
+                    vectorToken.value.data(),
+                    vectorToken.value.data() + vectorToken.value.size(), value);
+                if (parsed.ec != std::errc{} ||
+                    parsed.ptr != vectorToken.value.data() + vectorToken.value.size() ||
+                    value > 255) {
+                    errorAt(vectorToken,
+                            "interrupt vector must be an integer from 0 through 255");
+                } else {
+                    vector = static_cast<std::uint16_t>(value);
+                }
+            }
+            consume(TokenType::RightParen,
+                    "expected ')' after interrupt vector");
+        }
+        if (!check(TokenType::Fn)) {
+            errorAt(marker, "'interrupt' must be followed by a function declaration");
+            return nullptr;
+        }
+        auto declaration = parseFunction();
+        if (auto* function = dynamic_cast<zplus::ast::FunctionDeclaration*>(
+                declaration.get())) {
+            function->isInterrupt = true;
+            function->interruptVector = vector;
+        }
+        return declaration;
+    }
+
     switch (current().type) {
+
+        case TokenType::Unsafe: {
+            const Token token = advance();
+            if (!match(TokenType::LeftBrace)) {
+                errorAt(token, "expected '{' after 'unsafe'");
+                return nullptr;
+            }
+            auto block = std::make_unique<zplus::ast::BlockStatement>();
+            setLocation(*block, token);
+            block->isUnsafe = true;
+            block->statements = parseBracedBody(previous(), "unsafe");
+            return block;
+        }
 
         case TokenType::Start:
             return parseStartBlock();
@@ -579,6 +745,70 @@ Parser::parseStatement() {
 
         case TokenType::Fn:
             return parseFunction();
+
+        case TokenType::Extern: {
+            const Token externToken = advance();
+            std::string callingConvention = "target";
+            if (match(TokenType::LeftParen)) {
+                if (!check(TokenType::Identifier)) {
+                    errorAt(current(),
+                            "extern calling convention must be 'systemv' or 'microsoft'");
+                } else {
+                    const Token convention = advance();
+                    if (convention.value == "systemv") {
+                        callingConvention = "systemv";
+                    } else if (convention.value == "microsoft") {
+                        callingConvention = "microsoft";
+                    } else {
+                        errorAt(convention,
+                                "unsupported extern calling convention '" +
+                                convention.value +
+                                "'; use 'systemv' or 'microsoft'");
+                    }
+                }
+                consume(TokenType::RightParen,
+                        "expected ')' after extern calling convention");
+            }
+            if (check(TokenType::Let) || check(TokenType::Const)) {
+                if (!blockSyntaxStack_.empty()) {
+                    errorAt(externToken,
+                            "'extern' globals are only allowed at module scope");
+                    return nullptr;
+                }
+                auto declaration = parseVariable(check(TokenType::Const));
+                if (auto* variable =
+                        dynamic_cast<zplus::ast::VariableDeclaration*>(declaration.get())) {
+                    variable->isExtern = true;
+                    variable->externalName = variable->name;
+                }
+                return declaration;
+            }
+            if (!check(TokenType::Fn)) {
+                errorAt(externToken, "'extern' must be followed by 'fn'");
+                return nullptr;
+            }
+            if (!blockSyntaxStack_.empty()) {
+                errorAt(externToken,
+                        "'extern' function declarations are only allowed at module scope");
+                while (!isAtEnd() &&
+                       !check(TokenType::Semicolon) &&
+                       !check(TokenType::RightBrace) &&
+                       !check(TokenType::Newline)) {
+                    advance();
+                }
+                match(TokenType::Semicolon);
+                return nullptr;
+            }
+            parsingExternDeclaration_ = true;
+            auto declaration = parseFunction();
+            parsingExternDeclaration_ = false;
+            if (auto* function =
+                    dynamic_cast<zplus::ast::FunctionDeclaration*>(declaration.get())) {
+                function->isExtern = true;
+                function->callingConvention = callingConvention;
+            }
+            return declaration;
+        }
 
         case TokenType::Try:
             return parseTryStatement();
@@ -769,26 +999,21 @@ Parser::parseStartBlock() {
         return statement;
     }
 
-    validateBlockSyntax(BlockSyntax::Legacy, token);
-    consume(TokenType::Colon, "expected '{' after 'start' (or ':' for legacy syntax)");
-    skipNewlines();
-    blockSyntaxStack_.push_back(BlockSyntax::Legacy);
-    while (!isAtEnd() && !check(TokenType::Stop)) {
-        if (check(TokenType::End) || check(TokenType::RightBrace)) {
-            error("unexpected block terminator inside legacy 'start:'; expected 'stop'");
+    if (check(TokenType::Colon)) {
+        errorAt(current(),
+                "legacy entry-point syntax is no longer supported\n"
+                "help: replace 'start:' with 'start {'\n"
+                "help: close the block with '} stop'");
+        advance();
+        while (!isAtEnd() && !check(TokenType::Stop)) {
             advance();
-            skipNewlines();
-            continue;
         }
-        auto child = parseStatement();
-        if (child) statement->body.push_back(std::move(child));
-        else synchronizeWithProgress();
-        skipNewlines();
+        match(TokenType::Stop);
+        return nullptr;
     }
-    blockSyntaxStack_.pop_back();
-    consume(TokenType::Stop, "expected 'stop' to close 'start:'");
 
-    return statement;
+    error("expected '{' after 'start'");
+    return nullptr;
 }
 
 
@@ -1362,6 +1587,16 @@ Parser::parseFunction() {
         hasColonReturnType = true;
     }
 
+    if (parsingExternDeclaration_) {
+        if (function->isInterrupt) {
+            error("an 'extern' function cannot be an interrupt handler");
+            return nullptr;
+        }
+        function->isExtern = true;
+        consumeOptionalSemicolon();
+        return function;
+    }
+
     if (match(TokenType::LeftBrace)) {
         const Token opening = previous();
         function->body = parseBracedBody(opening, "fn");
@@ -1397,6 +1632,7 @@ Parser::parseParameters() {
         "expected '(' after function name"
     );
 
+    skipNewlines();
     if (check(TokenType::RightParen)) {
 
         advance();
@@ -1404,6 +1640,12 @@ Parser::parseParameters() {
     }
 
     while (!isAtEnd()) {
+
+        skipNewlines();
+        if (check(TokenType::RightParen)) {
+            advance();
+            return parameters;
+        }
 
         if (!check(TokenType::Identifier)) {
 
@@ -1435,6 +1677,8 @@ Parser::parseParameters() {
 
         if (match(TokenType::Colon)) {
 
+            skipNewlines();
+
             parameter->type =
                 parseType();
 
@@ -1445,6 +1689,8 @@ Parser::parseParameters() {
 
 
         if (match(TokenType::Equal)) {
+
+            skipNewlines();
 
             parameter->defaultValue =
                 parseExpression();
@@ -1458,9 +1704,13 @@ Parser::parseParameters() {
             std::move(parameter)
         );
 
+        skipNewlines();
+
         if (!match(TokenType::Comma)) {
             break;
         }
+
+        skipNewlines();
 
         if (check(TokenType::RightParen)) {
 
@@ -1848,6 +2098,7 @@ Parser::parseBracedBody(
 
     if (check(TokenType::RightBrace)) {
         advance();
+        skipNewlines();
     } else {
         errorAt(current(), "expected '}' to close '" + name +
             "' block opened at line " + std::to_string(opening.line) +
@@ -1866,38 +2117,43 @@ void Parser::consumeExplicitTerminator(
         ? "'stop'"
         : "'end " + name + "'";
     if (expected == TokenType::Stop) {
+        skipNewlines();
         if (match(TokenType::Stop)) return;
+        if (check(TokenType::RightBrace)) return;
         error("expected " + expectedText + " to close '" + name +
             "' block opened at line " + std::to_string(opening.line) +
             "; found " + describeToken(current()));
         return;
     }
 
-    if (!match(TokenType::End)) {
-        error("expected " + expectedText + " after closing brace of '" +
-            name + "' block opened at line " + std::to_string(opening.line) +
-            "; found " + describeToken(current()));
+    skipNewlines();
+    if (!check(TokenType::End)) {
         return;
     }
 
-    if (match(expected)) return;
+    const Token endToken = current();
+    const Token actual = peek(1);
+    if (actual.type == expected) {
+        advance();
+        advance();
+        return;
+    }
 
-    if (current().type == TokenType::Fn || current().type == TokenType::If ||
-        current().type == TokenType::While || current().type == TokenType::For ||
-        current().type == TokenType::Repeat || current().type == TokenType::Switch ||
-        current().type == TokenType::Try || current().type == TokenType::Defer ||
-        current().type == TokenType::Struct || current().type == TokenType::Class ||
-        current().type == TokenType::Enum || current().type == TokenType::Namespace) {
-        const Token actual = advance();
+    if (actual.type == TokenType::Fn || actual.type == TokenType::If ||
+        actual.type == TokenType::While || actual.type == TokenType::For ||
+        actual.type == TokenType::Repeat || actual.type == TokenType::Switch ||
+        actual.type == TokenType::Try || actual.type == TokenType::Defer ||
+        actual.type == TokenType::Struct || actual.type == TokenType::Class ||
+        actual.type == TokenType::Enum || actual.type == TokenType::Namespace) {
         errorAt(actual, "block opened as '" + name + "' at line " +
             std::to_string(opening.line) + " was closed with 'end " +
             blockName(actual.type) + "'; expected " + expectedText);
         return;
     }
 
-    error("expected " + expectedText + " after closing brace of '" +
+    errorAt(endToken, "expected " + expectedText + " after closing brace of '" +
         name + "' block opened at line " + std::to_string(opening.line) +
-        "; found " + describeToken(current()));
+        "; found " + describeToken(actual));
 }
 
 
@@ -1963,7 +2219,12 @@ Parser::parseAssignment() {
         return nullptr;
     }
 
-    // Assignment targets are limited to identifiers, members, and indexes.
+    const auto* unaryTarget =
+        dynamic_cast<zplus::ast::UnaryExpression*>(left.get());
+    const bool pointerDereferenceTarget =
+        unaryTarget && unaryTarget->operatorType == zplus::TokenType::Star;
+
+    // Assignment targets are identifiers, members, indexes, or pointer dereferences.
     if (
         !zplus::ast::isIdentifier(
             left.get()
@@ -1974,6 +2235,7 @@ Parser::parseAssignment() {
         dynamic_cast<
             zplus::ast::IndexExpression*
         >(left.get()) == nullptr
+        && !pointerDereferenceTarget
     ) {
 
         errorAt(
@@ -2100,6 +2362,12 @@ Parser::parseLogicalOr() {
             *binary,
             token
         );
+
+        binary->location.spanStartLine = expression->location.spanStartLine;
+        binary->location.spanStartColumn = expression->location.spanStartColumn;
+        binary->location.sourceFile = expression->location.sourceFile;
+        binary->location.endLine = right->location.endLine;
+        binary->location.endColumn = right->location.endColumn;
 
         binary->left =
             std::move(expression);
@@ -2564,6 +2832,12 @@ Parser::parseFactor() {
             token
         );
 
+        binary->location.spanStartLine = expression->location.spanStartLine;
+        binary->location.spanStartColumn = expression->location.spanStartColumn;
+        binary->location.sourceFile = expression->location.sourceFile;
+        binary->location.endLine = right->location.endLine;
+        binary->location.endColumn = right->location.endColumn;
+
         binary->left =
             std::move(expression);
 
@@ -2796,6 +3070,10 @@ Parser::parseCall(
     std::unique_ptr<zplus::ast::Expression> callee
 ) {
 
+    const zplus::ast::Location calleeLocation = callee
+        ? callee->location
+        : zplus::ast::Location{};
+
     const Token token =
         consume(
             TokenType::LeftParen,
@@ -2818,6 +3096,16 @@ Parser::parseCall(
     expression->arguments =
         parseArguments();
 
+    expression->location.spanStartLine = calleeLocation.spanStartLine;
+    expression->location.spanStartColumn = calleeLocation.spanStartColumn;
+    expression->location.sourceFile = calleeLocation.sourceFile;
+    if (!tokens_.empty()) {
+        const Token& end = previous();
+        expression->location.endLine = end.line;
+        expression->location.endColumn = end.column +
+            static_cast<int>(end.value.size());
+    }
+
     return expression;
 }
 
@@ -2831,6 +3119,7 @@ Parser::parseArguments() {
         std::unique_ptr<zplus::ast::Expression>
     > arguments;
 
+    skipNewlines();
     if (check(TokenType::RightParen)) {
 
         advance();
@@ -2838,6 +3127,12 @@ Parser::parseArguments() {
     }
 
     while (!isAtEnd()) {
+
+        skipNewlines();
+        if (check(TokenType::RightParen)) {
+            advance();
+            return arguments;
+        }
 
         auto argument =
             parseExpression();
@@ -2850,9 +3145,13 @@ Parser::parseArguments() {
             std::move(argument)
         );
 
+        skipNewlines();
+
         if (!match(TokenType::Comma)) {
             break;
         }
+
+        skipNewlines();
 
         if (check(TokenType::RightParen)) {
 
@@ -2877,6 +3176,10 @@ std::unique_ptr<zplus::ast::Expression>
 Parser::parseIndex(
     std::unique_ptr<zplus::ast::Expression> object
 ) {
+
+    const zplus::ast::Location objectLocation = object
+        ? object->location
+        : zplus::ast::Location{};
 
     const Token token =
         consume(
@@ -2908,6 +3211,14 @@ Parser::parseIndex(
         TokenType::RightBracket,
         "expected ']' after index"
     );
+
+    expression->location.spanStartLine = objectLocation.spanStartLine;
+    expression->location.spanStartColumn = objectLocation.spanStartColumn;
+    expression->location.sourceFile = objectLocation.sourceFile;
+    const Token& end = previous();
+    expression->location.endLine = end.line;
+    expression->location.endColumn = end.column +
+        static_cast<int>(end.value.size());
 
     return expression;
 }
@@ -3144,11 +3455,17 @@ Parser::parsePrimary() {
         return identifier;
     }
 
-    if (check(TokenType::StringType) && peek(1).type == TokenType::LeftParen) {
+    if ((check(TokenType::StringType) || check(TokenType::NumberType)) &&
+        peek(1).type == TokenType::LeftParen) {
         advance();
         auto identifier = std::make_unique<zplus::ast::Identifier>();
         setLocation(*identifier, token);
-        identifier->name = "string";
+        identifier->name = token.value;
+        if (identifier->name.empty()) {
+            identifier->name = token.type == TokenType::NumberType
+                ? "number"
+                : "string";
+        }
         return identifier;
     }
 
@@ -3453,16 +3770,31 @@ Parser::parseType() {
     type->location.sourceFile = token.sourceFile;
 
 
-    while (
-        check(TokenType::LeftBracket) &&
-        peek(1).type == TokenType::RightBracket
-    ) {
+    std::vector<std::optional<std::size_t>> arraySuffixes;
+    while (check(TokenType::LeftBracket)) {
         advance();
-        consume(
-            TokenType::RightBracket,
-            "expected ']' in array type"
-        );
+        std::optional<std::size_t> fixedLength;
+        if (check(TokenType::Number)) {
+            const Token length = current();
+            advance();
+            try {
+                const unsigned long long parsed = std::stoull(length.value);
+                if (parsed > std::numeric_limits<std::size_t>::max()) {
+                    errorAt(length, "fixed array length is outside the supported range");
+                } else {
+                    fixedLength = static_cast<std::size_t>(parsed);
+                }
+            } catch (...) {
+                errorAt(length, "fixed array length must be a nonnegative integer");
+            }
+        }
+        consume(TokenType::RightBracket,
+                "expected ']' in array type; fixed arrays use [length]");
 
+        arraySuffixes.push_back(fixedLength);
+    }
+    for (auto suffix = arraySuffixes.rbegin();
+         suffix != arraySuffixes.rend(); ++suffix) {
         auto arrayType =
             std::make_unique<
                 zplus::ast::Type
@@ -3473,6 +3805,7 @@ Parser::parseType() {
 
         arrayType->elementType =
             std::move(type);
+        arrayType->fixedArrayLength = *suffix;
 
         type = std::move(arrayType);
     }
@@ -3488,7 +3821,7 @@ Parser::parseType() {
     }
 
 
-    if (match(TokenType::Star)) {
+    while (match(TokenType::Star)) {
 
         auto pointerType =
             std::make_unique<
@@ -3501,7 +3834,7 @@ Parser::parseType() {
         pointerType->elementType =
             std::move(type);
 
-        return pointerType;
+        type = std::move(pointerType);
     }
 
     return type;
@@ -3863,6 +4196,75 @@ Parser::parseStruct() {
     advance();
 
     declaration->genericParameters = parseGenericParameters();
+    const auto parseAlignment = [this](std::size_t& output,
+                                       const std::string& owner) {
+        if (!check(TokenType::Identifier) || current().value != "align") {
+            return false;
+        }
+        advance();
+        consume(TokenType::LeftParen, "expected '(' after 'align'");
+        if (!check(TokenType::Number)) {
+            error("alignment must be a positive power-of-two integer");
+            return true;
+        }
+        const Token value = current();
+        advance();
+        consume(TokenType::RightParen, "expected ')' after alignment");
+        try {
+            const unsigned long long parsed = std::stoull(value.value);
+            if (parsed == 0 || (parsed & (parsed - 1)) != 0 ||
+                parsed > std::numeric_limits<std::size_t>::max()) {
+                errorAt(value, owner + " alignment must be a representable "
+                    "positive power of two");
+            } else {
+                output = static_cast<std::size_t>(parsed);
+            }
+        } catch (...) {
+            errorAt(value, owner + " alignment is outside the supported range");
+        }
+        return true;
+    };
+    while (check(TokenType::Identifier) &&
+           (current().value == "packed" || current().value == "align" ||
+            current().value == "native")) {
+        if (match(TokenType::Identifier)) {
+            const std::string modifier = previous().value;
+            if (modifier == "packed") {
+                if (declaration->packed) {
+                    errorAt(previous(), "duplicate 'packed' struct modifier");
+                }
+                declaration->packed = true;
+                declaration->nativeLayout = true;
+            } else if (modifier == "native") {
+                declaration->nativeLayout = true;
+            } else {
+                // Put the consumed name back into the parser's alignment path
+                // by parsing the same spelling directly here.
+                consume(TokenType::LeftParen, "expected '(' after 'align'");
+                if (!check(TokenType::Number)) {
+                    error("alignment must be a positive power-of-two integer");
+                } else {
+                    const Token value = current();
+                    advance();
+                    consume(TokenType::RightParen, "expected ')' after alignment");
+                    try {
+                        const unsigned long long parsed = std::stoull(value.value);
+                        if (parsed == 0 || (parsed & (parsed - 1)) != 0 ||
+                            parsed > std::numeric_limits<std::size_t>::max()) {
+                            errorAt(value, "struct alignment must be a representable "
+                                "positive power of two");
+                        } else {
+                            declaration->explicitAlignment =
+                                static_cast<std::size_t>(parsed);
+                            declaration->nativeLayout = true;
+                        }
+                    } catch (...) {
+                        errorAt(value, "struct alignment is outside the supported range");
+                    }
+                }
+            }
+        }
+    }
     const bool braced = match(TokenType::LeftBrace);
     const Token opening = braced ? previous() : token;
     if (braced) {
@@ -3917,6 +4319,12 @@ Parser::parseStruct() {
                 synchronizeWithProgress();
                 continue;
             }
+        }
+
+        parseAlignment(field->explicitAlignment,
+                       "field '" + field->name + "'");
+        if (field->explicitAlignment != 0) {
+            declaration->nativeLayout = true;
         }
 
         if (match(TokenType::Equal)) {

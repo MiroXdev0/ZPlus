@@ -1,0 +1,6 @@
+interrupt fn handler(): void {
+    say("interrupt")
+} end fn
+
+start {
+} stop

@@ -1,0 +1,7 @@
+fn kmain(): int {
+    return 0
+} end fn
+
+fn main(): void {
+    kmain()
+} end fn

@@ -7,11 +7,13 @@
 ```zp
 use zp.audio
 
-audio.initialize()
-if audio.initialized() {
-    say("Audio is ready")
-} end if
-audio.shutdown()
+fn main(): void {
+    audio.initialize()
+    if audio.initialized() {
+        say("Audio is ready")
+    }
+    audio.shutdown()
+}
 ```
 
 `initialize()` opens the default playback device and is safe to call more than once. It reports an error if no playback device is available or the engine cannot start. `shutdown()` stops playback and releases loaded resources and device state; it is safe to call repeatedly. The runtime also shuts the engine down at process exit.
@@ -21,22 +23,24 @@ audio.shutdown()
 ```zp
 use zp.audio
 
-audio.initialize()
-let music = audio.loadMusic("assets/theme.ogg")
-let jump = audio.loadSound("assets/jump.wav")
+fn main(): void {
+    audio.initialize()
+    let music = audio.loadMusic("assets/theme.ogg")
+    let jump = audio.loadSound("assets/jump.wav")
 
-audio.setLooping(music, true)
-audio.setVolume(music, 0.6)
-audio.play(music)
+    audio.setLooping(music, true)
+    audio.setVolume(music, 0.6)
+    audio.play(music)
 
-audio.play(jump)
-audio.pause(music)
-audio.resume(music)
-audio.stop(music)
+    audio.play(jump)
+    audio.pause(music)
+    audio.resume(music)
+    audio.stop(music)
 
-audio.unload(jump)
-audio.unload(music)
-audio.shutdown()
+    audio.unload(jump)
+    audio.unload(music)
+    audio.shutdown()
+}
 ```
 
 Music is streamed for long files. Sound effects are decoded when loaded and can overlap: each `play()` starts another instance, up to 64 simultaneous instances per sound handle. A sound's volume and looping settings apply to its instances; stopping or unloading one handle does not stop unrelated music or sounds.

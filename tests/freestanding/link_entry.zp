@@ -1,0 +1,24 @@
+extern(systemv) fn link_add(left: int, right: int): int
+extern(systemv) fn c_add(left: int, right: int): int
+extern(systemv) fn c_read_global(): int
+extern(systemv) fn c_write_global(value: int): void
+extern(systemv) fn c_apply(
+    callback: fn(int, int): int,
+    left: int,
+    right: int
+): int
+
+fn kmain(): int {
+    if c_read_global() != 0 {
+        return 1
+    } end if
+    c_write_global(13)
+    if c_read_global() != 13 {
+        return 1
+    } end if
+    let callback: fn(int, int): int = link_add
+    return c_apply(callback, 19, 23) - c_add(19, 23)
+} end fn
+
+start {
+} stop

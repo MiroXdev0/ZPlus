@@ -212,6 +212,32 @@ bool switchTargetsAreValidated() {
     return foundCase && foundDefault;
 }
 
+bool interruptMetadataIsValidated() {
+    zplus::ir::Module module;
+    auto& first = module.createFunction("firstHandler");
+    first.isInterrupt = true;
+    first.interruptVector = 14;
+    first.createBlock("entry").emit(zplus::ir::Instruction{Opcode::Ret});
+
+    auto& second = module.createFunction("secondHandler");
+    second.isInterrupt = true;
+    second.interruptVector = 14;
+    second.createBlock("entry").emit(zplus::ir::Instruction{Opcode::Ret});
+
+    const auto diagnostics = zplus::ir::verifyModule(module);
+    bool foundPairing = false;
+    bool foundDuplicate = false;
+    for (const auto& diagnostic : diagnostics) {
+        foundPairing |= diagnostic.message.find(
+            "interrupt vector and hardware error-code parameter do not match") !=
+            std::string::npos;
+        foundDuplicate |= diagnostic.message.find(
+            "interrupt vector is assigned to more than one function") !=
+            std::string::npos;
+    }
+    return foundPairing && foundDuplicate;
+}
+
 bool opcodeMetadataAndMutationAreConsistent() {
     using zplus::ir::ResultBehavior;
     for (const auto& metadata : zplus::ir::kOpcodeMetadata) {
@@ -302,6 +328,10 @@ int main() {
     }
     if (!switchTargetsAreValidated()) {
         std::cerr << "invalid switch target was accepted\n";
+        return 1;
+    }
+    if (!interruptMetadataIsValidated()) {
+        std::cerr << "invalid interrupt metadata was accepted\n";
         return 1;
     }
     return 0;

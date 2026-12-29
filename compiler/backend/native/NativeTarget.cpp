@@ -36,6 +36,22 @@ NativeTarget NativeTarget::linuxX64() {
     return target;
 }
 
+NativeTarget NativeTarget::x86_64Freestanding() {
+    NativeTarget target;
+    target.architecture = Architecture::X86_64;
+    target.operatingSystem = OperatingSystem::Freestanding;
+    target.objectFormat = ObjectFormat::ELF;
+    target.executableFormat = ExecutableFormat::ELF;
+    target.callingConvention = CallingConvention::SystemVAMD64;
+    target.runtimeTarget = RuntimeTarget::Freestanding;
+    target.pointerSize = 8;
+    target.pointerAlignment = 8;
+    target.stackAlignment = 16;
+    target.shadowSpace = 0;
+    target.hasRedZone = true;
+    return target;
+}
+
 NativeTarget NativeTarget::forHost() {
 #if defined(_WIN32)
     return windowsX64();
@@ -47,6 +63,9 @@ NativeTarget NativeTarget::forHost() {
 }
 
 std::string NativeTarget::name() const {
+    if (operatingSystem == OperatingSystem::Freestanding) {
+        return "x86_64-freestanding";
+    }
     if (operatingSystem == OperatingSystem::Windows) {
         return "windows-x86-64";
     }

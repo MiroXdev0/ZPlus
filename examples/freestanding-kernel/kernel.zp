@@ -1,0 +1,15 @@
+fn kernel_serial_report() {
+} end fn
+
+fn kmain(fb: usize) {
+    kernel_serial_report()
+
+    unsafe {
+        __zp_cli()
+        __zp_halt()
+    }
+} end fn
+
+fn main(): void{
+    kmain(fb)
+} end fn

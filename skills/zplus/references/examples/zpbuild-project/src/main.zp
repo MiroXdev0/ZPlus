@@ -1,0 +1,7 @@
+fn greet(name: string): string {
+    return "Hello, " + name
+} end fn
+
+start {
+    say(greet("ZPBuild"))
+} stop

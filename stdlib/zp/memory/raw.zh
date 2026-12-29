@@ -1,0 +1,23 @@
+pub fn allocate(size: usize): u8* {
+    unsafe {
+        return __zp_raw_alloc(size)
+    } end unsafe
+} end fn
+
+pub fn deallocate(pointer: u8*) {
+    unsafe {
+        __zp_raw_free(pointer)
+    } end unsafe
+} end fn
+
+pub fn reallocate(pointer: u8*, size: usize): u8* {
+    unsafe {
+        return __zp_raw_realloc(pointer, size)
+    } end unsafe
+} end fn
+
+pub fn allocateAligned(alignment: usize, size: usize): u8* {
+    unsafe {
+        return __zp_raw_aligned_alloc(alignment, size)
+    } end unsafe
+} end fn

@@ -1,0 +1,9 @@
+use zp.memory.management as memory
+
+start {
+    let values: number[] = [10, 20, 30]
+    say(length(values))
+    memory.collect()
+    say(memory.heapObjects() >= 0)
+    say(memory.collectionCount() >= 1)
+} stop

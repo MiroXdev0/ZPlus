@@ -1,0 +1,67 @@
+use zp.graphics
+
+start {
+    let frame = graphics.framebufferCreate(8, 6, "#102030")
+    let ok: boolean = true
+
+    if graphics.framebufferWidth(frame) != 8 or graphics.framebufferHeight(frame) != 6 {
+        ok = false
+    } else { } end if
+    if graphics.framebufferByteLength(frame) != 192 {
+        ok = false
+    } else { } end if
+    if graphics.framebufferGetPixel(frame, 7, 5) != "#102030FF" {
+        ok = false
+    } else { } end if
+
+    if not graphics.framebufferSetPixel(frame, 3, 2, "#A1B2C380") {
+        ok = false
+    } else { } end if
+    if graphics.framebufferGetPixel(frame, 3, 2) != "#A1B2C380" {
+        ok = false
+    } else { } end if
+    if graphics.framebufferSetPixel(frame, -1, 0, "#FFFFFF") {
+        ok = false
+    } else { } end if
+
+    graphics.framebufferClear(frame, "#000000")
+    graphics.framebufferDrawLine(frame, -4, 0, 7, 0, "#FF0000", 1)
+    graphics.framebufferDrawRectangle(frame, 1, 1, 3, 3, "#00FF00", true, 1)
+    graphics.framebufferDrawCircle(frame, 5, 4, 2, "#0000FF", true, 1)
+    graphics.framebufferDrawEllipse(frame, 2, 4, 1, 1, "#FFFF00", true, 1)
+    if graphics.framebufferGetPixel(frame, 0, 0) != "#FF0000FF" {
+        ok = false
+    } else { } end if
+    if graphics.framebufferGetPixel(frame, 2, 2) != "#00FF00FF" {
+        ok = false
+    } else { } end if
+    if graphics.framebufferGetPixel(frame, 5, 4) != "#0000FFFF" {
+        ok = false
+    } else { } end if
+    if graphics.framebufferGetPixel(frame, 2, 4) != "#FFFF00FF" {
+        ok = false
+    } else { } end if
+
+    graphics.framebufferWriteByte(frame, 0, 17)
+    graphics.framebufferWriteByte(frame, 1, 34)
+    graphics.framebufferWriteByte(frame, 2, 51)
+    graphics.framebufferWriteByte(frame, 3, 68)
+    if graphics.framebufferReadByte(frame, 0) != 17 or graphics.framebufferReadByte(frame, 1) != 34 or graphics.framebufferReadByte(frame, 2) != 51 or graphics.framebufferReadByte(frame, 3) != 68 {
+        ok = false
+    } else { } end if
+    if graphics.framebufferGetPixel(frame, 0, 0) != "#11223344" {
+        ok = false
+    } else { } end if
+
+    let destroyed = graphics.framebufferDestroy(frame)
+    let destroyedAgain = graphics.framebufferDestroy(frame)
+    if not destroyed or destroyedAgain {
+        ok = false
+    } else { } end if
+
+    if ok {
+        say("ZPG framebuffer API passed")
+    } else {
+        say("ZPG framebuffer API failed")
+    } end if
+} stop

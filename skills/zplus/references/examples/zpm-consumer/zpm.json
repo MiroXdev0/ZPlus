@@ -1,0 +1,17 @@
+{
+  "name": "skill-consumer",
+  "version": "0.1.0",
+  "description": "Consumer project for the local ZPM skill example.",
+  "author": "",
+  "license": "",
+  "repository": "",
+  "homepage": "",
+  "main": "src/main.zh",
+  "compiler": ">=1.2.0",
+  "dependencies": {
+    "skill-greeting": {
+      "path": "../zpm-package",
+      "version": "^0.1.0"
+    }
+  }
+}

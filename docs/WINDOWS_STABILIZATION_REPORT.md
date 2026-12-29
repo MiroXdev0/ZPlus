@@ -1,5 +1,8 @@
 # Windows Stabilization Report
 
+Historical verification snapshot. Current target claims and active limits are
+maintained in [BACKEND.md](./BACKEND.md).
+
 Measurement date: 2026-12-03  
 Repository HEAD: `ff069876449f1b7f4be7b76f19b7810665fd42c9`
 

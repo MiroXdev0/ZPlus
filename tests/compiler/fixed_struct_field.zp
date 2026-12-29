@@ -1,0 +1,8 @@
+start {
+    struct FixedRecord {
+        tag: u16
+    } end struct
+
+    let record = FixedRecord(65535)
+    say(record.tag)
+} stop

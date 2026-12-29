@@ -1,5 +1,4 @@
-start {
-fn accumulate(seed: number, count: number) -> number {
+fn accumulate(seed: number, count: number): number {
     let total = seed
     let index = 0
     while (index < count) {
@@ -8,12 +7,12 @@ fn accumulate(seed: number, count: number) -> number {
         } else {
             total = total - index
         } end if
-        index = index + 1
+        index = index++
     } end while
     return total
 } end fn
 
-fn nested(seed: number) -> number {
+fn nested(seed: number): number {
     let result = seed
     if (seed > 0) {
         let branch = accumulate(seed, 12)
@@ -24,5 +23,6 @@ fn nested(seed: number) -> number {
     return result
 } end fn
 
-say(nested(5))
-} stop
+fn main(): void {
+    say(nested(5))
+}

@@ -1,0 +1,5 @@
+start {
+    unsafe {
+        say(__zp_atomic_load_u64(0, 2))
+    }
+} stop

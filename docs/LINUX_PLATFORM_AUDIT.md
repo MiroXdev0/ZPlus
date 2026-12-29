@@ -1,5 +1,8 @@
 # Z+ Linux Platform Audit
 
+Historical audit of the stated 1.4.0 baseline. It is not a certification of
+the current checkout; current platform claims are in [BACKEND.md](./BACKEND.md).
+
 Audit date: 2026-12-04  
 Target exercised: Kali Linux x86-64  
 Baseline: branch `v1.4.0`, commit `e4add8a7ea37c8c31b7fd0d2036bfd7b9ab2e64c`

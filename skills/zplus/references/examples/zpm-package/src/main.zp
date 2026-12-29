@@ -1,0 +1,5 @@
+use "main.zh" as greeting
+
+start {
+    say(greeting.greeting("package user"))
+} stop

@@ -3,6 +3,7 @@
 #include "../compiler/NumericLiteral.hpp"
 #include "../compiler/ir/IR.hpp"
 #include "../compiler/ir/IRVerifier.hpp"
+#include "../compiler/ir/MemoryLayout.hpp"
 #include "Input.hpp"
 #include "NumericFormat.hpp"
 #include "../ZPGraphics/ZGraphics.hpp"
@@ -22,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -30,7 +32,9 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <map>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <span>
@@ -58,13 +62,25 @@ struct RuntimeString;
 struct RuntimeStruct;
 struct RuntimeFunction;
 struct RuntimeClosure;
+struct RuntimePointer {
+    std::uintptr_t address = 0;
+    // Nonzero only when this value still carries provenance from `&slot`.
+    // The address must remain exactly at that slot to be dereferenceable.
+    std::uintptr_t slotAddress = 0;
+};
 using RuntimeArrayPtr = RuntimeArray*;
 using RuntimeStringPtr = RuntimeString*;
 using RuntimeStructPtr = RuntimeStruct*;
 using RuntimeFunctionPtr = RuntimeFunction*;
 using RuntimeClosurePtr = RuntimeClosure*;
+struct FixedInteger {
+    std::uint64_t bits = 0;
+    zplus::semantic::TypeKind type = zplus::semantic::TypeKind::U64;
+};
 using RuntimeValue =
-    std::variant<double, std::string, bool, RuntimeArrayPtr, RuntimeStringPtr,
+    std::variant<double, std::int64_t, FixedInteger, RuntimePointer,
+                 std::string, bool,
+                 RuntimeArrayPtr, RuntimeStringPtr,
                  RuntimeStructPtr, RuntimeFunctionPtr, RuntimeClosurePtr,
                  std::monostate>;
 
@@ -108,6 +124,17 @@ static zplus::graphics::Application& graphicsApplication() {
 static std::unordered_map<int, zplus::graphics::Event>& graphicsEvents() {
     static std::unordered_map<int, zplus::graphics::Event> events;
     return events;
+}
+
+static std::unordered_map<int, std::unique_ptr<zplus::graphics::Framebuffer>>&
+graphicsFramebuffers() {
+    static std::unordered_map<int, std::unique_ptr<zplus::graphics::Framebuffer>> frames;
+    return frames;
+}
+
+static int& nextGraphicsFramebufferHandle() {
+    static int next = 1;
+    return next;
 }
 
 
@@ -155,6 +182,221 @@ struct Environment : std::unordered_map<std::string, RuntimeValue> {
             ? inlineSlots[index]
             : overflowSlots[index - inlineSlots.size()];
     }
+};
+
+class RuntimePointerTable {
+public:
+    std::uintptr_t allocateRaw(std::size_t size, std::size_t alignment) {
+        if (size == 0) return 0;
+        if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+            throw std::invalid_argument("raw allocation alignment must be a positive power of two");
+        }
+        if (size > std::vector<std::uint8_t>().max_size()) {
+            throw std::bad_alloc();
+        }
+        const std::uintptr_t mask = static_cast<std::uintptr_t>(alignment - 1);
+        if (nextRawAddress_ > std::numeric_limits<std::uintptr_t>::max() - mask) {
+            throw std::bad_alloc();
+        }
+        const std::uintptr_t base = (nextRawAddress_ + mask) & ~mask;
+        if (base > std::numeric_limits<std::uintptr_t>::max() - 0x10000 ||
+            size > std::numeric_limits<std::uintptr_t>::max() - base - 0x10000) {
+            throw std::bad_alloc();
+        }
+        RawAllocation allocation;
+        allocation.bytes.resize(size);
+        allocation.extent = size;
+        allocation.alignment = alignment;
+        allocations_.emplace(base, std::move(allocation));
+        nextRawAddress_ = base + size + 0x10000;
+        return base;
+    }
+
+    void freeRaw(std::uintptr_t address) {
+        if (address == 0) return;
+        const auto found = allocations_.find(address);
+        if (found == allocations_.end() || !found->second.live) {
+            throw std::runtime_error("invalid or already freed raw allocation pointer");
+        }
+        found->second.live = false;
+        found->second.bytes.clear();
+        found->second.bytes.shrink_to_fit();
+    }
+
+    std::uintptr_t reallocateRaw(std::uintptr_t address, std::size_t size) {
+        if (address == 0) return allocateRaw(size, alignof(std::max_align_t));
+        if (size == 0) {
+            freeRaw(address);
+            return 0;
+        }
+        const auto found = allocations_.find(address);
+        if (found == allocations_.end() || !found->second.live) {
+            throw std::runtime_error("reallocation requires a live allocation base pointer");
+        }
+        const std::size_t copySize = std::min(size, found->second.bytes.size());
+        const std::size_t alignment = found->second.alignment;
+        const std::uintptr_t replacement = allocateRaw(size, alignment);
+        auto& next = allocations_.at(replacement).bytes;
+        std::copy_n(found->second.bytes.begin(), copySize, next.begin());
+        freeRaw(address);
+        return replacement;
+    }
+
+    bool containsRaw(std::uintptr_t address, std::size_t count) const {
+        if (address == 0) return count == 0;
+        auto found = allocations_.upper_bound(address);
+        if (found == allocations_.begin()) return false;
+        --found;
+        if (!found->second.live || address < found->first) return false;
+        const std::uintptr_t offset = address - found->first;
+        return offset <= found->second.extent &&
+            count <= found->second.extent - static_cast<std::size_t>(offset);
+    }
+
+    bool isRawAddress(std::uintptr_t address) const {
+        auto found = allocations_.upper_bound(address);
+        if (found == allocations_.begin()) return false;
+        --found;
+        // Keep the interpreter's reserved gap associated with its allocation
+        // so near out-of-bounds accesses reach rawBytes() and get a raw-memory
+        // diagnostic instead of falling through to synthetic slot pointers.
+        return address >= found->first &&
+            address - found->first < found->second.extent + 0x10000;
+    }
+
+    std::vector<std::uint8_t>& rawBytes(std::uintptr_t address,
+                                        std::size_t count) {
+        auto found = allocations_.upper_bound(address);
+        if (found == allocations_.begin()) {
+            throw std::runtime_error("raw memory operation uses an invalid pointer");
+        }
+        --found;
+        if (!found->second.live || address < found->first) {
+            throw std::runtime_error("raw memory operation uses a freed pointer");
+        }
+        const std::uintptr_t offset = address - found->first;
+        if (offset > found->second.bytes.size() ||
+            count > found->second.bytes.size() - static_cast<std::size_t>(offset)) {
+            throw std::out_of_range(
+                "raw allocation memory access is out of bounds");
+        }
+        found->second.lastOffset = static_cast<std::size_t>(offset);
+        return found->second.bytes;
+    }
+
+    std::size_t rawOffset(std::uintptr_t address, std::size_t count) {
+        (void)rawBytes(address, count);
+        auto found = allocations_.upper_bound(address);
+        --found;
+        return found->second.lastOffset;
+    }
+
+    std::uintptr_t addressOf(Environment& owner, RuntimeValue& value) {
+        if (const auto found = valueAddresses_.find(&value);
+            found != valueAddresses_.end()) {
+            return found->second;
+        }
+        constexpr std::uintptr_t tokenStride = 0x10000;
+        if (nextAddress_ >
+            std::numeric_limits<std::uintptr_t>::max() - tokenStride) {
+            throw std::overflow_error(
+                "interpreter pointer token space is exhausted");
+        }
+        const std::uintptr_t address = nextAddress_;
+        nextAddress_ += tokenStride;
+        addresses_.emplace(address, &value);
+        valueAddresses_.emplace(&value, address);
+        owners_[&owner].push_back(address);
+        return address;
+    }
+
+    RuntimeValue& resolve(std::uintptr_t address) const {
+        const auto found = addresses_.find(address);
+        if (found == addresses_.end() || !found->second) {
+            throw std::runtime_error(
+                "interpreter cannot dereference a pointer outside a live "
+                "runtime value slot");
+        }
+        return *found->second;
+    }
+
+    RuntimeValue& resolveAddress(std::uintptr_t address) const {
+        return resolve(address);
+    }
+
+    std::pair<RuntimeValue&, std::size_t> resolveAddressWithin(
+        std::uintptr_t address
+    ) const {
+        constexpr std::uintptr_t tokenStride = 0x10000;
+        auto found = addresses_.upper_bound(address);
+        if (found == addresses_.begin()) {
+            throw std::runtime_error(
+                "interpreter memory operation uses an address outside a live value slot");
+        }
+        --found;
+        const std::uintptr_t offset = address - found->first;
+        if (offset >= tokenStride || !found->second) {
+            throw std::runtime_error(
+                "interpreter memory operation uses an address outside a live value slot");
+        }
+        return {*found->second, static_cast<std::size_t>(offset)};
+    }
+
+    void invalidate(Environment& owner) noexcept {
+        const auto found = owners_.find(&owner);
+        if (found == owners_.end()) return;
+        for (const std::uintptr_t address : found->second) {
+            const auto slot = addresses_.find(address);
+            if (slot != addresses_.end()) {
+                valueAddresses_.erase(slot->second);
+                addresses_.erase(slot);
+            }
+        }
+        owners_.erase(found);
+    }
+
+    void reset() noexcept {
+        addresses_.clear();
+        valueAddresses_.clear();
+        owners_.clear();
+        nextAddress_ = 0x10000;
+        allocations_.clear();
+        nextRawAddress_ = static_cast<std::uintptr_t>(0x700000000000ULL);
+    }
+
+private:
+    struct RawAllocation {
+        std::vector<std::uint8_t> bytes;
+        std::size_t extent = 0;
+        std::size_t alignment = alignof(std::max_align_t);
+        bool live = true;
+        std::size_t lastOffset = 0;
+    };
+    std::uintptr_t nextAddress_ = 0x10000;
+    std::uintptr_t nextRawAddress_ = static_cast<std::uintptr_t>(0x700000000000ULL);
+    std::map<std::uintptr_t, RuntimeValue*> addresses_;
+    std::unordered_map<RuntimeValue*, std::uintptr_t> valueAddresses_;
+    std::unordered_map<Environment*, std::vector<std::uintptr_t>> owners_;
+    std::map<std::uintptr_t, RawAllocation> allocations_;
+};
+
+thread_local RuntimePointerTable runtimePointerTable;
+
+class RuntimePointerLifetimeScope {
+public:
+    explicit RuntimePointerLifetimeScope(Environment& environment)
+        : environment_(environment) {}
+
+    ~RuntimePointerLifetimeScope() {
+        runtimePointerTable.invalidate(environment_);
+    }
+
+    RuntimePointerLifetimeScope(const RuntimePointerLifetimeScope&) = delete;
+    RuntimePointerLifetimeScope& operator=(
+        const RuntimePointerLifetimeScope&) = delete;
+
+private:
+    Environment& environment_;
 };
 
 thread_local std::vector<Environment*> activeRuntimeEnvironments;
@@ -603,32 +845,6 @@ public:
     }
 };
 
-static std::string formatRuntimeError(const std::exception& error) {
-    std::ostringstream message;
-    if (!activeRuntimeLocation.sourceFile.empty() &&
-        activeRuntimeLocation.line > 0 &&
-        activeRuntimeLocation.column > 0) {
-        message << activeRuntimeLocation.sourceFile << ':'
-                << activeRuntimeLocation.line << ':'
-                << activeRuntimeLocation.column << ": ";
-    }
-    message << error.what();
-
-    for (auto frame = runtimeFrames.rbegin(); frame != runtimeFrames.rend(); ++frame) {
-        const auto& function = **frame;
-        message << "\n  at " << function.name;
-        if (!function.location.sourceFile.empty() &&
-            function.location.line > 0 &&
-            function.location.column > 0) {
-            message << " (" << function.location.sourceFile << ':'
-                    << function.location.line << ':'
-                    << function.location.column << ')';
-        }
-    }
-    return message.str();
-}
-
-
 static bool isNumber(
     const RuntimeValue& value
 ) noexcept {
@@ -636,6 +852,62 @@ static bool isNumber(
     return std::holds_alternative<double>(
         value
     );
+}
+
+static bool isInteger(const RuntimeValue& value) noexcept {
+    return std::holds_alternative<std::int64_t>(value) ||
+        std::holds_alternative<FixedInteger>(value);
+}
+
+static std::uint64_t integerMask(zplus::semantic::TypeKind type) {
+    const unsigned width = zplus::semantic::integerWidthBits(type);
+    return width == 64 ? std::numeric_limits<std::uint64_t>::max()
+                       : (std::uint64_t{1} << width) - 1;
+}
+
+static std::uint64_t integerBits(const RuntimeValue& value) {
+    if (const auto* integer = std::get_if<FixedInteger>(&value)) {
+        return integer->bits;
+    }
+    if (const auto* integer = std::get_if<std::int64_t>(&value)) {
+        return std::bit_cast<std::uint64_t>(*integer);
+    }
+    throw std::runtime_error("runtime value is not an integer");
+}
+
+static std::int64_t signedInteger(const RuntimeValue& value) {
+    if (const auto* integer = std::get_if<std::int64_t>(&value)) {
+        return *integer;
+    }
+    const auto* fixed = std::get_if<FixedInteger>(&value);
+    if (!fixed || !zplus::semantic::isSignedIntegerType(fixed->type)) {
+        throw std::runtime_error("runtime value is not a signed integer");
+    }
+    const unsigned width = zplus::semantic::integerWidthBits(fixed->type);
+    const std::uint64_t bits = fixed->bits & integerMask(fixed->type);
+    if (width == 64) return std::bit_cast<std::int64_t>(bits);
+    const std::uint64_t sign = std::uint64_t{1} << (width - 1);
+    return static_cast<std::int64_t>((bits ^ sign) - sign);
+}
+
+static RuntimeValue makeFixedInteger(
+    std::uint64_t bits,
+    zplus::semantic::TypeKind type
+) {
+    return FixedInteger{bits & integerMask(type), type};
+}
+
+static zplus::semantic::Type runtimeIntegerType(
+    const RuntimeValue& value,
+    const zplus::semantic::Type& fallback = zplus::semantic::Type::unknown()
+) {
+    if (const auto* fixed = std::get_if<FixedInteger>(&value)) {
+        return zplus::semantic::Type(fixed->type);
+    }
+    if (std::holds_alternative<std::int64_t>(value)) {
+        return zplus::semantic::Type::intType();
+    }
+    return fallback;
 }
 
 
@@ -698,6 +970,26 @@ static std::size_t checkedArrayIndex(
     const RuntimeValue& value,
     const RuntimeArray& array
 ) {
+    if (isInteger(value)) {
+        std::uint64_t index = 0;
+        if (std::holds_alternative<std::int64_t>(value) ||
+            zplus::semantic::isSignedIntegerType(
+                std::get<FixedInteger>(value).type)) {
+            const std::int64_t signedIndex = signedInteger(value);
+            if (signedIndex < 0) {
+                throw std::out_of_range(
+                    "integer array index is outside the array bounds");
+            }
+            index = static_cast<std::uint64_t>(signedIndex);
+        } else {
+            index = integerBits(value);
+        }
+        if (index >= array.elements.size()) {
+            throw std::out_of_range(
+                "integer array index is outside the array bounds");
+        }
+        return static_cast<std::size_t>(index);
+    }
     if (!isNumber(value)) {
         throw std::runtime_error("array index must be a number");
     }
@@ -727,6 +1019,15 @@ static double toNumber(
 
     if (isNumber(value)) {
         return std::get<double>(value);
+    }
+    if (isInteger(value)) {
+        if (std::holds_alternative<FixedInteger>(value)) {
+            const auto& fixed = std::get<FixedInteger>(value);
+            return zplus::semantic::isSignedIntegerType(fixed.type)
+                ? static_cast<double>(signedInteger(value))
+                : static_cast<double>(integerBits(value));
+        }
+        return static_cast<double>(std::get<std::int64_t>(value));
     }
 
     if (isBoolean(value)) {
@@ -762,6 +1063,7 @@ static double toNumber(
 }
 
 static std::int64_t toBitwiseInteger(const RuntimeValue& value) {
+    if (isInteger(value)) return signedInteger(value);
     const double number = toNumber(value);
     constexpr double minimum =
         static_cast<double>(std::numeric_limits<std::int64_t>::min());
@@ -802,6 +1104,9 @@ static bool toBool(
     if (isNumber(value)) {
         return std::get<double>(value) != 0.0;
     }
+    if (isInteger(value)) {
+        return integerBits(value) != 0;
+    }
 
     if (isString(value)) {
         return !stringValue(value).empty();
@@ -831,6 +1136,20 @@ static std::string valueToString(
 
     if (isNumber(value)) {
         return zplus::runtime::formatNumber(std::get<double>(value));
+    }
+    if (isInteger(value)) {
+        if (const auto* fixed = std::get_if<FixedInteger>(&value)) {
+            if (zplus::semantic::isSignedIntegerType(fixed->type)) {
+                return std::to_string(signedInteger(value));
+            }
+            return std::to_string(integerBits(value));
+        }
+        return std::to_string(std::get<std::int64_t>(value));
+    }
+    if (const auto* pointer = std::get_if<RuntimePointer>(&value)) {
+        std::ostringstream result;
+        result << "0x" << std::hex << pointer->address;
+        return result.str();
     }
 
     if (isArray(value)) {
@@ -923,6 +1242,71 @@ static RuntimeValue resolveValue(
     }
 
     if (operand.hasNumericValue) {
+        if (operand.type.kind == zplus::semantic::TypeKind::Int) {
+            std::string_view digits(name);
+            const bool negative =
+                !digits.empty() && digits.front() == '-';
+            if (negative) digits.remove_prefix(1);
+            int base = 10;
+            if (digits.size() > 2 && digits[0] == '0' &&
+                (digits[1] == 'x' || digits[1] == 'X' ||
+                 digits[1] == 'b' || digits[1] == 'B')) {
+                base = (digits[1] == 'b' || digits[1] == 'B') ? 2 : 16;
+                digits.remove_prefix(2);
+            }
+            std::uint64_t magnitude = 0;
+            const auto parsed = std::from_chars(
+                digits.data(), digits.data() + digits.size(), magnitude, base);
+            const std::uint64_t maxMagnitude =
+                negative
+                    ? (std::uint64_t{1} << 63)
+                    : static_cast<std::uint64_t>(
+                          std::numeric_limits<std::int64_t>::max());
+            if (parsed.ec != std::errc{} ||
+                parsed.ptr != digits.data() + digits.size() ||
+                magnitude > maxMagnitude) {
+                throw std::runtime_error(
+                    "invalid signed 64-bit integer literal '" + name + "'");
+            }
+            const std::uint64_t bits =
+                negative ? std::uint64_t{0} - magnitude : magnitude;
+            return std::bit_cast<std::int64_t>(bits);
+        }
+        if (zplus::semantic::isIntegerType(operand.type.kind)) {
+            int base = 10;
+            const char* begin = name.data();
+            const char* end = begin + name.size();
+            bool negative = begin != end && *begin == '-';
+            const char* digits = begin + (negative ? 1 : 0);
+            if (end - digits > 2 && digits[0] == '0' &&
+                (digits[1] == 'x' || digits[1] == 'X' ||
+                 digits[1] == 'b' || digits[1] == 'B')) {
+                base = (digits[1] == 'b' || digits[1] == 'B') ? 2 : 16;
+                digits += 2;
+            }
+            if (zplus::semantic::isSignedIntegerType(operand.type.kind)) {
+                std::int64_t integer = 0;
+                const auto parsed =
+                    base == 10
+                        ? std::from_chars(begin, end, integer, 10)
+                        : std::from_chars(digits, end, integer, base);
+                if (parsed.ec != std::errc{} || parsed.ptr != end) {
+                    throw std::runtime_error(
+                        "invalid signed integer literal '" + name + "'");
+                }
+                return makeFixedInteger(
+                    std::bit_cast<std::uint64_t>(integer),
+                    operand.type.kind);
+            }
+            std::uint64_t integer = 0;
+            const auto parsed =
+                std::from_chars(digits, end, integer, base);
+            if (parsed.ec != std::errc{} || parsed.ptr != end) {
+                throw std::runtime_error(
+                    "invalid unsigned integer literal '" + name + "'");
+            }
+            return makeFixedInteger(integer, operand.type.kind);
+        }
         return operand.numericValue;
     }
 
@@ -1038,6 +1422,486 @@ static void storeVariable(
         }
     }
     environment[name] = std::move(value);
+}
+
+struct ResolvedRuntimeStorage {
+    Environment* owner = nullptr;
+    RuntimeValue* value = nullptr;
+};
+
+static ResolvedRuntimeStorage resolveStorage(
+    const zplus::ir::Value& target,
+    Environment& environment
+) {
+    if (target.runtimeSlot != zplus::ir::kInvalidRuntimeSlot) {
+        Environment* storage = target.globalSlot
+            ? environment.globals
+            : &environment;
+        if (storage) {
+            return {storage, &storage->slot(target.runtimeSlot)};
+        }
+    }
+
+    for (Environment* scope = &environment; scope; scope = scope->parent) {
+        const auto found = scope->find(target.name);
+        if (found != scope->end()) return {scope, &found->second};
+    }
+    throw std::runtime_error(
+        "cannot take the address of unavailable variable '" + target.name + "'");
+}
+
+static std::uintptr_t rawPointerAddress(const RuntimeValue& value) {
+    if (isNull(value)) return 0;
+    if (const auto* pointer = std::get_if<RuntimePointer>(&value)) {
+        return pointer->address;
+    }
+    if (const auto* integer = std::get_if<std::int64_t>(&value)) {
+        return static_cast<std::uintptr_t>(
+            std::bit_cast<std::uint64_t>(*integer));
+    }
+    if (const auto* integer = std::get_if<FixedInteger>(&value)) {
+        return static_cast<std::uintptr_t>(integer->bits);
+    }
+    throw std::runtime_error("runtime value is not a pointer or integer address");
+}
+
+static FixedInteger& resolveAtomicU64Slot(const RuntimeValue& value) {
+    if (!std::holds_alternative<RuntimePointer>(value) &&
+        !std::holds_alternative<std::int64_t>(value) &&
+        !std::holds_alternative<FixedInteger>(value)) {
+        throw std::runtime_error(
+            "interpreter atomic address must be a pointer or usize value");
+    }
+    const std::uintptr_t address = rawPointerAddress(value);
+    if (address == 0) {
+        throw std::runtime_error("atomic operation cannot use a null address");
+    }
+    auto& slot = runtimePointerTable.resolveAddress(address);
+    auto* integer = std::get_if<FixedInteger>(&slot);
+    if (!integer || integer->type != zplus::semantic::TypeKind::U64) {
+        throw std::runtime_error(
+            "interpreter atomic u64 operation requires a live u64 value slot");
+    }
+    return *integer;
+}
+
+static std::uint32_t atomicOrderValue(
+    const RuntimeValue& value, const std::string& role
+) {
+    const double order = toNumber(value);
+    if (!std::isfinite(order) || std::trunc(order) != order ||
+        order < 0 || order > 4) {
+        throw std::runtime_error("atomic " + role + " memory order must be from 0 to 4");
+    }
+    return static_cast<std::uint32_t>(order);
+}
+
+static void validateRuntimeAtomicOrder(
+    const std::string& callee, const std::vector<RuntimeValue>& arguments
+) {
+    constexpr std::uint32_t relaxedAcquireSequential =
+        (1u << 0) | (1u << 1) | (1u << 4);
+    constexpr std::uint32_t relaxedReleaseSequential = 1u | (1u << 2) | (1u << 4);
+    constexpr std::uint32_t allOrders = (1u << 5) - 1;
+    if (callee == "__zp_atomic_load_u64") {
+        const auto order = atomicOrderValue(arguments[1], "load");
+        if ((relaxedAcquireSequential & (1u << order)) == 0) {
+            throw std::runtime_error("atomic load has an invalid memory order");
+        }
+    } else if (callee == "__zp_atomic_store_u64") {
+        const auto order = atomicOrderValue(arguments[2], "store");
+        if ((relaxedReleaseSequential & (1u << order)) == 0) {
+            throw std::runtime_error("atomic store has an invalid memory order");
+        }
+    } else if (callee == "__zp_atomic_compare_exchange_u64") {
+        const auto success = atomicOrderValue(arguments[3], "success");
+        const auto failure = atomicOrderValue(arguments[4], "failure");
+        if ((allOrders & (1u << success)) == 0 ||
+            (relaxedAcquireSequential & (1u << failure)) == 0 ||
+            (failure == 1 && success != 1 && success != 3 && success != 4) ||
+            (failure == 4 && success != 4)) {
+            throw std::runtime_error(
+                "compare-exchange failure memory order cannot be stronger than success");
+        }
+    } else {
+        const auto order = atomicOrderValue(arguments[2], "operation");
+        if ((allOrders & (1u << order)) == 0) {
+            throw std::runtime_error("atomic operation has an invalid memory order");
+        }
+    }
+}
+
+static RuntimeValue executeAtomicBuiltin(
+    const std::string& callee, const std::vector<RuntimeValue>& arguments
+) {
+    validateRuntimeAtomicOrder(callee, arguments);
+    const auto readWord = [](const RuntimeValue& addressValue) {
+        const std::uintptr_t address = rawPointerAddress(addressValue);
+        if (address == 0 || address % alignof(std::uint64_t) != 0) {
+            throw std::runtime_error(
+                "atomic u64 operation requires a non-null eight-byte-aligned address");
+        }
+        if (runtimePointerTable.isRawAddress(address)) {
+            auto& memory = runtimePointerTable.rawBytes(address, sizeof(std::uint64_t));
+            const std::size_t offset = runtimePointerTable.rawOffset(
+                address, sizeof(std::uint64_t));
+            std::uint64_t bits = 0;
+            for (std::size_t index = 0; index < sizeof(bits); ++index) {
+                bits |= static_cast<std::uint64_t>(memory[offset + index]) <<
+                    (index * 8);
+            }
+            return bits;
+        }
+        return resolveAtomicU64Slot(addressValue).bits;
+    };
+    const auto writeWord = [](const RuntimeValue& addressValue,
+                              std::uint64_t bits) {
+        const std::uintptr_t address = rawPointerAddress(addressValue);
+        if (address == 0 || address % alignof(std::uint64_t) != 0) {
+            throw std::runtime_error(
+                "atomic u64 operation requires a non-null eight-byte-aligned address");
+        }
+        if (runtimePointerTable.isRawAddress(address)) {
+            auto& memory = runtimePointerTable.rawBytes(address, sizeof(std::uint64_t));
+            const std::size_t offset = runtimePointerTable.rawOffset(
+                address, sizeof(std::uint64_t));
+            for (std::size_t index = 0; index < sizeof(bits); ++index) {
+                memory[offset + index] = static_cast<std::uint8_t>(
+                    (bits >> (index * 8)) & 0xff);
+            }
+            return;
+        }
+        resolveAtomicU64Slot(addressValue).bits = bits;
+    };
+    const std::uint64_t before = readWord(arguments[0]);
+    if (callee == "__zp_atomic_load_u64") {
+        return FixedInteger{before, zplus::semantic::TypeKind::U64};
+    }
+    if (callee == "__zp_atomic_store_u64") {
+        const auto* value = std::get_if<FixedInteger>(&arguments[1]);
+        if (!value || value->type != zplus::semantic::TypeKind::U64) {
+            throw std::runtime_error("atomic store value must have type u64");
+        }
+        writeWord(arguments[0], value->bits);
+        return false;
+    }
+    if (callee == "__zp_atomic_compare_exchange_u64") {
+        const std::uint64_t expected = readWord(arguments[1]);
+        const auto* desired = std::get_if<FixedInteger>(&arguments[2]);
+        if (!desired || desired->type != zplus::semantic::TypeKind::U64) {
+            throw std::runtime_error("compare-exchange desired value must have type u64");
+        }
+        if (before == expected) {
+            writeWord(arguments[0], desired->bits);
+            return FixedInteger{1, zplus::semantic::TypeKind::U8};
+        }
+        writeWord(arguments[1], before);
+        return FixedInteger{0, zplus::semantic::TypeKind::U8};
+    }
+    const auto* operand = std::get_if<FixedInteger>(&arguments[1]);
+    if (!operand || operand->type != zplus::semantic::TypeKind::U64) {
+        throw std::runtime_error("atomic operation value must have type u64");
+    }
+    std::uint64_t after = before;
+    if (callee == "__zp_atomic_exchange_u64") after = operand->bits;
+    else if (callee == "__zp_atomic_fetch_add_u64") after += operand->bits;
+    else if (callee == "__zp_atomic_fetch_sub_u64") after -= operand->bits;
+    else if (callee == "__zp_atomic_fetch_and_u64") after &= operand->bits;
+    else if (callee == "__zp_atomic_fetch_or_u64") after |= operand->bits;
+    else if (callee == "__zp_atomic_fetch_xor_u64") after ^= operand->bits;
+    else throw std::runtime_error("unsupported atomic operation '" + callee + "'");
+    writeWord(arguments[0], after);
+    return FixedInteger{before, zplus::semantic::TypeKind::U64};
+}
+
+static std::pair<std::uint64_t, std::size_t> runtimeScalarBits(
+    const RuntimeValue& value
+) {
+    if (const auto* integer = std::get_if<FixedInteger>(&value)) {
+        return {integer->bits,
+                zplus::semantic::integerWidthBits(integer->type) / 8};
+    }
+    if (const auto* integer = std::get_if<std::int64_t>(&value)) {
+        return {std::bit_cast<std::uint64_t>(*integer), 8};
+    }
+    if (const auto* number = std::get_if<double>(&value)) {
+        return {std::bit_cast<std::uint64_t>(*number), 8};
+    }
+    if (const auto* boolean = std::get_if<bool>(&value)) {
+        return {*boolean ? 1u : 0u, 1};
+    }
+    if (const auto* pointer = std::get_if<RuntimePointer>(&value)) {
+        return {static_cast<std::uint64_t>(pointer->address), 8};
+    }
+    throw std::runtime_error(
+        "interpreter memory intrinsics support scalar value slots only");
+}
+
+static std::vector<std::uint8_t> readRuntimeBytes(
+    std::uintptr_t address, std::size_t count
+) {
+    if (count == 0) return {};
+    if (runtimePointerTable.isRawAddress(address)) {
+        auto& allocation = runtimePointerTable.rawBytes(address, count);
+        const std::size_t offset = runtimePointerTable.rawOffset(address, count);
+        return std::vector<std::uint8_t>(
+            allocation.begin() + static_cast<std::ptrdiff_t>(offset),
+            allocation.begin() + static_cast<std::ptrdiff_t>(offset + count));
+    }
+    auto [slot, offset] = runtimePointerTable.resolveAddressWithin(address);
+    const auto [bits, size] = runtimeScalarBits(slot);
+    if (offset > size || count > size - offset) {
+        throw std::out_of_range(
+            "interpreter memory read extends past a live scalar value slot");
+    }
+    std::vector<std::uint8_t> bytes(count);
+    for (std::size_t index = 0; index < count; ++index) {
+        bytes[index] = static_cast<std::uint8_t>(
+            (bits >> ((offset + index) * 8)) & 0xff);
+    }
+    return bytes;
+}
+
+static void writeRuntimeBytes(
+    std::uintptr_t address, std::span<const std::uint8_t> bytes
+) {
+    if (bytes.empty()) return;
+    if (runtimePointerTable.isRawAddress(address)) {
+        auto& allocation = runtimePointerTable.rawBytes(address, bytes.size());
+        const std::size_t offset = runtimePointerTable.rawOffset(address, bytes.size());
+        std::copy(bytes.begin(), bytes.end(),
+                  allocation.begin() + static_cast<std::ptrdiff_t>(offset));
+        return;
+    }
+    auto [slot, offset] = runtimePointerTable.resolveAddressWithin(address);
+    auto [bits, size] = runtimeScalarBits(slot);
+    if (offset > size || bytes.size() > size - offset) {
+        throw std::out_of_range(
+            "interpreter memory write extends past a live scalar value slot");
+    }
+    for (std::size_t index = 0; index < bytes.size(); ++index) {
+        const std::size_t shift = (offset + index) * 8;
+        bits = (bits & ~(std::uint64_t{0xff} << shift)) |
+            (static_cast<std::uint64_t>(bytes[index]) << shift);
+    }
+    if (auto* fixed = std::get_if<FixedInteger>(&slot)) {
+        fixed->bits = bits & integerMask(fixed->type);
+    } else if (auto* signedValue = std::get_if<std::int64_t>(&slot)) {
+        *signedValue = std::bit_cast<std::int64_t>(bits);
+    } else if (auto* number = std::get_if<double>(&slot)) {
+        *number = std::bit_cast<double>(bits);
+    } else if (auto* boolean = std::get_if<bool>(&slot)) {
+        if (bits > 1) {
+            throw std::runtime_error(
+                "interpreter memory write would create an invalid boolean value");
+        }
+        *boolean = bits != 0;
+    } else if (auto* pointer = std::get_if<RuntimePointer>(&slot)) {
+        pointer->address = static_cast<std::uintptr_t>(bits);
+        pointer->slotAddress = 0;
+    }
+}
+
+static std::size_t pointerScalarWidth(const zplus::semantic::Type& type) {
+    using zplus::semantic::TypeKind;
+    if (zplus::semantic::isIntegerType(type.kind)) {
+        return zplus::semantic::integerWidthBits(type.kind) / 8;
+    }
+    if (type.kind == TypeKind::Boolean) return 1;
+    if (type.kind == TypeKind::Number || type.kind == TypeKind::Pointer ||
+        type.kind == TypeKind::Function) return sizeof(std::uint64_t);
+    return 0;
+}
+
+static RuntimeValue loadPointerValue(
+    const RuntimeValue& pointerValue,
+    const zplus::semantic::Type& elementType
+) {
+    const auto* pointer = std::get_if<RuntimePointer>(&pointerValue);
+    if (pointer && pointer->slotAddress != 0) {
+        if (pointer->address == pointer->slotAddress) {
+            return runtimePointerTable.resolve(pointer->slotAddress);
+        }
+        throw std::runtime_error(
+            "interpreter cannot dereference a computed, converted, or "
+            "integer-derived pointer");
+    }
+    if (rawPointerAddress(pointerValue) == 0) {
+        throw std::runtime_error("cannot dereference a null pointer");
+    }
+    if (!runtimePointerTable.isRawAddress(rawPointerAddress(pointerValue))) {
+        throw std::runtime_error(
+            "interpreter cannot dereference a computed, converted, or "
+            "integer-derived pointer");
+    }
+    const std::size_t width = pointerScalarWidth(elementType);
+    if (width == 0) {
+        throw std::runtime_error("interpreter raw dereference requires a scalar pointee type");
+    }
+    const auto bytes = readRuntimeBytes(rawPointerAddress(pointerValue), width);
+    std::uint64_t bits = 0;
+    for (std::size_t index = 0; index < bytes.size(); ++index) {
+        bits |= static_cast<std::uint64_t>(bytes[index]) << (index * 8);
+    }
+    if (elementType.kind == zplus::semantic::TypeKind::Number) {
+        return std::bit_cast<double>(bits);
+    }
+    if (elementType.kind == zplus::semantic::TypeKind::Pointer) {
+        return RuntimePointer{static_cast<std::uintptr_t>(bits), 0};
+    }
+    if (elementType.kind == zplus::semantic::TypeKind::Boolean) {
+        if (bits > 1) throw std::runtime_error("raw memory contains an invalid boolean value");
+        return bits != 0;
+    }
+    return makeFixedInteger(bits, elementType.kind);
+}
+
+static void storePointerValue(
+    const RuntimeValue& pointerValue,
+    const zplus::semantic::Type& elementType,
+    const RuntimeValue& value
+) {
+    const auto* pointer = std::get_if<RuntimePointer>(&pointerValue);
+    if (pointer && pointer->slotAddress != 0) {
+        if (pointer->address == pointer->slotAddress) {
+            runtimePointerTable.resolve(pointer->slotAddress) = value;
+            return;
+        }
+        throw std::runtime_error(
+            "interpreter cannot write through a computed, converted, or "
+            "integer-derived pointer");
+    }
+    if (rawPointerAddress(pointerValue) == 0) {
+        throw std::runtime_error("cannot write through a null pointer");
+    }
+    if (!runtimePointerTable.isRawAddress(rawPointerAddress(pointerValue))) {
+        throw std::runtime_error(
+            "interpreter cannot write through a computed, converted, or "
+            "integer-derived pointer");
+    }
+    const std::size_t width = pointerScalarWidth(elementType);
+    if (width == 0) {
+        throw std::runtime_error("interpreter raw store requires a scalar pointee type");
+    }
+    std::uint64_t bits = 0;
+    if (elementType.kind == zplus::semantic::TypeKind::Number) {
+        bits = std::bit_cast<std::uint64_t>(toNumber(value));
+    } else if (elementType.kind == zplus::semantic::TypeKind::Boolean) {
+        if (!std::holds_alternative<bool>(value)) {
+            throw std::runtime_error("boolean pointer store requires a boolean value");
+        }
+        bits = std::get<bool>(value) ? 1 : 0;
+    } else if (elementType.kind == zplus::semantic::TypeKind::Pointer) {
+        bits = rawPointerAddress(value);
+    } else {
+        if (const auto* sourcePointer = std::get_if<RuntimePointer>(&value)) {
+            bits = static_cast<std::uint64_t>(sourcePointer->address);
+        } else {
+            bits = integerBits(value);
+        }
+    }
+    std::vector<std::uint8_t> bytes(width);
+    for (std::size_t index = 0; index < width; ++index) {
+        bytes[index] = static_cast<std::uint8_t>((bits >> (index * 8)) & 0xff);
+    }
+    writeRuntimeBytes(rawPointerAddress(pointerValue), bytes);
+}
+
+static std::uintptr_t memoryAddress(const RuntimeValue& value, const char* name) {
+    if (!std::holds_alternative<RuntimePointer>(value) &&
+        !std::holds_alternative<std::int64_t>(value) &&
+        !std::holds_alternative<FixedInteger>(value)) {
+        throw std::runtime_error(std::string(name) + " must be a pointer or usize value");
+    }
+    return rawPointerAddress(value);
+}
+
+static std::size_t memoryLength(const RuntimeValue& value) {
+    if (const auto* integer = std::get_if<FixedInteger>(&value)) {
+        const unsigned width =
+            zplus::semantic::integerWidthBits(integer->type);
+        if (zplus::semantic::isSignedIntegerType(integer->type) && width != 0 &&
+            (integer->bits & (std::uint64_t{1} << (width - 1))) != 0) {
+            throw std::out_of_range(
+                "memory length must be a nonnegative integer");
+        }
+        std::uint64_t bits = integer->bits;
+        if (width < 64) bits &= (std::uint64_t{1} << width) - 1;
+        if (bits > std::numeric_limits<std::size_t>::max()) {
+            throw std::out_of_range(
+                "memory length exceeds the host address space");
+        }
+        return static_cast<std::size_t>(bits);
+    }
+    if (const auto* integer = std::get_if<std::int64_t>(&value)) {
+        if (*integer < 0) {
+            throw std::out_of_range(
+                "memory length must be a nonnegative integer");
+        }
+        return static_cast<std::size_t>(*integer);
+    }
+    const double length = toNumber(value);
+    const double upperBound = std::ldexp(
+        1.0, std::numeric_limits<std::size_t>::digits);
+    if (!std::isfinite(length) || std::trunc(length) != length || length < 0 ||
+        length >= upperBound) {
+        throw std::out_of_range(
+            "memory length must be a nonnegative integer");
+    }
+    return static_cast<std::size_t>(length);
+}
+
+static RuntimeValue executeMemoryIntrinsic(
+    const std::string& callee, const std::vector<RuntimeValue>& arguments
+) {
+    const std::size_t count = memoryLength(arguments[2]);
+    const std::uintptr_t destination = memoryAddress(arguments[0], "destination");
+    if (callee == "__zp_memset") {
+        const double rawByte = toNumber(arguments[1]);
+        if (!std::isfinite(rawByte) || std::trunc(rawByte) != rawByte ||
+            rawByte < 0 || rawByte > 255) {
+            throw std::out_of_range("memset byte must be between 0 and 255");
+        }
+        std::vector<std::uint8_t> bytes(count, static_cast<std::uint8_t>(rawByte));
+        writeRuntimeBytes(destination, bytes);
+        return makeFixedInteger(destination, zplus::semantic::TypeKind::USize);
+    }
+
+    const std::uintptr_t source = memoryAddress(arguments[1], "source");
+    if (callee == "__zp_memcmp") {
+        const auto left = readRuntimeBytes(destination, count);
+        const auto right = readRuntimeBytes(source, count);
+        for (std::size_t index = 0; index < count; ++index) {
+            if (left[index] != right[index]) {
+                return FixedInteger{
+                    static_cast<std::uint64_t>(static_cast<std::int64_t>(left[index]) -
+                                               static_cast<std::int64_t>(right[index])),
+                    zplus::semantic::TypeKind::I32};
+            }
+        }
+        return FixedInteger{0, zplus::semantic::TypeKind::I32};
+    }
+
+    const auto bytes = readRuntimeBytes(source, count);
+    writeRuntimeBytes(destination, bytes);
+    return makeFixedInteger(destination, zplus::semantic::TypeKind::USize);
+}
+
+static std::uint64_t pointerElementStride(
+    const zplus::semantic::Type& pointer,
+    const zplus::ir::Module& module
+) {
+    if (pointer.kind != zplus::semantic::TypeKind::Pointer ||
+        !pointer.elementType) {
+        throw std::runtime_error("pointer arithmetic requires a typed pointer");
+    }
+    try {
+        return zplus::ir::MemoryLayoutCalculator(module).sizeOf(
+            *pointer.elementType);
+    } catch (const std::exception& exception) {
+        throw std::runtime_error(std::string("pointer arithmetic has no valid pointee layout: ") +
+                                 exception.what());
+    }
 }
 
 
@@ -2630,6 +3494,37 @@ static int graphicsInteger(const RuntimeValue& value, const std::string& argumen
     return static_cast<int>(number);
 }
 
+static zplus::graphics::Framebuffer& checkedGraphicsFramebuffer(int handle) {
+    const auto found = graphicsFramebuffers().find(handle);
+    if (handle <= 0 || found == graphicsFramebuffers().end()) {
+        throw std::runtime_error("invalid or destroyed framebuffer handle");
+    }
+    return *found->second;
+}
+
+static std::string graphicsColorText(zplus::graphics::Color color) {
+    constexpr char digits[] = "0123456789ABCDEF";
+    std::string result = "#00000000";
+    const std::uint8_t channels[] = {
+        color.red, color.green, color.blue, color.alpha};
+    for (std::size_t channel = 0; channel < 4; ++channel) {
+        result[1 + channel * 2] = digits[channels[channel] >> 4];
+        result[2 + channel * 2] = digits[channels[channel] & 15];
+    }
+    return result;
+}
+
+static std::uint8_t& graphicsColorByte(
+    zplus::graphics::Color& color, std::size_t channel
+) {
+    switch (channel) {
+    case 0: return color.red;
+    case 1: return color.green;
+    case 2: return color.blue;
+    default: return color.alpha;
+    }
+}
+
 static RuntimeValue executeGraphicsBuiltin(
     const std::string& callee,
     const zplus::ir::Instruction& instruction,
@@ -2642,6 +3537,135 @@ static RuntimeValue executeGraphicsBuiltin(
     if (callee == "__zgraphics_numberText") {
         const auto args = graphicsArguments(instruction, environment, 1);
         return valueToString(args[0]);
+    }
+
+    if (callee == "__zgraphics_framebufferCreate") {
+        const auto args = graphicsArguments(instruction, environment, 3);
+        int& next = nextGraphicsFramebufferHandle();
+        if (next <= 0 || next == std::numeric_limits<int>::max()) {
+            throw std::runtime_error("framebuffer handle space exhausted");
+        }
+        const int handle = next++;
+        auto framebuffer = std::make_unique<zplus::graphics::Framebuffer>(
+            graphicsInteger(args[0], "width"),
+            graphicsInteger(args[1], "height"),
+            parseColor(valueToString(args[2])));
+        graphicsFramebuffers().emplace(handle, std::move(framebuffer));
+        return static_cast<double>(handle);
+    }
+
+    if (callee == "__zgraphics_framebufferDestroy") {
+        const auto args = graphicsArguments(instruction, environment, 1);
+        const int handle = graphicsInteger(args[0], "framebuffer");
+        return graphicsFramebuffers().erase(handle) != 0;
+    }
+
+    if (callee == "__zgraphics_framebufferWidth" ||
+        callee == "__zgraphics_framebufferHeight" ||
+        callee == "__zgraphics_framebufferByteLength") {
+        const auto args = graphicsArguments(instruction, environment, 1);
+        const auto& framebuffer = checkedGraphicsFramebuffer(
+            graphicsInteger(args[0], "framebuffer"));
+        if (callee == "__zgraphics_framebufferWidth") {
+            return static_cast<double>(framebuffer.width());
+        }
+        if (callee == "__zgraphics_framebufferHeight") {
+            return static_cast<double>(framebuffer.height());
+        }
+        return static_cast<double>(framebuffer.size() * 4);
+    }
+
+    if (callee == "__zgraphics_framebufferSetPixel" ||
+        callee == "__zgraphics_framebufferGetPixel") {
+        const bool write = callee == "__zgraphics_framebufferSetPixel";
+        const auto args = graphicsArguments(instruction, environment, write ? 4 : 3);
+        auto& framebuffer = checkedGraphicsFramebuffer(
+            graphicsInteger(args[0], "framebuffer"));
+        const int x = graphicsInteger(args[1], "x");
+        const int y = graphicsInteger(args[2], "y");
+        if (write) {
+            return framebuffer.setPixel(x, y, parseColor(valueToString(args[3])));
+        }
+        return graphicsColorText(framebuffer.pixel(x, y));
+    }
+
+    if (callee == "__zgraphics_framebufferClear") {
+        const auto args = graphicsArguments(instruction, environment, 2);
+        checkedGraphicsFramebuffer(graphicsInteger(args[0], "framebuffer"))
+            .clear(parseColor(valueToString(args[1])));
+        return false;
+    }
+
+    if (callee == "__zgraphics_framebufferDrawLine" ||
+        callee == "__zgraphics_framebufferDrawRectangle" ||
+        callee == "__zgraphics_framebufferDrawCircle" ||
+        callee == "__zgraphics_framebufferDrawEllipse") {
+        auto args = graphicsArguments(instruction, environment,
+            callee == "__zgraphics_framebufferDrawLine" ? 7 :
+            callee == "__zgraphics_framebufferDrawRectangle" ? 8 :
+            callee == "__zgraphics_framebufferDrawCircle" ? 7 : 8);
+        auto& framebuffer = checkedGraphicsFramebuffer(
+            graphicsInteger(args[0], "framebuffer"));
+        const auto drawColor = parseColor(valueToString(
+            args[callee == "__zgraphics_framebufferDrawCircle" ? 4 :
+                 callee == "__zgraphics_framebufferDrawEllipse" ? 5 :
+                 callee == "__zgraphics_framebufferDrawRectangle" ? 5 : 5]));
+        if (callee == "__zgraphics_framebufferDrawLine") {
+            framebuffer.drawLine(
+                graphicsInteger(args[1], "x1"), graphicsInteger(args[2], "y1"),
+                graphicsInteger(args[3], "x2"), graphicsInteger(args[4], "y2"),
+                drawColor, graphicsInteger(args[6], "thickness"));
+        } else if (callee == "__zgraphics_framebufferDrawRectangle") {
+            framebuffer.drawRectangle(
+                graphicsInteger(args[1], "x"), graphicsInteger(args[2], "y"),
+                graphicsInteger(args[3], "width"), graphicsInteger(args[4], "height"),
+                drawColor, toBool(args[6]), graphicsInteger(args[7], "thickness"));
+        } else if (callee == "__zgraphics_framebufferDrawCircle") {
+            framebuffer.drawCircle(
+                graphicsInteger(args[1], "x"), graphicsInteger(args[2], "y"),
+                graphicsInteger(args[3], "radius"), drawColor, toBool(args[5]),
+                graphicsInteger(args[6], "thickness"));
+        } else {
+            framebuffer.drawEllipse(
+                graphicsInteger(args[1], "x"), graphicsInteger(args[2], "y"),
+                graphicsInteger(args[3], "radiusX"), graphicsInteger(args[4], "radiusY"),
+                drawColor, toBool(args[6]), graphicsInteger(args[7], "thickness"));
+        }
+        return false;
+    }
+
+    if (callee == "__zgraphics_framebufferReadByte" ||
+        callee == "__zgraphics_framebufferWriteByte") {
+        const bool write = callee == "__zgraphics_framebufferWriteByte";
+        const auto args = graphicsArguments(instruction, environment, write ? 3 : 2);
+        auto& framebuffer = checkedGraphicsFramebuffer(
+            graphicsInteger(args[0], "framebuffer"));
+        const int index = graphicsInteger(args[1], "byte index");
+        if (index < 0 || static_cast<std::size_t>(index) >= framebuffer.size() * 4) {
+            throw std::out_of_range("framebuffer byte index is outside the buffer");
+        }
+        const std::size_t pixelIndex = static_cast<std::size_t>(index) / 4;
+        const std::size_t channel = static_cast<std::size_t>(index) % 4;
+        auto pixels = framebuffer.pixels();
+        auto& byte = graphicsColorByte(pixels[pixelIndex], channel);
+        if (write) {
+            const int value = graphicsInteger(args[2], "byte value");
+            if (value < 0 || value > 255) {
+                throw std::out_of_range("framebuffer byte value must be between 0 and 255");
+            }
+            byte = static_cast<std::uint8_t>(value);
+            return false;
+        }
+        return static_cast<double>(byte);
+    }
+
+    if (callee == "__zgraphics_framebufferPresent") {
+        const auto args = graphicsArguments(instruction, environment, 2);
+        const int window = graphicsInteger(args[0], "window");
+        const auto& framebuffer = checkedGraphicsFramebuffer(
+            graphicsInteger(args[1], "framebuffer"));
+        graphicsApplication().drawFramebuffer(window, framebuffer);
+        return false;
     }
 
     Application& app = graphicsApplication();
@@ -2827,6 +3851,9 @@ static RuntimeValue executeCall(
     } else {
         const RuntimeValue calleeValue =
             resolveValue(instruction.operands[0], environment);
+        if (isNull(calleeValue)) {
+            throw std::runtime_error("cannot call a null function pointer");
+        }
         if (isFunction(calleeValue)) {
             dynamicCallee =
                 std::get<RuntimeFunctionPtr>(calleeValue)->name;
@@ -2839,6 +3866,111 @@ static RuntimeValue executeCall(
             dynamicCallee = valueToString(calleeValue);
         }
         callee = &dynamicCallee;
+    }
+
+    if (!function &&
+        (*callee == "__zp_ptr_to_usize" ||
+         *callee == "__zp_ptr_from_usize")) {
+        if (instruction.operands.size() != 2) {
+            throw std::runtime_error(
+                "pointer conversion builtin requires one argument");
+        }
+        const RuntimeValue source =
+            resolveValue(instruction.operands[1], environment);
+        if (*callee == "__zp_ptr_from_usize") {
+            return RuntimePointer{rawPointerAddress(source), 0};
+        }
+        return makeFixedInteger(
+            rawPointerAddress(source), zplus::semantic::TypeKind::USize);
+    }
+
+    if (!function && callee->rfind("__zp_atomic_", 0) == 0) {
+        std::vector<RuntimeValue> arguments;
+        arguments.reserve(instruction.operands.size() - 1);
+        for (std::size_t index = 1; index < instruction.operands.size(); ++index) {
+            arguments.push_back(resolveValue(instruction.operands[index], environment));
+        }
+        const std::size_t expected =
+            *callee == "__zp_atomic_load_u64" ? 2 :
+            *callee == "__zp_atomic_store_u64" ||
+            *callee == "__zp_atomic_exchange_u64" ||
+            *callee == "__zp_atomic_fetch_add_u64" ||
+            *callee == "__zp_atomic_fetch_sub_u64" ||
+            *callee == "__zp_atomic_fetch_and_u64" ||
+            *callee == "__zp_atomic_fetch_or_u64" ||
+            *callee == "__zp_atomic_fetch_xor_u64" ? 3 :
+            *callee == "__zp_atomic_compare_exchange_u64" ? 5 : 0;
+        if (expected == 0 || arguments.size() != expected) {
+            throw std::runtime_error("invalid argument count for atomic builtin '" +
+                                     *callee + "'");
+        }
+        return executeAtomicBuiltin(*callee, arguments);
+    }
+
+    if (!function && (*callee == "__zp_memcpy" ||
+                      *callee == "__zp_memmove" ||
+                      *callee == "__zp_memset" ||
+                      *callee == "__zp_memcmp")) {
+        if (instruction.operands.size() != 4) {
+            throw std::runtime_error("memory intrinsic expects three arguments");
+        }
+        std::vector<RuntimeValue> arguments;
+        arguments.reserve(3);
+        for (std::size_t index = 1; index < instruction.operands.size(); ++index) {
+            arguments.push_back(resolveValue(instruction.operands[index], environment));
+        }
+        return executeMemoryIntrinsic(*callee, arguments);
+    }
+
+    if (!function && (*callee == "__zp_raw_alloc" ||
+                      *callee == "__zp_raw_free" ||
+                      *callee == "__zp_raw_realloc" ||
+                      *callee == "__zp_raw_aligned_alloc")) {
+        const std::size_t argumentCount = instruction.operands.size() - 1;
+        const std::size_t expected = *callee == "__zp_raw_alloc" ? 1 :
+            *callee == "__zp_raw_free" ? 1 :
+            *callee == "__zp_raw_realloc" ? 2 : 2;
+        if (argumentCount != expected) {
+            throw std::runtime_error("invalid argument count for raw memory builtin '" +
+                                     *callee + "'");
+        }
+        std::vector<RuntimeValue> arguments;
+        arguments.reserve(argumentCount);
+        for (std::size_t index = 1; index < instruction.operands.size(); ++index) {
+            arguments.push_back(resolveValue(instruction.operands[index], environment));
+        }
+        if (*callee == "__zp_raw_free") {
+            if (!isNull(arguments[0])) {
+                runtimePointerTable.freeRaw(
+                    memoryAddress(arguments[0], "raw_free pointer"));
+            }
+            return false;
+        }
+        try {
+            if (*callee == "__zp_raw_alloc") {
+                const std::size_t size = memoryLength(arguments[0]);
+                return RuntimePointer{
+                    runtimePointerTable.allocateRaw(size, alignof(std::max_align_t)), 0};
+            }
+            if (*callee == "__zp_raw_realloc") {
+                if (isNull(arguments[0])) {
+                    return RuntimePointer{runtimePointerTable.allocateRaw(
+                        memoryLength(arguments[1]), alignof(std::max_align_t)), 0};
+                }
+                const std::uintptr_t address = memoryAddress(arguments[0], "raw_realloc pointer");
+                return RuntimePointer{
+                    runtimePointerTable.reallocateRaw(address, memoryLength(arguments[1])), 0};
+            }
+            const std::size_t alignment = memoryLength(arguments[0]);
+            const std::size_t size = memoryLength(arguments[1]);
+            if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+                throw std::invalid_argument(
+                    "aligned allocation alignment must be a positive power of two");
+            }
+            return RuntimePointer{runtimePointerTable.allocateRaw(size, alignment), 0};
+        } catch (const std::bad_alloc&) {
+            return RuntimePointer{0, 0};
+        }
     }
 
     if (!function) {
@@ -2946,9 +4078,31 @@ static RuntimeValue executeCall(
         zplus::runtime::input::writePrompt(std::cout, prompt);
 
         if (*callee == "read") {
-            const std::optional<std::string> line =
-                zplus::runtime::input::readLine(std::cin);
-            return managedHeap().makeString(line ? *line : std::string{});
+            switch (instruction.resultType.kind) {
+                case zplus::semantic::TypeKind::String: {
+                    const std::optional<std::string> line =
+                        zplus::runtime::input::readLine(std::cin);
+                    return managedHeap().makeString(
+                        line ? *line : std::string{});
+                }
+                case zplus::semantic::TypeKind::Int:
+                    return zplus::runtime::input::parseInt64(
+                        zplus::runtime::input::readRequiredLine(
+                            std::cin, "read<int>"));
+                case zplus::semantic::TypeKind::Number:
+                    return zplus::runtime::input::parseNumber(
+                        zplus::runtime::input::readRequiredLine(
+                            std::cin, "read<number>"),
+                        "read<number>");
+                case zplus::semantic::TypeKind::Boolean:
+                    return zplus::runtime::input::parseBoolean(
+                        zplus::runtime::input::readRequiredLine(
+                            std::cin, "read<bool>"),
+                        "read<bool>");
+                default:
+                    throw std::runtime_error(
+                        "read<T> received an unsupported result type");
+            }
         }
         if (*callee == "read_number") {
             return zplus::runtime::input::parseNumber(
@@ -3155,15 +4309,256 @@ static RuntimeValue executeCall(
 }
 
 
+static std::int64_t integerBinary(
+    zplus::ir::Opcode opcode,
+    std::int64_t left,
+    std::int64_t right
+) {
+    const std::uint64_t unsignedLeft = std::bit_cast<std::uint64_t>(left);
+    const std::uint64_t unsignedRight = std::bit_cast<std::uint64_t>(right);
+    switch (opcode) {
+        case zplus::ir::Opcode::Add:
+            return std::bit_cast<std::int64_t>(unsignedLeft + unsignedRight);
+        case zplus::ir::Opcode::Sub:
+            return std::bit_cast<std::int64_t>(unsignedLeft - unsignedRight);
+        case zplus::ir::Opcode::Mul:
+            return std::bit_cast<std::int64_t>(unsignedLeft * unsignedRight);
+        case zplus::ir::Opcode::Div:
+            if (right == 0) throw std::runtime_error("integer division by zero");
+            if (left == std::numeric_limits<std::int64_t>::min() && right == -1) {
+                throw std::runtime_error("integer division overflow");
+            }
+            return left / right;
+        case zplus::ir::Opcode::Mod:
+            if (right == 0) throw std::runtime_error("integer remainder by zero");
+            if (left == std::numeric_limits<std::int64_t>::min() && right == -1) {
+                throw std::runtime_error("integer remainder overflow");
+            }
+            return left % right;
+        default:
+            throw std::runtime_error("unsupported integer arithmetic operation");
+    }
+}
+
+static std::uint64_t promoteIntegerBits(
+    const RuntimeValue& value,
+    zplus::semantic::TypeKind target
+) {
+    std::uint64_t bits = integerBits(value);
+    zplus::semantic::TypeKind source = zplus::semantic::TypeKind::Int;
+    if (const auto* fixed = std::get_if<FixedInteger>(&value)) {
+        source = fixed->type;
+    }
+    if (zplus::semantic::isSignedIntegerType(source)) {
+        const unsigned sourceWidth =
+            zplus::semantic::integerWidthBits(source);
+        if (sourceWidth < 64 &&
+            (bits & (std::uint64_t{1} << (sourceWidth - 1)))) {
+            bits |= ~integerMask(source);
+        }
+    }
+    return bits & integerMask(target);
+}
+
+static RuntimeValue fixedIntegerBinary(
+    zplus::ir::Opcode opcode,
+    const RuntimeValue& left,
+    const RuntimeValue& right,
+    zplus::semantic::TypeKind resultType
+) {
+    const unsigned width = zplus::semantic::integerWidthBits(resultType);
+    const std::uint64_t mask = integerMask(resultType);
+    const std::uint64_t l = promoteIntegerBits(left, resultType);
+    const std::uint64_t r = promoteIntegerBits(right, resultType);
+    std::uint64_t result = 0;
+    switch (opcode) {
+        case zplus::ir::Opcode::Add: result = l + r; break;
+        case zplus::ir::Opcode::Sub: result = l - r; break;
+        case zplus::ir::Opcode::Mul: result = l * r; break;
+        case zplus::ir::Opcode::BitAnd: result = l & r; break;
+        case zplus::ir::Opcode::BitOr: result = l | r; break;
+        case zplus::ir::Opcode::BitXor: result = l ^ r; break;
+        case zplus::ir::Opcode::ShiftLeft:
+        case zplus::ir::Opcode::ShiftRight:
+        case zplus::ir::Opcode::ShiftLeftAssign:
+        case zplus::ir::Opcode::ShiftRightAssign: {
+            if (zplus::semantic::isSignedIntegerType(
+                    std::get_if<FixedInteger>(&right)
+                        ? std::get<FixedInteger>(right).type
+                        : zplus::semantic::TypeKind::Int) &&
+                signedInteger(right) < 0) {
+                throw std::out_of_range("integer shift count cannot be negative");
+            }
+            const std::uint64_t shift = integerBits(right);
+            if (shift >= width) {
+                throw std::out_of_range("integer shift count is out of range");
+            }
+            if (opcode == zplus::ir::Opcode::ShiftLeft ||
+                opcode == zplus::ir::Opcode::ShiftLeftAssign) {
+                result = l << shift;
+            } else if (zplus::semantic::isSignedIntegerType(resultType)) {
+                result = static_cast<std::uint64_t>(
+                    signedInteger(makeFixedInteger(l, resultType)) >> shift);
+            } else {
+                result = l >> shift;
+            }
+            break;
+        }
+        case zplus::ir::Opcode::Div:
+        case zplus::ir::Opcode::Mod: {
+            if (r == 0) {
+                throw std::runtime_error(
+                    opcode == zplus::ir::Opcode::Div
+                        ? "integer division by zero"
+                        : "integer remainder by zero");
+            }
+            if (zplus::semantic::isSignedIntegerType(resultType)) {
+                const std::int64_t signedLeft =
+                    signedInteger(makeFixedInteger(l, resultType));
+                const std::int64_t signedRight =
+                    signedInteger(makeFixedInteger(r, resultType));
+                const std::int64_t minimum =
+                    width == 64
+                        ? std::numeric_limits<std::int64_t>::min()
+                        : -(std::int64_t{1} << (width - 1));
+                if (signedLeft == minimum && signedRight == -1) {
+                    throw std::runtime_error("integer division overflow");
+                }
+                result = static_cast<std::uint64_t>(
+                    opcode == zplus::ir::Opcode::Div
+                        ? signedLeft / signedRight
+                        : signedLeft % signedRight);
+            } else {
+                result = opcode == zplus::ir::Opcode::Div ? l / r : l % r;
+            }
+            break;
+        }
+        default:
+            throw std::runtime_error("unsupported fixed-width integer operation");
+    }
+    return makeFixedInteger(result & mask, resultType);
+}
+
+static RuntimeValue typedIntegerBinary(
+    zplus::ir::Opcode opcode,
+    const RuntimeValue& left,
+    const RuntimeValue& right,
+    zplus::semantic::TypeKind resultType
+) {
+    if (resultType == zplus::semantic::TypeKind::Int) {
+        if (opcode == zplus::ir::Opcode::BitAnd ||
+            opcode == zplus::ir::Opcode::BitOr ||
+            opcode == zplus::ir::Opcode::BitXor ||
+            opcode == zplus::ir::Opcode::ShiftLeft ||
+            opcode == zplus::ir::Opcode::ShiftRight ||
+            opcode == zplus::ir::Opcode::AndAssign ||
+            opcode == zplus::ir::Opcode::OrAssign ||
+            opcode == zplus::ir::Opcode::XorAssign ||
+            opcode == zplus::ir::Opcode::ShiftLeftAssign ||
+            opcode == zplus::ir::Opcode::ShiftRightAssign) {
+            return applyBitwise(
+                opcode, signedInteger(left), signedInteger(right));
+        }
+        return integerBinary(opcode, signedInteger(left), signedInteger(right));
+    }
+    return fixedIntegerBinary(opcode, left, right, resultType);
+}
+
+static RuntimeValue convertNumericValue(
+    const RuntimeValue& source,
+    zplus::semantic::TypeKind target
+) {
+    using zplus::semantic::TypeKind;
+    if (target == TypeKind::Number) return toNumber(source);
+    if (!zplus::semantic::isIntegerType(target)) {
+        throw std::runtime_error("invalid numeric conversion target");
+    }
+
+    const unsigned width = zplus::semantic::integerWidthBits(target);
+    const bool targetSigned = zplus::semantic::isSignedIntegerType(target);
+    std::uint64_t bits = 0;
+    if (isInteger(source)) {
+        const auto sourceType = runtimeIntegerType(source);
+        const bool sourceSigned =
+            zplus::semantic::isSignedIntegerType(sourceType.kind);
+        const std::uint64_t sourceBits = integerBits(source);
+        if (targetSigned) {
+            const std::int64_t minimum =
+                width == 64 ? std::numeric_limits<std::int64_t>::min()
+                            : -(std::int64_t{1} << (width - 1));
+            const std::int64_t maximum =
+                width == 64 ? std::numeric_limits<std::int64_t>::max()
+                            : (std::int64_t{1} << (width - 1)) - 1;
+            if (!sourceSigned) {
+                if (sourceBits > static_cast<std::uint64_t>(maximum)) {
+                    throw std::out_of_range(
+                        "integer conversion is outside the destination range");
+                }
+                bits = sourceBits;
+            } else {
+                const std::int64_t value = signedInteger(source);
+                if (value < minimum || value > maximum) {
+                    throw std::out_of_range(
+                        "integer conversion is outside the destination range");
+                }
+                bits = std::bit_cast<std::uint64_t>(value);
+            }
+        } else {
+            if (sourceSigned) {
+                const std::int64_t value = signedInteger(source);
+                if (value < 0) {
+                    throw std::out_of_range(
+                        "negative integer cannot be converted to an unsigned type");
+                }
+                bits = static_cast<std::uint64_t>(value);
+            } else {
+                bits = sourceBits;
+            }
+            if (width < 64 && bits > integerMask(target)) {
+                throw std::out_of_range(
+                    "integer conversion is outside the destination range");
+            }
+        }
+    } else if (isNumber(source)) {
+        const double original = std::get<double>(source);
+        const double value = std::trunc(original);
+        if (!std::isfinite(value)) {
+            throw std::out_of_range(
+                "non-finite number cannot be converted to an integer");
+        }
+        if (!targetSigned && original < 0.0) {
+            throw std::out_of_range(
+                "negative number cannot be converted to an unsigned integer");
+        }
+        const double upper = std::ldexp(1.0, targetSigned ? width - 1 : width);
+        const double lower = targetSigned ? -upper : 0.0;
+        if (value < lower || value >= upper) {
+            throw std::out_of_range(
+                "number conversion is outside the destination range");
+        }
+        if (targetSigned) {
+            bits = std::bit_cast<std::uint64_t>(
+                static_cast<std::int64_t>(value));
+        } else {
+            bits = static_cast<std::uint64_t>(value);
+        }
+    } else {
+        throw std::runtime_error("numeric conversion requires a number");
+    }
+
+    if (target == TypeKind::Int) {
+        return std::bit_cast<std::int64_t>(bits);
+    }
+    return makeFixedInteger(bits, target);
+}
+
 template <typename Operation>
 static RuntimeValue numericBinary(
     const zplus::ir::Instruction& instruction,
     const Environment& environment,
     Operation operation
 ) {
-
     if (instruction.operands.size() < 2) {
-
         throw std::runtime_error(
             std::string(zplus::ir::opcodeToString(instruction.opcode())) +
             " requires two operands"
@@ -3202,6 +4597,12 @@ static ExecutionResult executeFunction(
     Environment* parentEnvironment
 ) {
 
+    if (function.isInterrupt) {
+        throw std::runtime_error(
+            "interpreter cannot execute an interrupt handler; use the "
+            "x86_64-freestanding native backend");
+    }
+
     RuntimeFrameScope frame(function);
     ExecutionResult result;
 
@@ -3213,6 +4614,7 @@ static ExecutionResult executeFunction(
                : parentEnvironment)
         : nullptr;
     environment.prepareSlots(function.runtimeSlotCount);
+    RuntimePointerLifetimeScope pointerLifetime(environment);
     EnvironmentRootScope environmentRoot(environment);
 
 
@@ -3474,7 +4876,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        if (op == Opcode::Move) {
+        if (op == Opcode::Move || op == Opcode::PointerCast) {
 
             if (instruction.operands.empty()) {
 
@@ -3483,14 +4885,39 @@ static ExecutionResult executeFunction(
                 );
             }
 
-            storeResult(
-                instruction,
-                resolveValue(
-                    instruction.operands[0],
-                    environment
-                ),
-                environment
-            );
+            RuntimeValue source = resolveValue(
+                instruction.operands[0], environment);
+            if (op == Opcode::PointerCast) {
+                const bool resultIsPointer =
+                    instruction.resultType.kind ==
+                    zplus::semantic::TypeKind::Pointer;
+                if (resultIsPointer) {
+                    if (const auto* pointer =
+                            std::get_if<RuntimePointer>(&source)) {
+                        const auto& sourceType =
+                            instruction.operands[0].type;
+                        const bool samePointeeType =
+                            sourceType.kind ==
+                                zplus::semantic::TypeKind::Pointer &&
+                            sourceType.elementType &&
+                            instruction.resultType.elementType &&
+                            zplus::semantic::typesEqual(
+                                *sourceType.elementType,
+                                *instruction.resultType.elementType);
+                        source = RuntimePointer{
+                            pointer->address,
+                            samePointeeType ? pointer->slotAddress : 0};
+                    } else {
+                        source = RuntimePointer{rawPointerAddress(source), 0};
+                    }
+                } else if (zplus::semantic::isIntegerType(
+                               instruction.resultType.kind)) {
+                    source = makeFixedInteger(
+                        rawPointerAddress(source),
+                        instruction.resultType.kind);
+                }
+            }
+            storeResult(instruction, std::move(source), environment);
 
             ++ip;
             continue;
@@ -3691,6 +5118,41 @@ static ExecutionResult executeFunction(
         }
 
 
+        if (op == Opcode::AddressOf) {
+            if (instruction.operands.size() != 1) {
+                throw std::runtime_error("address_of requires one operand");
+            }
+            const ResolvedRuntimeStorage storage =
+                resolveStorage(instruction.operands[0], environment);
+            storeResult(
+                instruction,
+                RuntimePointer{
+                    runtimePointerTable.addressOf(
+                        *storage.owner, *storage.value),
+                    runtimePointerTable.addressOf(
+                        *storage.owner, *storage.value)},
+                environment);
+            ++ip;
+            continue;
+        }
+
+        if (op == Opcode::StoreIndirect) {
+            if (instruction.operands.size() != 2) {
+                throw std::runtime_error(
+                    "store_indirect requires a pointer and a value");
+            }
+            const RuntimeValue pointer =
+                resolveValue(instruction.operands[0], environment);
+            if (!instruction.operands[0].type.elementType) {
+                throw std::runtime_error("indirect store requires a typed pointer");
+            }
+            storePointerValue(
+                pointer, *instruction.operands[0].type.elementType,
+                resolveValue(instruction.operands[1], environment));
+            ++ip;
+            continue;
+        }
+
         if (op == Opcode::Load) {
 
             if (instruction.operands.empty()) {
@@ -3700,19 +5162,34 @@ static ExecutionResult executeFunction(
                 );
             }
 
-            storeResult(
-                instruction,
-                resolveValue(
-                    instruction.operands[0],
-                    environment
-                ),
-                environment
-            );
+            const auto& operand = instruction.operands[0];
+            if (operand.type.kind == zplus::semantic::TypeKind::Pointer &&
+                operand.type.elementType) {
+                storeResult(instruction,
+                            loadPointerValue(resolveValue(operand, environment),
+                                             *operand.type.elementType),
+                            environment);
+            } else {
+                storeResult(
+                    instruction,
+                    resolveValue(operand, environment),
+                    environment);
+            }
 
             ++ip;
             continue;
         }
 
+        if (op == Opcode::ConvertInt) {
+            const RuntimeValue source =
+                resolveValue(instruction.operands.at(0), environment);
+            storeResult(
+                instruction,
+                convertNumericValue(source, instruction.resultType.kind),
+                environment);
+            ++ip;
+            continue;
+        }
 
         if (op == Opcode::Add) {
 
@@ -3736,6 +5213,44 @@ static ExecutionResult executeFunction(
                     environment
                 );
 
+            const bool leftPointer =
+                instruction.operands[0].type.kind ==
+                    zplus::semantic::TypeKind::Pointer;
+            const bool rightPointer =
+                instruction.operands[1].type.kind ==
+                    zplus::semantic::TypeKind::Pointer;
+            if (leftPointer || rightPointer) {
+                if (leftPointer && rightPointer) {
+                    throw std::runtime_error(
+                        "cannot add two pointers");
+                }
+                const auto& pointerType = leftPointer
+                    ? instruction.operands[0].type
+                    : instruction.operands[1].type;
+                const RuntimeValue& offset = leftPointer ? right : left;
+                std::uint64_t offsetBits = integerBits(offset);
+                if (zplus::semantic::isSignedIntegerType(
+                        runtimeIntegerType(offset).kind)) {
+                    offsetBits = std::bit_cast<std::uint64_t>(
+                        signedInteger(offset));
+                }
+                const std::uint64_t scaled =
+                    offsetBits * pointerElementStride(pointerType, module);
+                const RuntimeValue& pointerValue =
+                    leftPointer ? left : right;
+                const std::uintptr_t address =
+                    rawPointerAddress(pointerValue) +
+                    static_cast<std::uintptr_t>(scaled);
+                const auto* pointer =
+                    std::get_if<RuntimePointer>(&pointerValue);
+                storeResult(
+                    instruction,
+                    RuntimePointer{
+                        address, pointer ? pointer->slotAddress : 0},
+                    environment);
+                ++ip;
+                continue;
+            }
 
             if (
                 isString(left) ||
@@ -3751,13 +5266,19 @@ static ExecutionResult executeFunction(
                 );
 
             } else {
-
-                storeResult(
-                    instruction,
-                    toNumber(left) +
-                    toNumber(right),
-                    environment
-                );
+                if (zplus::semantic::isIntegerType(
+                        instruction.resultType.kind)) {
+                    if (!isInteger(left) || !isInteger(right)) {
+                        throw std::runtime_error(
+                            "integer addition received a non-integer value");
+                    }
+                    RuntimeValue integerResult = typedIntegerBinary(
+                        op, left, right, instruction.resultType.kind);
+                    storeResult(instruction, std::move(integerResult), environment);
+                } else {
+                    storeResult(instruction, toNumber(left) + toNumber(right),
+                                environment);
+                }
             }
 
             ++ip;
@@ -3766,22 +5287,72 @@ static ExecutionResult executeFunction(
 
 
         if (op == Opcode::Sub) {
-
-            storeResult(
-                instruction,
-                numericBinary(
+            const bool leftPointer =
+                instruction.operands.size() >= 2 &&
+                instruction.operands[0].type.kind ==
+                    zplus::semantic::TypeKind::Pointer;
+            const bool rightPointer =
+                instruction.operands.size() >= 2 &&
+                instruction.operands[1].type.kind ==
+                    zplus::semantic::TypeKind::Pointer;
+            if (leftPointer && rightPointer) {
+                const auto stride =
+                    pointerElementStride(instruction.operands[0].type, module);
+                const std::uint64_t differenceBits =
+                    static_cast<std::uint64_t>(rawPointerAddress(
+                        resolveValue(instruction.operands[0], environment))) -
+                    static_cast<std::uint64_t>(rawPointerAddress(
+                        resolveValue(instruction.operands[1], environment)));
+                const std::int64_t difference =
+                    std::bit_cast<std::int64_t>(differenceBits);
+                storeResult(
                     instruction,
-                    environment,
-                    [](
-                        double left,
-                        double right
-                    ) {
+                    makeFixedInteger(
+                        std::bit_cast<std::uint64_t>(
+                            difference / static_cast<std::int64_t>(stride)),
+                        instruction.resultType.kind),
+                    environment);
+                ++ip;
+                continue;
+            }
+            if (leftPointer) {
+                const std::uint64_t offsetBits = integerBits(
+                    resolveValue(instruction.operands[1], environment));
+                const std::uint64_t scaled =
+                    offsetBits * pointerElementStride(
+                        instruction.operands[0].type, module);
+                const RuntimeValue pointerValue =
+                    resolveValue(instruction.operands[0], environment);
+                const std::uintptr_t address =
+                    rawPointerAddress(pointerValue) -
+                    static_cast<std::uintptr_t>(scaled);
+                const auto* pointer =
+                    std::get_if<RuntimePointer>(&pointerValue);
+                storeResult(
+                    instruction,
+                    RuntimePointer{
+                        address, pointer ? pointer->slotAddress : 0},
+                    environment);
+                ++ip;
+                continue;
+            }
 
-                        return left - right;
-                    }
-                ),
-                environment
-            );
+            if (zplus::semantic::isIntegerType(
+                    instruction.resultType.kind)) {
+                const auto left = resolveValue(instruction.operands.at(0), environment);
+                const auto right = resolveValue(instruction.operands.at(1), environment);
+                if (!isInteger(left) || !isInteger(right)) {
+                    throw std::runtime_error(
+                        "integer subtraction received a non-integer value");
+                }
+                RuntimeValue integerResult = typedIntegerBinary(
+                    op, left, right, instruction.resultType.kind);
+                storeResult(instruction, std::move(integerResult), environment);
+            } else {
+                storeResult(instruction, numericBinary(instruction, environment,
+                    [](double left, double right) { return left - right; }),
+                    environment);
+            }
 
             ++ip;
             continue;
@@ -3790,21 +5361,23 @@ static ExecutionResult executeFunction(
 
         if (op == Opcode::Mul) {
 
-            storeResult(
-                instruction,
-                numericBinary(
-                    instruction,
-                    environment,
-                    [](
-                        double left,
-                        double right
-                    ) {
-
-                        return left * right;
-                    }
-                ),
-                environment
-            );
+            if (zplus::semantic::isIntegerType(
+                    instruction.resultType.kind)) {
+                const auto left = resolveValue(instruction.operands.at(0), environment);
+                const auto right = resolveValue(instruction.operands.at(1), environment);
+                if (!isInteger(left) || !isInteger(right)) {
+                    throw std::runtime_error(
+                        "integer multiplication received a non-integer value");
+                }
+                storeResult(instruction,
+                    typedIntegerBinary(
+                        op, left, right, instruction.resultType.kind),
+                    environment);
+            } else {
+                storeResult(instruction, numericBinary(instruction, environment,
+                    [](double left, double right) { return left * right; }),
+                    environment);
+            }
 
             ++ip;
             continue;
@@ -3813,6 +5386,21 @@ static ExecutionResult executeFunction(
 
         if (op == Opcode::Div) {
 
+            if (zplus::semantic::isIntegerType(
+                    instruction.resultType.kind)) {
+                const auto left = resolveValue(instruction.operands.at(0), environment);
+                const auto right = resolveValue(instruction.operands.at(1), environment);
+                if (!isInteger(left) || !isInteger(right)) {
+                    throw std::runtime_error(
+                        "integer division received a non-integer value");
+                }
+                storeResult(instruction,
+                    typedIntegerBinary(
+                        op, left, right, instruction.resultType.kind),
+                    environment);
+                ++ip;
+                continue;
+            }
             const RuntimeValue value =
                 numericBinary(
                     instruction,
@@ -3838,6 +5426,21 @@ static ExecutionResult executeFunction(
 
         if (op == Opcode::Mod) {
 
+            if (zplus::semantic::isIntegerType(
+                    instruction.resultType.kind)) {
+                const auto left = resolveValue(instruction.operands.at(0), environment);
+                const auto right = resolveValue(instruction.operands.at(1), environment);
+                if (!isInteger(left) || !isInteger(right)) {
+                    throw std::runtime_error(
+                        "integer remainder received a non-integer value");
+                }
+                storeResult(instruction,
+                    typedIntegerBinary(
+                        op, left, right, instruction.resultType.kind),
+                    environment);
+                ++ip;
+                continue;
+            }
             const RuntimeValue value =
                 numericBinary(
                     instruction,
@@ -3905,10 +5508,56 @@ static ExecutionResult executeFunction(
 
             bool comparison = false;
 
-
-            if (
-                isNumber(left) &&
-                isNumber(right)
+            const auto leftType = instruction.operands[0].type.kind;
+            const auto rightType = instruction.operands[1].type.kind;
+            if ((leftType == zplus::semantic::TypeKind::Pointer ||
+                 leftType == zplus::semantic::TypeKind::Null) &&
+                (rightType == zplus::semantic::TypeKind::Pointer ||
+                 rightType == zplus::semantic::TypeKind::Null)) {
+                if (op != Opcode::CmpEq && op != Opcode::CmpNe) {
+                    throw std::runtime_error(
+                        "relational pointer comparison is not supported");
+                }
+                const auto leftAddress = rawPointerAddress(left);
+                const auto rightAddress = rawPointerAddress(right);
+                comparison = op == Opcode::CmpEq
+                    ? leftAddress == rightAddress
+                    : leftAddress != rightAddress;
+            } else if (isInteger(left) && isInteger(right)) {
+                const auto common = zplus::semantic::commonIntegerType(
+                    runtimeIntegerType(left, instruction.operands[0].type),
+                    runtimeIntegerType(right, instruction.operands[1].type));
+                if (!zplus::semantic::isIntegerType(common.kind)) {
+                    throw std::runtime_error(
+                        "cannot compare signed and unsigned integers without "
+                        "an explicit conversion");
+                }
+                const std::uint64_t leftBits =
+                    promoteIntegerBits(left, common.kind);
+                const std::uint64_t rightBits =
+                    promoteIntegerBits(right, common.kind);
+                if (zplus::semantic::isSignedIntegerType(common.kind)) {
+                    const std::int64_t l =
+                        signedInteger(makeFixedInteger(leftBits, common.kind));
+                    const std::int64_t r =
+                        signedInteger(makeFixedInteger(rightBits, common.kind));
+                    if (op == Opcode::CmpEq) comparison = l == r;
+                    else if (op == Opcode::CmpNe) comparison = l != r;
+                    else if (op == Opcode::CmpLt) comparison = l < r;
+                    else if (op == Opcode::CmpLe) comparison = l <= r;
+                    else if (op == Opcode::CmpGt) comparison = l > r;
+                    else comparison = l >= r;
+                } else {
+                    if (op == Opcode::CmpEq) comparison = leftBits == rightBits;
+                    else if (op == Opcode::CmpNe) comparison = leftBits != rightBits;
+                    else if (op == Opcode::CmpLt) comparison = leftBits < rightBits;
+                    else if (op == Opcode::CmpLe) comparison = leftBits <= rightBits;
+                    else if (op == Opcode::CmpGt) comparison = leftBits > rightBits;
+                    else comparison = leftBits >= rightBits;
+                }
+            } else if (
+                (isNumber(left) || isInteger(left)) &&
+                (isNumber(right) || isInteger(right))
             ) {
 
                 const double l =
@@ -4044,16 +5693,28 @@ static ExecutionResult executeFunction(
             op == Opcode::ShiftRight
         ) {
 
-            storeResult(
-                instruction,
-                static_cast<double>(applyBitwise(
-                    op,
-                    toBitwiseInteger(resolveValue(
-                        instruction.operands.at(0), environment)),
-                    toBitwiseInteger(resolveValue(
-                        instruction.operands.at(1), environment)))),
-                environment
-            );
+            const RuntimeValue left =
+                resolveValue(instruction.operands.at(0), environment);
+            const RuntimeValue right =
+                resolveValue(instruction.operands.at(1), environment);
+            if (instruction.resultType.kind !=
+                    zplus::semantic::TypeKind::Int &&
+                zplus::semantic::isIntegerType(
+                    instruction.resultType.kind)) {
+                storeResult(instruction,
+                    fixedIntegerBinary(
+                        op, left, right, instruction.resultType.kind),
+                    environment);
+            } else {
+                const std::int64_t bitwiseResult = applyBitwise(
+                    op, toBitwiseInteger(left), toBitwiseInteger(right));
+                storeResult(instruction,
+                    instruction.resultType.kind ==
+                            zplus::semantic::TypeKind::Int
+                        ? RuntimeValue(bitwiseResult)
+                        : RuntimeValue(static_cast<double>(bitwiseResult)),
+                    environment);
+            }
 
             ++ip;
             continue;
@@ -4061,15 +5722,14 @@ static ExecutionResult executeFunction(
 
 
         if (op == Opcode::Pos) {
+            const RuntimeValue value =
+                resolveValue(instruction.operands.at(0), environment);
 
             storeResult(
                 instruction,
-                toNumber(
-                    resolveValue(
-                        instruction.operands.at(0),
-                        environment
-                    )
-                ),
+                zplus::semantic::isIntegerType(instruction.resultType.kind)
+                    ? value
+                    : RuntimeValue(toNumber(value)),
                 environment
             );
 
@@ -4079,15 +5739,27 @@ static ExecutionResult executeFunction(
 
 
         if (op == Opcode::Neg) {
+            const RuntimeValue source =
+                resolveValue(instruction.operands.at(0), environment);
+            RuntimeValue negated;
+            if (instruction.resultType.kind ==
+                zplus::semantic::TypeKind::Int) {
+                negated = std::bit_cast<std::int64_t>(
+                    std::uint64_t{0} - integerBits(source));
+            } else if (zplus::semantic::isIntegerType(
+                           instruction.resultType.kind)) {
+                negated = makeFixedInteger(
+                    std::uint64_t{0} -
+                        promoteIntegerBits(source,
+                                           instruction.resultType.kind),
+                    instruction.resultType.kind);
+            } else {
+                negated = -toNumber(source);
+            }
 
             storeResult(
                 instruction,
-                -toNumber(
-                    resolveValue(
-                        instruction.operands.at(0),
-                        environment
-                    )
-                ),
+                std::move(negated),
                 environment
             );
 
@@ -4116,12 +5788,22 @@ static ExecutionResult executeFunction(
 
         if (op == Opcode::BitNot) {
 
-            const std::int64_t value = toBitwiseInteger(resolveValue(
-                instruction.operands.at(0), environment));
+            const RuntimeValue source = resolveValue(
+                instruction.operands.at(0), environment);
 
             storeResult(
                 instruction,
-                static_cast<double>(~value),
+                instruction.resultType.kind ==
+                        zplus::semantic::TypeKind::Int
+                    ? RuntimeValue(~signedInteger(source))
+                    : zplus::semantic::isIntegerType(
+                          instruction.resultType.kind)
+                        ? makeFixedInteger(
+                              ~promoteIntegerBits(
+                                  source, instruction.resultType.kind),
+                              instruction.resultType.kind)
+                        : RuntimeValue(static_cast<double>(
+                              ~toBitwiseInteger(source))),
                 environment
             );
 
@@ -4145,7 +5827,21 @@ static ExecutionResult executeFunction(
                     environment
                 );
 
-            storeVariable(environment, instruction.operands[0], toNumber(value) - 1.0);
+            if (isInteger(value)) {
+                const auto type = runtimeIntegerType(value);
+                const RuntimeValue one = type.kind ==
+                        zplus::semantic::TypeKind::Int
+                    ? RuntimeValue(std::int64_t{1})
+                    : makeFixedInteger(1, type.kind);
+                storeVariable(
+                    environment, instruction.operands[0],
+                    typedIntegerBinary(
+                        Opcode::Sub, value, one, type.kind));
+            } else {
+                storeVariable(
+                    environment, instruction.operands[0],
+                    toNumber(value) - 1.0);
+            }
 
             ++ip;
             continue;
@@ -4157,27 +5853,24 @@ static ExecutionResult executeFunction(
             op == Opcode::PostInc
         ) {
 
-            const double oldValue =
-                toNumber(
-                    resolveValue(
-                        instruction.operands.at(0),
-                        environment
-                    )
-                );
-
-            const double newValue =
-                oldValue + 1.0;
-
+            const RuntimeValue oldValue = resolveValue(
+                instruction.operands.at(0), environment);
+            RuntimeValue newValue;
+            if (isInteger(oldValue)) {
+                const auto type = runtimeIntegerType(oldValue);
+                const RuntimeValue one = type.kind ==
+                        zplus::semantic::TypeKind::Int
+                    ? RuntimeValue(std::int64_t{1})
+                    : makeFixedInteger(1, type.kind);
+                newValue = typedIntegerBinary(
+                    Opcode::Add, oldValue, one, type.kind);
+            } else {
+                newValue = toNumber(oldValue) + 1.0;
+            }
             storeVariable(environment, instruction.operands.at(0), newValue);
-
-
-            storeResult(
-                instruction,
-                op == Opcode::PreInc
-                    ? RuntimeValue{newValue}
-                    : RuntimeValue{oldValue},
-                environment
-            );
+            storeResult(instruction,
+                op == Opcode::PreInc ? newValue : oldValue,
+                environment);
 
             ++ip;
             continue;
@@ -4189,27 +5882,24 @@ static ExecutionResult executeFunction(
             op == Opcode::PostDec
         ) {
 
-            const double oldValue =
-                toNumber(
-                    resolveValue(
-                        instruction.operands.at(0),
-                        environment
-                    )
-                );
-
-            const double newValue =
-                oldValue - 1.0;
-
+            const RuntimeValue oldValue = resolveValue(
+                instruction.operands.at(0), environment);
+            RuntimeValue newValue;
+            if (isInteger(oldValue)) {
+                const auto type = runtimeIntegerType(oldValue);
+                const RuntimeValue one = type.kind ==
+                        zplus::semantic::TypeKind::Int
+                    ? RuntimeValue(std::int64_t{1})
+                    : makeFixedInteger(1, type.kind);
+                newValue = typedIntegerBinary(
+                    Opcode::Sub, oldValue, one, type.kind);
+            } else {
+                newValue = toNumber(oldValue) - 1.0;
+            }
             storeVariable(environment, instruction.operands.at(0), newValue);
-
-
-            storeResult(
-                instruction,
-                op == Opcode::PreDec
-                    ? RuntimeValue{newValue}
-                    : RuntimeValue{oldValue},
-                environment
-            );
+            storeResult(instruction,
+                op == Opcode::PreDec ? newValue : oldValue,
+                environment);
 
             ++ip;
             continue;
@@ -4248,6 +5938,20 @@ static ExecutionResult executeFunction(
 
             RuntimeValue newValue;
 
+            if (isInteger(left) && isInteger(right)) {
+                Opcode integerOp = Opcode::Add;
+                if (op == Opcode::SubAssign) integerOp = Opcode::Sub;
+                else if (op == Opcode::MulAssign) integerOp = Opcode::Mul;
+                else if (op == Opcode::DivAssign) integerOp = Opcode::Div;
+                else if (op == Opcode::ModAssign) integerOp = Opcode::Mod;
+                const auto type = runtimeIntegerType(
+                    left, instruction.operands[0].type);
+                newValue = typedIntegerBinary(
+                    integerOp, left, right, type.kind);
+                storeVariable(environment, instruction.operands[0], newValue);
+                ++ip;
+                continue;
+            }
 
             if (op == Opcode::AddAssign) {
 
@@ -4323,24 +6027,40 @@ static ExecutionResult executeFunction(
             op == Opcode::ShiftLeftAssign ||
             op == Opcode::ShiftRightAssign
         ) {
-
-            storeVariable(
-                environment,
-                instruction.operands[0],
-                static_cast<double>(applyBitwise(
-                    op,
-                    toBitwiseInteger(resolveValue(
-                        instruction.operands.at(0), environment)),
-                    toBitwiseInteger(resolveValue(
-                        instruction.operands.at(1), environment))))
-            );
+            const RuntimeValue left = resolveValue(
+                instruction.operands.at(0), environment);
+            const RuntimeValue right = resolveValue(
+                instruction.operands.at(1), environment);
+            if (isInteger(left) && isInteger(right)) {
+                const auto type = runtimeIntegerType(
+                    left, instruction.operands[0].type);
+                const Opcode fixedOp = op == Opcode::AndAssign
+                    ? Opcode::BitAnd
+                    : op == Opcode::OrAssign
+                        ? Opcode::BitOr
+                        : op == Opcode::XorAssign
+                            ? Opcode::BitXor
+                            : op == Opcode::ShiftLeftAssign
+                                ? Opcode::ShiftLeft
+                                : Opcode::ShiftRight;
+                storeVariable(environment, instruction.operands[0],
+                    typedIntegerBinary(
+                        fixedOp, left, right, type.kind));
+            } else {
+                storeVariable(
+                    environment,
+                    instruction.operands[0],
+                    static_cast<double>(applyBitwise(
+                        op, toBitwiseInteger(left), toBitwiseInteger(right)))
+                );
+            }
 
             ++ip;
             continue;
         }
 
 
-        if (op == Opcode::Call) {
+        if (op == Opcode::Call || op == Opcode::CallIndirect) {
 
             RuntimeValue callResult =
                 executeCall(
@@ -4762,6 +6482,7 @@ int Runtime::execute(
     }
 
     RuntimeContextScope context;
+    runtimePointerTable.reset();
     runtimeFrames.clear();
     activeRuntimeEnvironments.clear();
     activeRuntimeLocation = {};
@@ -4783,6 +6504,7 @@ int Runtime::execute(
         Environment globals;
         globals.prepareSlots(module.runtimeGlobalSlotCount);
         globals.globals = &globals;
+        RuntimePointerLifetimeScope globalPointerLifetime(globals);
         EnvironmentRootScope globalsRoot(globals);
         if (const auto* initializer =
                 module.findFunction(zplus::ir::kModuleInitializerName)) {
@@ -4814,9 +6536,64 @@ int Runtime::execute(
 
         const ExecutionResult result =
             executeFunction(module, *entry, {}, &globals);
+        if (entry->name == "main" &&
+            entry->returnType.kind == zplus::semantic::TypeKind::Int) {
+            const auto* exitCode = std::get_if<std::int64_t>(&result.value);
+            if (!exitCode) {
+                throw std::runtime_error(
+                    "entry function 'main' did not return an integer");
+            }
+            return static_cast<int>(*exitCode);
+        }
+        if (entry->name == "main" &&
+            entry->returnType.kind == zplus::semantic::TypeKind::Number) {
+            const auto* exitCode = std::get_if<double>(&result.value);
+            if (!exitCode) {
+                throw std::runtime_error(
+                    "entry function 'main' did not return a number");
+            }
+            const double truncatedExitCode = std::trunc(*exitCode);
+            if (!std::isfinite(truncatedExitCode) ||
+                truncatedExitCode < std::numeric_limits<int>::min() ||
+                truncatedExitCode > std::numeric_limits<int>::max()) {
+                return std::numeric_limits<int>::min();
+            }
+            return static_cast<int>(truncatedExitCode);
+        }
         return result.status;
     } catch (const std::exception& error) {
-        throw std::runtime_error(formatRuntimeError(error));
+        std::vector<zplus::runtime::RuntimeStackFrame> frames;
+        frames.reserve(runtimeFrames.size());
+        for (auto frame = runtimeFrames.rbegin();
+             frame != runtimeFrames.rend(); ++frame) {
+            const auto& function = **frame;
+            frames.push_back({
+                function.name,
+                function.location.sourceFile,
+                function.location.line,
+                function.location.column
+            });
+        }
+        std::vector<std::string> sourceFiles;
+        const auto addSourceFile = [&](const std::string& sourceFile) {
+            if (!sourceFile.empty() &&
+                std::find(sourceFiles.begin(), sourceFiles.end(), sourceFile) ==
+                    sourceFiles.end()) {
+                sourceFiles.push_back(sourceFile);
+            }
+        };
+        for (const zplus::ir::Function& function : module.functions) {
+            addSourceFile(function.location.sourceFile);
+            for (const auto& block : function.blocks) {
+                for (const zplus::ir::Instruction& instruction :
+                     block.instructions) {
+                    addSourceFile(instruction.location.sourceFile);
+                }
+            }
+        }
+        throw zplus::runtime::RuntimeDiagnostic(
+            error.what(), activeRuntimeLocation, std::move(frames),
+            std::move(sourceFiles));
     }
 }
 

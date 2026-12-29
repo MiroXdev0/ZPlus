@@ -8,10 +8,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstddef>
+#include <cstring>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <limits>
+#include <mutex>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -20,6 +23,9 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#if defined(_WIN32)
+#include <malloc.h>
+#endif
 
 #if defined(_WIN32)
 #define ZPLUS_INPUT_API extern "C" __declspec(dllexport)
@@ -34,6 +40,7 @@ std::vector<std::unique_ptr<std::string>> retainedStrings;
 thread_local std::string transientLine;
 std::uintptr_t* exceptionSlot = nullptr;
 std::string exceptionMessage;
+std::string exceptionContext;
 
 struct ManagedInputString {
     std::string value;
@@ -79,10 +86,20 @@ std::size_t minimumCollectionThreshold = 64 * 1024;
 std::size_t nextCollectionThreshold = 64 * 1024;
 constexpr std::size_t maximumCollectionThreshold = 1ULL << 40;
 
+struct RawAllocationRecord {
+    std::size_t size = 0;
+    std::size_t alignment = alignof(std::max_align_t);
+    bool aligned = false;
+};
+std::mutex rawAllocationMutex;
+std::unordered_map<void*, RawAllocationRecord> rawAllocations;
+
 void reportFailure(const char* message) noexcept {
     if (exceptionSlot) {
         try {
-            exceptionMessage = message ? message : "unknown terminal input failure";
+            exceptionMessage = std::string("error[E6001]: ") +
+                (message ? message : "unknown terminal input failure") +
+                exceptionContext;
             *exceptionSlot = reinterpret_cast<std::uintptr_t>(exceptionMessage.c_str());
             return;
         } catch (...) {
@@ -565,6 +582,19 @@ std::int64_t readNumber(const char* prompt) {
             readRequiredLine("read_number", prompt)));
 }
 
+std::int64_t readTypedNumber(const char* prompt) {
+    std::lock_guard lock(inputMutex);
+    return std::bit_cast<std::int64_t>(
+        zplus::runtime::input::parseNumber(
+            readRequiredLine("read<number>", prompt), "read<number>"));
+}
+
+std::int64_t readInt(const char* prompt) {
+    std::lock_guard lock(inputMutex);
+    return zplus::runtime::input::parseInt64(
+        readRequiredLine("read<int>", prompt));
+}
+
 std::int64_t readInteger(const char* prompt) {
     std::lock_guard lock(inputMutex);
     return std::bit_cast<std::int64_t>(
@@ -578,10 +608,24 @@ std::int64_t readBoolean(const char* prompt) {
         readRequiredLine("read_boolean", prompt)) ? 1 : 0;
 }
 
+std::int64_t readTypedBoolean(const char* prompt) {
+    std::lock_guard lock(inputMutex);
+    return zplus::runtime::input::parseBoolean(
+        readRequiredLine("read<bool>", prompt), "read<bool>") ? 1 : 0;
+}
+
 } // namespace
 
 ZPLUS_INPUT_API void zpi_set_exception_slot(std::uintptr_t* slot) noexcept {
     exceptionSlot = slot;
+}
+
+ZPLUS_INPUT_API void zpi_set_runtime_context(const char* context) noexcept {
+    try {
+        exceptionContext = context ? context : "";
+    } catch (...) {
+        exceptionContext.clear();
+    }
 }
 
 ZPLUS_INPUT_API const char* zpi_read() noexcept {
@@ -627,6 +671,31 @@ ZPLUS_INPUT_API const char* zpi_number_text(std::int64_t bits) noexcept {
         return retain(zplus::runtime::formatNumber(
             std::bit_cast<double>(static_cast<std::uint64_t>(bits))));
     });
+}
+
+ZPLUS_INPUT_API const char* zpi_integer_text(std::int64_t value) noexcept {
+    return guard<const char*>([value] {
+        std::lock_guard lock(inputMutex);
+        return retain(std::to_string(value));
+    });
+}
+
+ZPLUS_INPUT_API const char* zpi_unsigned_integer_text(
+    std::uint64_t value
+) noexcept {
+    return guard<const char*>([value] {
+        std::lock_guard lock(inputMutex);
+        return retain(std::to_string(value));
+    });
+}
+
+ZPLUS_INPUT_API void zpi_integer_conversion_failure(
+    const char* message
+) noexcept {
+    std::fputs(message ? message : "runtime error: invalid integer conversion\n",
+               stderr);
+    std::fflush(stderr);
+    std::exit(EXIT_FAILURE);
 }
 
 ZPLUS_INPUT_API const char* zpi_string_concat(
@@ -980,6 +1049,151 @@ ZPLUS_INPUT_API std::int64_t zpi_stdlib_collections_isEmpty(
         std::lock_guard lock(managedMemoryMutex);
         return checkedArrayLocked(handle).elements.empty()
             ? std::int64_t{1} : std::int64_t{0};
+    });
+}
+
+ZPLUS_INPUT_API std::uintptr_t zpi_raw_alloc(std::size_t size) noexcept {
+    return guard<std::uintptr_t>([&] {
+        if (size == 0) return std::uintptr_t{0};
+        void* address = std::malloc(size);
+        if (!address) return std::uintptr_t{0};
+        std::lock_guard lock(rawAllocationMutex);
+        try {
+            rawAllocations.emplace(address, RawAllocationRecord{size});
+        } catch (...) {
+            std::free(address);
+            throw;
+        }
+        return reinterpret_cast<std::uintptr_t>(address);
+    });
+}
+
+ZPLUS_INPUT_API std::uintptr_t zpi_raw_aligned_alloc(
+    std::size_t alignment, std::size_t size
+) noexcept {
+    return guard<std::uintptr_t>([&] {
+        if (size == 0) return std::uintptr_t{0};
+        if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+            throw std::invalid_argument(
+                "aligned allocation alignment must be a positive power of two");
+        }
+        alignment = std::max(alignment, sizeof(void*));
+        void* address = nullptr;
+#if defined(_WIN32)
+        address = _aligned_malloc(size, alignment);
+#else
+        if (posix_memalign(&address, alignment, size) != 0) address = nullptr;
+#endif
+        if (!address) return std::uintptr_t{0};
+        std::lock_guard lock(rawAllocationMutex);
+        try {
+            rawAllocations.emplace(address,
+                RawAllocationRecord{size, alignment, true});
+        } catch (...) {
+#if defined(_WIN32)
+            _aligned_free(address);
+#else
+            std::free(address);
+#endif
+            throw;
+        }
+        return reinterpret_cast<std::uintptr_t>(address);
+    });
+}
+
+ZPLUS_INPUT_API std::uintptr_t zpi_raw_realloc(
+    std::uintptr_t rawAddress, std::size_t size
+) noexcept {
+    return guard<std::uintptr_t>([&] {
+        if (rawAddress == 0) {
+            if (size == 0) return std::uintptr_t{0};
+            void* address = std::malloc(size);
+            if (!address) return std::uintptr_t{0};
+            std::lock_guard lock(rawAllocationMutex);
+            try {
+                rawAllocations.emplace(address, RawAllocationRecord{size});
+            } catch (...) {
+                std::free(address);
+                throw;
+            }
+            return reinterpret_cast<std::uintptr_t>(address);
+        }
+        void* oldAddress = reinterpret_cast<void*>(rawAddress);
+        std::lock_guard lock(rawAllocationMutex);
+        rawAllocations.reserve(rawAllocations.size() + 1);
+        const auto found = rawAllocations.find(oldAddress);
+        if (found == rawAllocations.end()) {
+            throw std::runtime_error("reallocation pointer is not a live Z+ allocation");
+        }
+        if (size == 0) {
+            const RawAllocationRecord record = found->second;
+#if defined(_WIN32)
+            if (record.aligned) _aligned_free(oldAddress);
+            else std::free(oldAddress);
+#else
+            std::free(oldAddress);
+#endif
+            rawAllocations.erase(found);
+            return std::uintptr_t{0};
+        }
+        if (found->second.aligned) {
+            void* replacement = nullptr;
+#if defined(_WIN32)
+            replacement = _aligned_malloc(size, found->second.alignment);
+#else
+            if (posix_memalign(&replacement, found->second.alignment, size) != 0) {
+                replacement = nullptr;
+            }
+#endif
+            if (!replacement) return std::uintptr_t{0};
+            std::memcpy(replacement, oldAddress, std::min(size, found->second.size));
+            try {
+                rawAllocations.emplace(replacement,
+                    RawAllocationRecord{size, found->second.alignment, true});
+            } catch (...) {
+#if defined(_WIN32)
+                _aligned_free(replacement);
+#else
+                std::free(replacement);
+#endif
+                throw;
+            }
+#if defined(_WIN32)
+            _aligned_free(oldAddress);
+#else
+            std::free(oldAddress);
+#endif
+            rawAllocations.erase(oldAddress);
+            return reinterpret_cast<std::uintptr_t>(replacement);
+        }
+        void* replacement = std::realloc(oldAddress, size);
+        if (!replacement) return std::uintptr_t{0};
+        const std::size_t alignment = found->second.alignment;
+        auto allocationNode = rawAllocations.extract(found);
+        allocationNode.key() = replacement;
+        allocationNode.mapped() = RawAllocationRecord{size, alignment};
+        rawAllocations.insert(std::move(allocationNode));
+        return reinterpret_cast<std::uintptr_t>(replacement);
+    });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_raw_free(std::uintptr_t rawAddress) noexcept {
+    return guard<std::int64_t>([&] {
+        if (rawAddress == 0) return std::int64_t{0};
+        void* address = reinterpret_cast<void*>(rawAddress);
+        std::lock_guard lock(rawAllocationMutex);
+        const auto found = rawAllocations.find(address);
+        if (found == rawAllocations.end()) {
+            throw std::runtime_error("free pointer is not a live Z+ allocation");
+        }
+#if defined(_WIN32)
+        if (found->second.aligned) _aligned_free(address);
+        else std::free(address);
+#else
+        std::free(address);
+#endif
+        rawAllocations.erase(found);
+        return std::int64_t{0};
     });
 }
 
@@ -1422,6 +1636,22 @@ ZPLUS_INPUT_API std::int64_t zpi_read_number_prompt(const char* prompt) noexcept
     return guard<std::int64_t>([prompt] { return readNumber(prompt); });
 }
 
+ZPLUS_INPUT_API std::int64_t zpi_read_typed_number() noexcept {
+    return guard<std::int64_t>([] { return readTypedNumber(nullptr); });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_read_typed_number_prompt(const char* prompt) noexcept {
+    return guard<std::int64_t>([prompt] { return readTypedNumber(prompt); });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_read_int() noexcept {
+    return guard<std::int64_t>([] { return readInt(nullptr); });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_read_int_prompt(const char* prompt) noexcept {
+    return guard<std::int64_t>([prompt] { return readInt(prompt); });
+}
+
 ZPLUS_INPUT_API std::int64_t zpi_read_integer() noexcept {
     return guard<std::int64_t>([] { return readInteger(nullptr); });
 }
@@ -1436,4 +1666,12 @@ ZPLUS_INPUT_API std::int64_t zpi_read_boolean() noexcept {
 
 ZPLUS_INPUT_API std::int64_t zpi_read_boolean_prompt(const char* prompt) noexcept {
     return guard<std::int64_t>([prompt] { return readBoolean(prompt); });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_read_typed_boolean() noexcept {
+    return guard<std::int64_t>([] { return readTypedBoolean(nullptr); });
+}
+
+ZPLUS_INPUT_API std::int64_t zpi_read_typed_boolean_prompt(const char* prompt) noexcept {
+    return guard<std::int64_t>([prompt] { return readTypedBoolean(prompt); });
 }

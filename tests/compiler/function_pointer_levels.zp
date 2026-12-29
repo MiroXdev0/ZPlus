@@ -1,0 +1,22 @@
+fn add(left: i32, right: i32): i32 {
+    return left + right
+} end fn
+
+fn applyTwo(callback: fn(i32, i32): i32,
+             left: i32,
+             right: i32): i32 {
+    return callback(left, right)
+} end fn
+
+fn applyNested(first: fn(i32, i32): i32,
+               second: fn(fn(i32, i32): i32, i32, i32): i32,
+               left: i32,
+               right: i32): i32 {
+    return second(first, left, right)
+} end fn
+
+start {
+    let callback: fn(i32, i32): i32 = add
+    say(applyTwo(callback, 20, 22))
+    say(applyNested(callback, applyTwo, 30, 12))
+} stop

@@ -1,0 +1,10 @@
+start {
+    let value: u32 = 7
+    let other: u32 = 99
+    unsafe {
+        let pointer: u32* = &value
+        let otherPointer: u32* = &other
+        let next: u32* = pointer + 16384
+        say(*next)
+    }
+} stop

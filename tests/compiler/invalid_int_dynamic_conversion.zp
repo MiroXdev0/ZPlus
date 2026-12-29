@@ -1,0 +1,7 @@
+fn main(): int {
+    let zero: number = 0.0
+    let infinity: number = 1.0 / zero
+    let converted: int = int(infinity)
+    say(converted)
+    return 0
+} end fn

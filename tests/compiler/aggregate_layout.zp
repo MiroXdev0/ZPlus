@@ -1,0 +1,76 @@
+start {
+    struct Inner native {
+        x: u8
+        y: u32
+    } end struct
+
+    struct Packed packed {
+        tag: u8
+        value: u32
+    } end struct
+
+    struct Explicit native align(16) {
+        tag: u8
+    } end struct
+
+    struct FieldAligned native {
+        tag: u8
+        value: u32 align(16)
+    } end struct
+
+    struct Outer native {
+        head: u8
+        inner: Inner
+        next: Inner*
+        matrix: u16[2][3]
+    } end struct
+
+    fn identityInner(pointer: Inner*): Inner* {
+        return pointer
+    } end fn
+
+    say(sizeof<u8>())
+    say(alignof<number>())
+    say(sizeof<Inner>())
+    say(alignof<Inner>())
+    say(offsetof<Inner>("y"))
+    say(sizeof<Packed>())
+    say(alignof<Packed>())
+    say(offsetof<Packed>("value"))
+    say(sizeof<Explicit>())
+    say(alignof<Explicit>())
+    say(sizeof<u16[2][3]>())
+    say(alignof<u16[2][3]>())
+    say(sizeof<FieldAligned>())
+    say(alignof<FieldAligned>())
+    say(offsetof<FieldAligned>("value"))
+    say(sizeof<Outer>())
+    say(offsetof<Outer>("inner"))
+    say(offsetof<Outer>("next"))
+    say(offsetof<Outer>("matrix"))
+    say(sizeof<Inner*>())
+    say(sizeof<u32[][]>())
+
+    unsafe {
+        let storage: u8* = __zp_raw_alloc(sizeof<Outer>() + sizeof<Inner>() * 2)
+        let outer: Outer* = ptrCast<Outer*>(storage)
+        let rows: Inner* = ptrCast<Inner*>(storage + sizeof<Outer>())
+        let sameRows: Inner* = identityInner(rows)
+        outer->head = 7
+        outer->inner.x = 9
+        outer->inner.y = 305419896
+        outer->next = rows
+        rows[0].x = 21
+        rows[1].y = 287454020
+        outer->matrix[1][2] = 4660
+        say(outer->head)
+        say(outer->inner.x)
+        say(outer->inner.y)
+        say(outer->next[0].x)
+        say(rows[1].y)
+        say(outer->matrix[1][2])
+        say((rows + 2) - rows)
+        say(sameRows == rows)
+        __zp_raw_free(storage)
+    }
+} stop

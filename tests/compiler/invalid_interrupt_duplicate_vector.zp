@@ -1,0 +1,8 @@
+interrupt(32) fn firstHandler(): void {
+} end fn
+
+interrupt(32) fn secondHandler(): void {
+} end fn
+
+start {
+} stop

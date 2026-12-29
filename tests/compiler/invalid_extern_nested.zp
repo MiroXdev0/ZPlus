@@ -1,0 +1,5 @@
+start {
+    extern fn nested_external(value: i32): i32;
+    let value: i32 = nested_external(42)
+    say(value)
+} stop

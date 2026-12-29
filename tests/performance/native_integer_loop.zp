@@ -1,0 +1,12 @@
+fn main(): int {
+    let total: u64 = 0
+    let i: u64 = 0
+    while i < u64(10000000) {
+        total = total + i
+        i = i + u64(1)
+    } end while
+    if total == u64(49999995000000) {
+        return 0
+    } end if
+    return 1
+} end fn

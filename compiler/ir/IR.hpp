@@ -70,6 +70,7 @@ enum class ControlFlowKind {
     X(ShiftRight, "shr", Required, None) \
     X(Is, "is", Required, None) \
     X(Store, "store", Never, None) \
+    X(StoreIndirect, "store_indirect", Never, None) \
     X(Alloc, "alloc", Never, None) \
     X(StructNew, "struct_new", Required, None) \
     X(Freeze, "freeze", Never, None) \
@@ -84,7 +85,9 @@ enum class ControlFlowKind {
     X(ConditionalBranch, "condbr", Never, ConditionalBranch) \
     X(Switch, "switch", Never, Switch) \
     X(Move, "mov", Required, None) \
+    X(PointerCast, "pointer_cast", Required, None) \
     X(FunctionRef, "function_ref", Required, None) \
+    X(CallIndirect, "call_indirect", Optional, None) \
     X(ClosureCreate, "closure_create", Required, None) \
     X(Dec, "dec", Never, None) \
     X(Param, "param", Never, None) \
@@ -97,7 +100,9 @@ enum class ControlFlowKind {
     X(Call, "call", Optional, None) \
     X(Array, "array", Required, None) \
     X(Load, "load", Required, None) \
+    X(AddressOf, "address_of", Required, None) \
     X(Neg, "neg", Required, None) \
+    X(ConvertInt, "convert_int", Required, None) \
     X(Pos, "pos", Required, None) \
     X(BitNot, "bitnot", Required, None) \
     X(PreInc, "pre_inc", Required, None) \
@@ -382,6 +387,11 @@ struct Function {
     std::size_t requiredParameterCount = 0;
 
     bool external = false;
+    zplus::semantic::CallingConvention callingConvention =
+        zplus::semantic::CallingConvention::Target;
+
+    bool isInterrupt = false;
+    std::optional<std::uint16_t> interruptVector;
 
     bool isBuiltin = false;
 
@@ -393,7 +403,7 @@ struct Function {
         }
         zplus::semantic::Type result =
             zplus::semantic::Type::function(
-                parameterTypes, returnType, genericParameters);
+                parameterTypes, returnType, genericParameters, isInterrupt);
         result.requiredParameterCount = requiredParameterCount;
         return result;
     }
@@ -435,12 +445,26 @@ struct StructField {
     zplus::semantic::Type type;
     Value defaultValue;
     bool hasDefault = false;
+    std::size_t explicitAlignment = 0;
 };
 
 struct StructType {
     std::string name;
     std::vector<zplus::semantic::GenericTypeParameter> genericParameters;
     std::vector<StructField> fields;
+    bool packed = false;
+    bool nativeLayout = false;
+    std::size_t explicitAlignment = 0;
+};
+
+struct GlobalVariableMetadata {
+    std::string name;
+    std::string externalName;
+    std::string sectionName;
+    std::size_t alignment = 1;
+    bool isExtern = false;
+    bool isReadOnly = false;
+    bool isPublic = false;
 };
 
 
@@ -452,6 +476,7 @@ struct Module {
     std::vector<Instruction> globals;
 
     std::vector<std::string> globalVariables;
+    std::vector<GlobalVariableMetadata> globalVariableMetadata;
     std::size_t runtimeGlobalSlotCount = 0;
 
     // deque keeps references stable while IRBuilder appends functions.

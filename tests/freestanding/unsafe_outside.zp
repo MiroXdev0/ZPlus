@@ -1,0 +1,4 @@
+start {
+    let value: u32 = 7
+    let address: u32* = &value
+} stop

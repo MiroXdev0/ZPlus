@@ -1,0 +1,16 @@
+fn add(left: u64, right: u64): u64 {
+    return left + right
+} end fn
+
+fn main(): int {
+    let total: u64 = 0
+    let i: u64 = 0
+    while i < u64(10000000) {
+        total = add(total, u64(1))
+        i = i + u64(1)
+    } end while
+    if total == u64(10000000) {
+        return 0
+    } end if
+    return 1
+} end fn

@@ -20,13 +20,18 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <climits>
+#include <cstddef>
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <exception>
 #include <limits>
+#include <malloc.h>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <random>
 #include <sstream>
@@ -47,9 +52,20 @@ namespace {
 
 using zplus::graphics::Application;
 using zplus::graphics::Event;
+int checkedInt(std::int64_t value, const char* argument);
 
 std::unique_ptr<Application> application;
 std::unordered_map<int, Event> events;
+std::unordered_map<int, std::unique_ptr<zplus::graphics::Framebuffer>> framebuffers;
+int nextFramebufferHandle = 1;
+
+struct RawNativeAllocation {
+    std::size_t size = 0;
+    std::size_t alignment = alignof(std::max_align_t);
+    bool aligned = false;
+};
+std::unordered_map<void*, RawNativeAllocation> rawNativeAllocations;
+std::mutex rawNativeAllocationMutex;
 
 struct ManagedNativeString {
     std::string value;
@@ -629,6 +645,36 @@ Application& graphics() {
     return *application;
 }
 
+zplus::graphics::Framebuffer& checkedFramebuffer(std::int64_t rawHandle) {
+    const int handle = checkedInt(rawHandle, "framebuffer");
+    const auto found = framebuffers.find(handle);
+    if (handle <= 0 || found == framebuffers.end()) {
+        throw std::runtime_error("invalid or destroyed framebuffer handle");
+    }
+    return *found->second;
+}
+
+std::string colorText(zplus::graphics::Color value) {
+    constexpr char digits[] = "0123456789ABCDEF";
+    std::string result = "#00000000";
+    const std::uint8_t channels[] = {
+        value.red, value.green, value.blue, value.alpha};
+    for (std::size_t channel = 0; channel < 4; ++channel) {
+        result[1 + channel * 2] = digits[channels[channel] >> 4];
+        result[2 + channel * 2] = digits[channels[channel] & 15];
+    }
+    return result;
+}
+
+std::uint8_t& colorByte(zplus::graphics::Color& value, std::size_t channel) {
+    switch (channel) {
+    case 0: return value.red;
+    case 1: return value.green;
+    case 2: return value.blue;
+    default: return value.alpha;
+    }
+}
+
 void fail(const char* message) noexcept {
     if (nativeExceptionSlot) {
         try {
@@ -718,6 +764,118 @@ ZPLUS_GRAPHICS_API void zpg_setExceptionSlot(std::uintptr_t* slot) noexcept {
     nativeExceptionSlot = slot;
 }
 
+ZPLUS_GRAPHICS_API std::uintptr_t zpg_raw_alloc(std::size_t size) noexcept {
+    return guard<std::uintptr_t>([&] {
+        if (size == 0) return std::uintptr_t{0};
+        void* address = std::malloc(size);
+        if (!address) return std::uintptr_t{0};
+        std::lock_guard lock(rawNativeAllocationMutex);
+        try {
+            rawNativeAllocations.emplace(address, RawNativeAllocation{size});
+        } catch (...) {
+            std::free(address);
+            throw;
+        }
+        return reinterpret_cast<std::uintptr_t>(address);
+    });
+}
+
+ZPLUS_GRAPHICS_API std::uintptr_t zpg_raw_aligned_alloc(
+    std::size_t alignment, std::size_t size
+) noexcept {
+    return guard<std::uintptr_t>([&] {
+        if (size == 0) return std::uintptr_t{0};
+        if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+            throw std::invalid_argument(
+                "aligned allocation alignment must be a positive power of two");
+        }
+        alignment = std::max(alignment, sizeof(void*));
+        void* address = _aligned_malloc(size, alignment);
+        if (!address) return std::uintptr_t{0};
+        std::lock_guard lock(rawNativeAllocationMutex);
+        try {
+            rawNativeAllocations.emplace(
+                address, RawNativeAllocation{size, alignment, true});
+        } catch (...) {
+            _aligned_free(address);
+            throw;
+        }
+        return reinterpret_cast<std::uintptr_t>(address);
+    });
+}
+
+ZPLUS_GRAPHICS_API std::uintptr_t zpg_raw_realloc(
+    std::uintptr_t rawAddress, std::size_t size
+) noexcept {
+    return guard<std::uintptr_t>([&] {
+        if (rawAddress == 0) {
+            if (size == 0) return std::uintptr_t{0};
+            void* address = std::malloc(size);
+            if (!address) return std::uintptr_t{0};
+            std::lock_guard lock(rawNativeAllocationMutex);
+            try {
+                rawNativeAllocations.emplace(address, RawNativeAllocation{size});
+            } catch (...) {
+                std::free(address);
+                throw;
+            }
+            return reinterpret_cast<std::uintptr_t>(address);
+        }
+        void* oldAddress = reinterpret_cast<void*>(rawAddress);
+        std::lock_guard lock(rawNativeAllocationMutex);
+        rawNativeAllocations.reserve(rawNativeAllocations.size() + 1);
+        const auto found = rawNativeAllocations.find(oldAddress);
+        if (found == rawNativeAllocations.end()) {
+            throw std::runtime_error("reallocation pointer is not a live Z+ allocation");
+        }
+        const RawNativeAllocation old = found->second;
+        if (size == 0) {
+            if (old.aligned) _aligned_free(oldAddress);
+            else std::free(oldAddress);
+            rawNativeAllocations.erase(found);
+            return std::uintptr_t{0};
+        }
+        if (old.aligned) {
+            void* replacement = _aligned_malloc(size, old.alignment);
+            if (!replacement) return std::uintptr_t{0};
+            std::memcpy(replacement, oldAddress, std::min(size, old.size));
+            try {
+                rawNativeAllocations.emplace(
+                    replacement, RawNativeAllocation{size, old.alignment, true});
+            } catch (...) {
+                _aligned_free(replacement);
+                throw;
+            }
+            _aligned_free(oldAddress);
+            rawNativeAllocations.erase(oldAddress);
+            return reinterpret_cast<std::uintptr_t>(replacement);
+        }
+        void* replacement = std::realloc(oldAddress, size);
+        if (!replacement) return std::uintptr_t{0};
+        auto allocationNode = rawNativeAllocations.extract(found);
+        allocationNode.key() = replacement;
+        allocationNode.mapped() = RawNativeAllocation{size};
+        rawNativeAllocations.insert(std::move(allocationNode));
+        return reinterpret_cast<std::uintptr_t>(replacement);
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_raw_free(std::uintptr_t rawAddress) noexcept {
+    return guard<std::int64_t>([&] {
+        if (rawAddress == 0) return std::int64_t{0};
+        void* address = reinterpret_cast<void*>(rawAddress);
+        std::lock_guard lock(rawNativeAllocationMutex);
+        const auto found = rawNativeAllocations.find(address);
+        if (found == rawNativeAllocations.end()) {
+            throw std::runtime_error("free pointer is not a live Z+ allocation");
+        }
+        if (found->second.aligned) _aligned_free(address);
+        else std::free(address);
+        rawNativeAllocations.erase(found);
+        return std::int64_t{0};
+    });
+}
+
 ZPLUS_GRAPHICS_API std::int64_t zpg_createWindow(
     const char* title, std::int64_t width, std::int64_t height
 ) noexcept {
@@ -728,11 +886,208 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_createWindow(
     });
 }
 
+ZPLUS_GRAPHICS_API std::int64_t zpg_framebufferCreate(
+    std::int64_t width, std::int64_t height, const char* clearColor
+) noexcept {
+    return guard<std::int64_t>([&] {
+        if (nextFramebufferHandle <= 0 || nextFramebufferHandle == INT_MAX) {
+            throw std::runtime_error("framebuffer handle space exhausted");
+        }
+        const int handle = nextFramebufferHandle++;
+        auto framebuffer = std::make_unique<zplus::graphics::Framebuffer>(
+            checkedInt(width, "width"), checkedInt(height, "height"),
+            color(clearColor));
+        framebuffers.emplace(handle, std::move(framebuffer));
+        return encodeNativeNumber(static_cast<double>(handle));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_framebufferDestroy(
+    std::int64_t rawHandle
+) noexcept {
+    return guard<std::int64_t>([&] {
+        return framebuffers.erase(checkedInt(rawHandle, "framebuffer")) != 0
+            ? std::int64_t{1} : std::int64_t{0};
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_framebufferWidth(
+    std::int64_t rawHandle
+) noexcept {
+    return guard<std::int64_t>([&] {
+        return encodeNativeNumber(static_cast<double>(
+            checkedFramebuffer(rawHandle).width()));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_framebufferHeight(
+    std::int64_t rawHandle
+) noexcept {
+    return guard<std::int64_t>([&] {
+        return encodeNativeNumber(static_cast<double>(
+            checkedFramebuffer(rawHandle).height()));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_framebufferByteLength(
+    std::int64_t rawHandle
+) noexcept {
+    return guard<std::int64_t>([&] {
+        const auto& framebuffer = checkedFramebuffer(rawHandle);
+        return encodeNativeNumber(static_cast<double>(framebuffer.size() * 4));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_framebufferSetPixel(
+    std::int64_t rawHandle, std::int64_t rawX, std::int64_t rawY,
+    const char* value
+) noexcept {
+    return guard<std::int64_t>([&] {
+        return checkedFramebuffer(rawHandle).setPixel(
+            checkedInt(rawX, "x"), checkedInt(rawY, "y"), color(value))
+            ? std::int64_t{1} : std::int64_t{0};
+    });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_framebufferGetPixel(
+    std::int64_t rawHandle, std::int64_t rawX, std::int64_t rawY
+) noexcept {
+    return guard<const char*>([&] {
+        return keepString(colorText(checkedFramebuffer(rawHandle).pixel(
+            checkedInt(rawX, "x"), checkedInt(rawY, "y"))));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_framebufferClear(
+    std::int64_t rawHandle, const char* value
+) noexcept {
+    return guardVoid([&] {
+        checkedFramebuffer(rawHandle).clear(color(value));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_framebufferDrawLine(
+    std::int64_t rawHandle, std::int64_t rawX1, std::int64_t rawY1,
+    std::int64_t rawX2, std::int64_t rawY2, const char* value,
+    std::int64_t rawThickness
+) noexcept {
+    return guardVoid([&] {
+        checkedFramebuffer(rawHandle).drawLine(
+            checkedInt(rawX1, "x1"), checkedInt(rawY1, "y1"),
+            checkedInt(rawX2, "x2"), checkedInt(rawY2, "y2"), color(value),
+            checkedInt(rawThickness, "thickness"));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_framebufferDrawRectangle(
+    std::int64_t rawHandle, std::int64_t rawX, std::int64_t rawY,
+    std::int64_t rawWidth, std::int64_t rawHeight, const char* value,
+    std::int64_t filled, std::int64_t rawThickness
+) noexcept {
+    return guardVoid([&] {
+        checkedFramebuffer(rawHandle).drawRectangle(
+            checkedInt(rawX, "x"), checkedInt(rawY, "y"),
+            checkedInt(rawWidth, "width"), checkedInt(rawHeight, "height"),
+            color(value), filled != 0, checkedInt(rawThickness, "thickness"));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_framebufferDrawCircle(
+    std::int64_t rawHandle, std::int64_t rawX, std::int64_t rawY,
+    std::int64_t rawRadius, const char* value, std::int64_t filled,
+    std::int64_t rawThickness
+) noexcept {
+    return guardVoid([&] {
+        checkedFramebuffer(rawHandle).drawCircle(
+            checkedInt(rawX, "x"), checkedInt(rawY, "y"),
+            checkedInt(rawRadius, "radius"), color(value), filled != 0,
+            checkedInt(rawThickness, "thickness"));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_framebufferDrawEllipse(
+    std::int64_t rawHandle, std::int64_t rawX, std::int64_t rawY,
+    std::int64_t rawRadiusX, std::int64_t rawRadiusY, const char* value,
+    std::int64_t filled, std::int64_t rawThickness
+) noexcept {
+    return guardVoid([&] {
+        checkedFramebuffer(rawHandle).drawEllipse(
+            checkedInt(rawX, "x"), checkedInt(rawY, "y"),
+            checkedInt(rawRadiusX, "radiusX"), checkedInt(rawRadiusY, "radiusY"),
+            color(value), filled != 0, checkedInt(rawThickness, "thickness"));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_framebufferReadByte(
+    std::int64_t rawHandle, std::int64_t rawIndex
+) noexcept {
+    return guard<std::int64_t>([&] {
+        auto& framebuffer = checkedFramebuffer(rawHandle);
+        const int index = checkedInt(rawIndex, "byte index");
+        if (index < 0 || static_cast<std::size_t>(index) >= framebuffer.size() * 4) {
+            throw std::out_of_range("framebuffer byte index is outside the buffer");
+        }
+        auto pixels = framebuffer.pixels();
+        const std::uint8_t value = colorByte(
+            pixels[static_cast<std::size_t>(index) / 4],
+            static_cast<std::size_t>(index) % 4);
+        return encodeNativeNumber(static_cast<double>(value));
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_framebufferWriteByte(
+    std::int64_t rawHandle, std::int64_t rawIndex, std::int64_t rawValue
+) noexcept {
+    return guardVoid([&] {
+        auto& framebuffer = checkedFramebuffer(rawHandle);
+        const int index = checkedInt(rawIndex, "byte index");
+        const int value = checkedInt(rawValue, "byte value");
+        if (index < 0 || static_cast<std::size_t>(index) >= framebuffer.size() * 4) {
+            throw std::out_of_range("framebuffer byte index is outside the buffer");
+        }
+        if (value < 0 || value > 255) {
+            throw std::out_of_range("framebuffer byte value must be between 0 and 255");
+        }
+        auto pixels = framebuffer.pixels();
+        colorByte(pixels[static_cast<std::size_t>(index) / 4],
+                  static_cast<std::size_t>(index) % 4) =
+            static_cast<std::uint8_t>(value);
+    });
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_framebufferPresent(
+    std::int64_t rawWindow, std::int64_t rawHandle
+) noexcept {
+    return guardVoid([&] {
+        graphics().drawFramebuffer(checkedInt(rawWindow, "window"),
+                                   checkedFramebuffer(rawHandle));
+    });
+}
+
 ZPLUS_GRAPHICS_API const char* zpg_numberText(std::int64_t bits) noexcept {
     return guard<const char*>([&] {
         return keepString(zplus::runtime::formatNumber(
             std::bit_cast<double>(static_cast<std::uint64_t>(bits))));
     });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_integerText(std::int64_t value) noexcept {
+    return guard<const char*>([&] { return keepString(std::to_string(value)); });
+}
+
+ZPLUS_GRAPHICS_API const char* zpg_unsignedIntegerText(
+    std::uint64_t value
+) noexcept {
+    return guard<const char*>([&] { return keepString(std::to_string(value)); });
+}
+
+ZPLUS_GRAPHICS_API void zpg_integerConversionFailure(
+    const char* message
+) noexcept {
+    std::fputs(message ? message : "runtime error: invalid integer conversion\n",
+               stderr);
+    std::fflush(stderr);
+    std::exit(EXIT_FAILURE);
 }
 
 ZPLUS_GRAPHICS_API std::int64_t zpg_numberRemainder(
@@ -3136,6 +3491,8 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_shutdown() noexcept {
         zplus::http::shutdownServers();
         zplus::sqlite::shutdownDatabases();
         events.clear();
+        framebuffers.clear();
+        nextFramebufferHandle = 1;
         application.reset();
     });
 }

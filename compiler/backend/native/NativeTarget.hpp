@@ -14,6 +14,7 @@ enum class Architecture {
 enum class OperatingSystem {
     Windows,
     Linux,
+    Freestanding,
 };
 
 enum class ObjectFormat {
@@ -35,6 +36,7 @@ enum class RuntimeTarget {
     None,
     WindowsManaged,
     LinuxInput,
+    Freestanding,
 };
 
 struct NativeTarget {
@@ -52,6 +54,7 @@ struct NativeTarget {
 
     static NativeTarget windowsX64();
     static NativeTarget linuxX64();
+    static NativeTarget x86_64Freestanding();
     static NativeTarget forHost();
 
     std::string name() const;

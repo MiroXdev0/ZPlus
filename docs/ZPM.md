@@ -32,11 +32,10 @@ installed dependencies are not included when packing.
 An optional `tags` array of short strings is displayed by the browser registry;
 it does not affect dependency resolution.
 
-Project imports use the package name as the module path:
-
-```z+
-use "example-package" as example
-```
+In a project with the dependency installed, import its public module by package
+name with the file-scope directive `use "example-package" as example`. Call
+the imported public functions from the program's `fn main(): void { ... }`
+entry function.
 
 The compiler resolves that name to the package's manifest `main` module.
 ZPBuild prepares dependencies before building, checking, or testing; direct

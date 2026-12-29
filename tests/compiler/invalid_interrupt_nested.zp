@@ -1,0 +1,7 @@
+fn ordinary(): void {
+    interrupt fn nested(): void {
+    } end fn
+} end fn
+
+start {
+} stop

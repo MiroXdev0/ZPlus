@@ -40,6 +40,7 @@ enum class TokenType {
 
 
     Fn,
+    Extern,
     Return,
     Try,
     Catch,
@@ -170,6 +171,7 @@ enum class TokenType {
 
     As,
     Is,
+    Unsafe,
 
 
     Hash,

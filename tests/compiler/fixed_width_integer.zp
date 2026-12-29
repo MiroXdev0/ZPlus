@@ -1,0 +1,83 @@
+fn identity<T>(value: T): T {
+    return value
+} end fn
+
+fn addSigned(left: i32, right: i32): i32 {
+    return left + right
+} end fn
+
+fn addDefault(value: u16, amount: u16 = 2): u16 {
+    return value + amount
+} end fn
+
+fn main(): int {
+    let signed8: i8 = -128
+    let signed8Max: i8 = 127
+    let signed16: i16 = -25
+    let signed16Min: i16 = -32768
+    let signed32: i32 = -2147483648
+    let signed32Max: i32 = 2147483647
+    let signed64: i64 = -9223372036854775808
+    let signed64Max: i64 = 9223372036854775807
+    let unsigned8: u8 = 255
+    let unsigned16: u16 = 65535
+    let unsigned32: u32 = 4294967295
+    let unsigned64: u64 = 18446744073709551615
+    let wrapped8: u8 = unsigned8 + 1
+    let wrapped16: u16 = unsigned16 + 1
+    let wrapped32: u32 = unsigned32 + 1
+    let wrapped64: u64 = unsigned64 + 1
+    let left: i32 = 10
+    let right: i32 = 3
+    let quotient: i32 = left / right
+    let remainder: i32 = -10 % right
+    let unsignedDivisor: u32 = 3
+    let unsignedQuotient: u32 = unsigned32 / unsignedDivisor
+    let unsignedRemainder: u32 = unsigned32 % unsignedDivisor
+    let shiftAmount: u8 = 7
+    let shifted: u8 = 1 << shiftAmount
+    let bits: u8 = 15 & 6
+    let converted: u8 = u8(42)
+    let fromFloat: i16 = i16(42.0)
+    let fromFraction: i16 = i16(42.9)
+    let toFloat: number = number(unsigned64)
+    let array: u16[] = [1, 65535]
+    let genericValue: u64 = identity<u64>(unsigned64)
+    let defaultValue: u16 = addDefault(40)
+    let overrideValue: u16 = addDefault(40, 5)
+    let folded: u8 = 250 + 10
+
+    say(signed8)
+    say(signed8Max)
+    say(signed16)
+    say(signed16Min)
+    say(signed32)
+    say(signed32Max)
+    say(signed64)
+    say(signed64Max)
+    say(unsigned8)
+    say(unsigned16)
+    say(unsigned32)
+    say(unsigned64)
+    say(wrapped8)
+    say(wrapped16)
+    say(wrapped32)
+    say(wrapped64)
+    say(addSigned(5, 7))
+    say(quotient)
+    say(remainder)
+    say(unsignedQuotient)
+    say(unsignedRemainder)
+    say(shifted)
+    say(bits)
+    say(converted)
+    say(fromFloat)
+    say(fromFraction)
+    say(array[1])
+    say(genericValue)
+    say(defaultValue)
+    say(overrideValue)
+    say(folded)
+    say(unsigned64 > unsigned32)
+    return 0
+} end fn

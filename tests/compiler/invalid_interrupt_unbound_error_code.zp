@@ -1,0 +1,5 @@
+interrupt fn unboundHandler(errorCode: u64): void {
+} end fn
+
+start {
+} stop

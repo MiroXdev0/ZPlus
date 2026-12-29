@@ -1,0 +1,5 @@
+start {
+    pub fn greeting(name: string): string {
+        return "Hello, " + name
+    } end fn
+} stop

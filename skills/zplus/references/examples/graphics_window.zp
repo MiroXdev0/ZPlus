@@ -1,0 +1,10 @@
+use zp.graphics
+
+start {
+    let app: number = graphics.createWindow("Z+ Skill Example", 480, 300)
+    graphics.background(app, "#102030")
+    graphics.text(app, "Hello from Z+", 24, 32, "#FFFFFF", 24)
+    graphics.rectangle(app, 24, 64, 120, 60, "#22C55E", true, 1)
+    graphics.show(app)
+    graphics.run(app)
+} stop

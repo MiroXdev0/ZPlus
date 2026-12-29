@@ -1,0 +1,15 @@
+fn main(): int {
+    let i: u64 = 0
+    let pixel: u64 = 0
+    unsafe {
+        let pointer: u64* = &pixel
+        while i < u64(10000000) {
+            *pointer = i
+            i = i + u64(1)
+        } end while
+    }
+    if i == u64(10000000) {
+        return 0
+    } end if
+    return 1
+} end fn

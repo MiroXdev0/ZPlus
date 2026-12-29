@@ -682,10 +682,16 @@ bool ModuleLoader::loadModule(
             continue;
         }
 
+        if (isModuleDeclaration(*statement)) {
+            tagModuleDeclaration(*statement);
+            statements.push_back(std::move(statement));
+            continue;
+        }
+
         if (!dynamic_cast<ast::ImportDeclaration*>(statement.get())) {
             addDiagnostic(
                 "module '" + pathToUtf8(canonicalPath) +
-                    "' may contain only module directives and declarations in its start block",
+                    "' may contain only module directives and declarations",
                 pathToUtf8(canonicalPath),
                 statement->location.line,
                 statement->location.column

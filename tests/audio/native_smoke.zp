@@ -1,6 +1,6 @@
 use zp.audio
 
-start {
+fn main(): void {
 
 if audio.deviceCount() > 0 {
     audio.initialize()
@@ -22,4 +22,4 @@ if audio.deviceCount() > 0 {
 } else {
     say("Audio native integration skipped: no playback device")
 } end if
-} stop
+}

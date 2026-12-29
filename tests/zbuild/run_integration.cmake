@@ -327,7 +327,7 @@ if(NOT run_result EQUAL 0 OR NOT run_stdout MATCHES "Hello, Z\\+ developer!")
 endif()
 
 file(MAKE_DIRECTORY "${WORK_DIR}/custom-project/src")
-file(WRITE "${WORK_DIR}/custom-project/src/main.zp" "start:\nstop\n")
+file(WRITE "${WORK_DIR}/custom-project/src/main.zp" "start {\n} stop\n")
 file(TO_CMAKE_PATH "${ZP}" compiler_path)
 file(TO_CMAKE_PATH "${CMAKE_COMMAND}" cmake_executable)
 file(WRITE "${WORK_DIR}/custom-project/zproject.toml"

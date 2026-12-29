@@ -1,0 +1,7 @@
+fn main(): void {
+    say(join())
+} end fn
+
+fn join(left: string, right: string = "right"): string {
+    return left + right
+} end fn

@@ -1,0 +1,12 @@
+{
+  "name": "skill-greeting",
+  "version": "0.1.0",
+  "description": "Small Z+ module package used in the AI skill example.",
+  "author": "",
+  "license": "",
+  "repository": "",
+  "homepage": "",
+  "main": "src/main.zh",
+  "compiler": ">=1.2.0",
+  "dependencies": {}
+}

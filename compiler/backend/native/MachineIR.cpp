@@ -190,6 +190,33 @@ MachineModule lowerSourceModuleToMachineIR(
                                 symbolOperand(instruction.operands.front().name));
                         }
                         break;
+                    case zplus::ir::Opcode::CallIndirect:
+                        lowered.opcode = MachineOpcode::CallIndirect;
+                        for (std::size_t operandIndex = 0;
+                             operandIndex < instruction.operands.size();
+                             ++operandIndex) {
+                            const zplus::ir::Value& operand =
+                                instruction.operands[operandIndex];
+                            if (operandIndex == 0) {
+                                if (operand.name.starts_with('%')) {
+                                    lowered.operands.push_back(
+                                        virtualRegister(operand.name));
+                                } else {
+                                    lowered.operands.push_back(
+                                        virtualRegister("%indirect_" +
+                                                        operand.name));
+                                }
+                                continue;
+                            }
+                            if (operand.name.starts_with('%')) {
+                                lowered.operands.push_back(
+                                    virtualRegister(operand.name));
+                            } else {
+                                lowered.operands.push_back(
+                                    symbolOperand(operand.name));
+                            }
+                        }
+                        break;
                     case zplus::ir::Opcode::DeferPush:
                         lowered.opcode = MachineOpcode::RuntimeCall;
                         if (!instruction.operands.empty()) {
@@ -263,7 +290,9 @@ MachineModule lowerSourceModuleToMachineIR(
                             instruction.opcode() == zplus::ir::Opcode::CmpGt ||
                             instruction.opcode() == zplus::ir::Opcode::CmpGe ||
                             instruction.opcode() == zplus::ir::Opcode::Store ||
+                            instruction.opcode() == zplus::ir::Opcode::StoreIndirect ||
                             instruction.opcode() == zplus::ir::Opcode::Load ||
+                            instruction.opcode() == zplus::ir::Opcode::AddressOf ||
                             instruction.opcode() == zplus::ir::Opcode::Alloc ||
                             instruction.opcode() == zplus::ir::Opcode::Index ||
                             instruction.opcode() == zplus::ir::Opcode::IndexStore ||
@@ -280,8 +309,10 @@ MachineModule lowerSourceModuleToMachineIR(
                             instruction.opcode() == zplus::ir::Opcode::ScopePop ||
                             instruction.opcode() == zplus::ir::Opcode::Param ||
                             instruction.opcode() == zplus::ir::Opcode::Freeze ||
+                            instruction.opcode() == zplus::ir::Opcode::PointerCast ||
                             instruction.opcode() == zplus::ir::Opcode::Select ||
                             instruction.opcode() == zplus::ir::Opcode::Neg ||
+                            instruction.opcode() == zplus::ir::Opcode::ConvertInt ||
                             instruction.opcode() == zplus::ir::Opcode::Pos ||
                             instruction.opcode() == zplus::ir::Opcode::BitNot ||
                             instruction.opcode() == zplus::ir::Opcode::PreInc ||

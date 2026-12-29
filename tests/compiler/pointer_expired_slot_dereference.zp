@@ -1,0 +1,13 @@
+fn escapedPointer(): u32* {
+    let value: u32 = 7
+    unsafe {
+        return &value
+    }
+} end fn
+
+start {
+    unsafe {
+        let pointer: u32* = escapedPointer()
+        say(*pointer)
+    }
+} stop

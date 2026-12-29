@@ -18,4 +18,40 @@ pub fn collectionCount(): number {
 pub fn setThreshold(bytes: number) {
     __zmemory_setThreshold(bytes)
 } end fn
+
+pub fn rawAllocate(size: usize): u8* {
+    unsafe {
+        return __zp_raw_alloc(size)
+    }
+} end fn
+
+pub fn rawAllocateAs<T>(size: usize): T* {
+    unsafe {
+        return ptrCast<T*>(__zp_raw_alloc(size))
+    }
+} end fn
+
+pub fn rawDeallocate(pointer: u8*) {
+    unsafe {
+        __zp_raw_free(pointer)
+    }
+} end fn
+
+pub fn rawDeallocateAs<T>(pointer: T*) {
+    unsafe {
+        __zp_raw_free(ptrCast<u8*>(pointer))
+    }
+} end fn
+
+pub fn rawReallocate(pointer: u8*, size: usize): u8* {
+    unsafe {
+        return __zp_raw_realloc(pointer, size)
+    }
+} end fn
+
+pub fn rawAllocateAligned(alignment: usize, size: usize): u8* {
+    unsafe {
+        return __zp_raw_aligned_alloc(alignment, size)
+    }
+} end fn
 } stop

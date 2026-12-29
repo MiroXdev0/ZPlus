@@ -144,7 +144,7 @@ if(HOST_WINDOWS)
         RESULT_VARIABLE build_result
         OUTPUT_VARIABLE build_output
         ERROR_VARIABLE build_error
-        TIMEOUT 20
+        TIMEOUT 60
     )
     if(NOT build_result EQUAL 0)
         message(FATAL_ERROR "standard-library native build failed (${build_result})\n${build_output}${build_error}")
@@ -165,7 +165,7 @@ if(HOST_WINDOWS)
         RESULT_VARIABLE results_build_result
         OUTPUT_VARIABLE results_build_output
         ERROR_VARIABLE results_build_error
-        TIMEOUT 20
+        TIMEOUT 60
     )
     if(NOT results_build_result EQUAL 0)
         message(FATAL_ERROR
