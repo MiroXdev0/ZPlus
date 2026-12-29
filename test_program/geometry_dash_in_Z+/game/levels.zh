@@ -1,0 +1,33 @@
+start {
+    pub fn name(level: number): string {
+        if level == 0 { return "STEREO PULSE" } else if level == 1 { return "NEON RUSH" } else if level == 2 { return "CYBER CIRCUIT" } else if level == 3 { return "VOLTAGE" } else { return "OVERDRIVE" } end if
+    } end fn
+
+    pub fn subtitle(level: number): string {
+        if level == 0 { return "Learn the rhythm" } else if level == 1 { return "Fast lane" } else if level == 2 { return "Signal overload" } else if level == 3 { return "No room to breathe" } else { return "Maximum velocity" } end if
+    } end fn
+
+    pub fn accent(level: number): string {
+        if level == 0 { return "#36E4FF" } else if level == 1 { return "#FF4FD8" } else if level == 2 { return "#53FFE0" } else if level == 3 { return "#FF8A3D" } else { return "#FF3D63" } end if
+    } end fn
+
+    pub fn baseSpeed(level: number): number {
+        if level == 0 { return 5 } else if level == 1 { return 6 } else if level == 2 { return 7 } else if level == 3 { return 8 } else { return 9 } end if
+    } end fn
+
+    pub fn maxSpeed(level: number): number {
+        if level == 0 { return 7 } else if level == 1 { return 8 } else if level == 2 { return 9 } else if level == 3 { return 10 } else { return 11 } end if
+    } end fn
+
+    pub fn length(level: number): number {
+        if level == 0 { return 5600 } else if level == 1 { return 5900 } else if level == 2 { return 6300 } else if level == 3 { return 7300 } else { return 8750 } end if
+    } end fn
+
+    pub fn obstacleX(level: number): number[] {
+        if level == 0 { return [720, 1120, 1510, 1910, 2310, 2720, 3120, 3520, 3910, 4320, 4720, 5120, 5450] } else if level == 1 { return [680, 1060, 1440, 1830, 2210, 2590, 2980, 3360, 3740, 4130, 4510, 4890, 5270, 5650] } else if level == 2 { return [650, 1030, 1410, 1790, 2170, 2550, 2930, 3310, 3690, 4070, 4450, 4830, 5210, 5590, 5970] } else if level == 3 { return [620, 1010, 1400, 1790, 2180, 2570, 2960, 3350, 3740, 4130, 4520, 4910, 5300, 5690, 6080, 6470, 6860] } else { return [600, 1030, 1460, 1890, 2320, 2750, 3180, 3610, 4040, 4470, 4900, 5330, 5760, 6190, 6620, 7050, 7480, 7910, 8340] } end if
+    } end fn
+
+    pub fn obstacleKind(level: number): number[] {
+        if level == 0 { return [0, 2, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0] } else if level == 1 { return [0, 1, 2, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0] } else if level == 2 { return [0, 2, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0] } else if level == 3 { return [0, 1, 0, 2, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0] } else { return [0, 1, 2, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0, 1, 0] } end if
+    } end fn
+} stop

@@ -168,7 +168,11 @@ The built-in type spellings are:
 | Boolean | `boolean`, `bool` |
 | No value | `void` |
 
-Custom type annotations use an identifier, such as `Player`. Array and pointer type spellings are `elementType[]` and `elementType*`, respectively. Array suffixes can be repeated for nested arrays; the parser accepts one pointer suffix.
+Custom type annotations use an identifier, such as `Player`. Array type
+spelling is `elementType[]`; suffixes can be repeated for nested arrays.
+Nullable types use `elementType?`. Raw pointer types `elementType*` are
+recognized lexically but rejected semantically until a complete pointer
+model is implemented.
 
 ```zp
 start {
@@ -210,7 +214,7 @@ start {
 } stop
 ```
 
-Decimal, scientific, binary (`0b...`), and hexadecimal (`0x...`) literals are parsed as IEEE-754 double values. The native backend preserves those values as 64-bit doubles. Division by zero follows IEEE-754 behavior (`inf`, `-inf`, or `nan`); output uses a consistent shortest-round-trip representation and prints special values as `inf`, `-inf`, or `nan`. The interpreter represents characters as strings and `null` as false. **Implemented for numeric execution on Windows x64; native runtime imports and Linux execution remain platform-limited.**
+Decimal, scientific, binary (`0b...`), and hexadecimal (`0x...`) literals are parsed as IEEE-754 double values. The native backend preserves those values as 64-bit doubles. Division by zero follows IEEE-754 behavior (`inf`, `-inf`, or `nan`); output uses a consistent shortest-round-trip representation and prints special values as `inf`, `-inf`, or `nan`. The interpreter represents characters as strings and stores `null` as a dedicated null value distinct from `false`. **Implemented for numeric execution on Windows x64; native runtime imports and Linux execution remain platform-limited.**
 
 ## 5. Operators and Expressions
 
@@ -306,6 +310,44 @@ start {
 
 Default expressions are type-checked and evaluated only when their trailing argument is omitted. They are evaluated in parameter order and may refer to earlier parameters. Parameters without defaults cannot follow parameters with defaults. The interpreter and native backend receive the completed argument list, so both execution paths use the same defaults. **Default arguments: implemented.**
 
+### Function values and lambdas
+
+Function types use Z+'s `fn` signature syntax:
+
+```text
+fn(number, string): boolean
+fn(): void
+```
+
+A named function can be assigned to a compatible variable, passed as an
+argument, and returned from a function. A lambda uses the same named-function
+signature and body syntax, without a function name:
+
+```zp
+start {
+    let transform: fn(number): number =
+        fn(value: number): number {
+            return value * 2
+        } end fn
+
+    say(transform(10))
+} stop
+```
+
+Lambda initializers may appear on the same line or on the following line.
+Closures capture lexical bindings at closure creation using snapshot-by-value:
+later changes to the outer variable do not change the captured value. Each call
+receives a copy of the captured values; mutations to a capture affect only that
+invocation and neither the outer binding nor subsequent calls. Captures of
+managed strings, arrays, structs, and closures are retained by tracing GC.
+
+Named function values and lambdas execute in the interpreter and Windows x64
+native backend when created in function/root scopes. Windows x64 native
+compilation rejects closure creation in nested scopes and function-returning
+closures with backend diagnostics; Linux native builds reject all closure
+creation because they do not implement the managed closure ABI. Interpreter
+closures may escape their defining scope.
+
 ### Generic declarations and types
 
 Functions, structs, and classes may declare type parameters. A parameter can
@@ -315,7 +357,7 @@ possible, or supplied explicitly with `<...>`:
 
 ```zp
 start {
-    fn identity<T>(value: T) -> T {
+    fn identity<T>(value: T): T {
         return value
     } end fn
 
@@ -557,7 +599,7 @@ keyword before a class field is optional. For example:
 start {
     class Player {
         private let health: number = 100
-        pub fn getHealth() -> number {
+        pub fn getHealth(): number {
             return this.health
         } end fn
         pub fn damage(amount: number) {
@@ -596,17 +638,29 @@ operations remain unsupported.
 
 ### Pointers and references
 
-Pointer type annotations use `T*`; the parser also recognizes unary `&` and `*`, and pointer-member access `->`.
+Pointer type annotations use `T*`; the lexer/parser may recognize unary `&`
+and `*`, and pointer-member access `->`. These operations are not supported
+language features. Semantic analysis rejects pointer types and address-of,
+dereference, and `->` operations. The runtime has no raw-pointer value or
+ownership/lifetime model. Do not use pointer syntax in source programs.
+**Unsupported and rejected.**
+
+Nullable values use `T?`:
 
 ```zp
 start {
-    let value: number = 1
-    let reference: number* = &value
-    say(*reference)
+    let name: string? = null
+    let fallback: number? = 5
+    say(name == null ? "null" : "value")
+    say(fallback == null ? "null" : "value")
 } stop
 ```
 
-The parser and analyzer accept the pointer type and address-of expression, but IR generation rejects unary `&` as an unsupported operator, so this example does not pass `zp check`. Unary `*` lowers to a plain `load`, not a real pointer dereference; `->` lowers to an unsupported member opcode. The runtime has no pointer/reference values. **Parsed and partially semantically analyzed; not implemented.**
+`null` is distinct from `false` and `0`. It can be assigned only to a nullable
+`T?` type or another compatible optional type. Raw pointer types, including
+`T*`, remain separate and unsupported. Optional values execute in the
+interpreter and Windows x64 native backend; null-coalescing and explicit
+optional unwrapping are not implemented.
 
 ## 9. Modules and Namespaces
 
@@ -797,16 +851,17 @@ Bitwise operators follow the tiers shown above. The parser does not recognize `a
 | Functions, calls, returns | Supported | Executable; trailing default arguments are applied in interpreter and native calls |
 | Arithmetic, comparisons, logical and bitwise operators | Supported | Generally executable; logical operators short-circuit; `is` checks struct instances in the interpreter and Windows x64 native backend |
 | `if` / optional `else`, loops, switch | Supported with noted `break` restrictions | Executable |
+| Function types, function values, lambdas | Checked | Interpreter supports functions, passing/returning, and escaping snapshot-capture closures; Windows x64 supports named function values and root-scope closures, but rejects nested-scope closure creation and function-returning closures; Linux closures unsupported |
 | Strings and concatenation | Supported | Executable |
 | Binary, hexadecimal, decimal, scientific numeric literals | Supported | Parsed and represented as doubles; Windows x64 native execution supports fractions and IEEE-754 division/comparison |
 | Arrays and indexing | Parsed, semantically checked | Nested arrays, indexing, mutation, and length execute in the interpreter and Windows x64 native backend and are tracing-GC managed; Linux native compilation rejects them |
-| Managed memory | `use zp.memory.management` and public APIs | Interpreter arrays/dynamic strings and Windows x64 native arrays/dynamic strings use mark-and-sweep; other interpreter strings remain value-owned |
+| Managed memory | `use zp.memory.management` and public APIs | Interpreter and Windows x64 native arrays, structs, closures, and managed strings use mark-and-sweep; other interpreter strings remain value-owned |
 | Structs | Parsed, semantically checked | Interpreter and Windows x64 runtime values; Linux native unsupported |
 | Classes | Braced declarations inside `start`; typed fields and methods checked | Interpreter and Windows x64: construction, fields, `this`, instance calls |
 | Enums | Braced declarations inside `start`; numeric members and type checks | Interpreter and Windows x64: member values, comparisons, function arguments/returns |
 | Namespaces | Braced declaration containers inside `start` | Qualified namespace function calls; namespace types and dynamic values are not supported |
 | Member access and `->` | Struct/class fields and class methods are checked | Struct/class fields and methods execute in the interpreter and Windows x64 native backend; arbitrary member operations and `->` are unsupported |
-| Pointer types and address-of | Parsed; pointer types accepted | Address-of fails IR generation; no runtime pointers |
+| Pointer types and address-of | Syntax is recognized but raw pointer types and operations are rejected semantically | No runtime pointers |
 | `use` with `.zh` declarations | Parsed by compiler and extension; imported declarations belong in the module's declaration-only `start` block | Canonical-path dependency graph; public/private visibility, aliases, qualified function/variable/constant access; globals initialize in interpreter and native supported scalar subset |
 | `zp.audio` standard module | `use zp.audio` and its documented API pass checking | Interpreter and native Windows x64 integrations are tested; native Linux x86-64 imports and runtime staging are implemented but not validated on Linux |
 | `zp.physics` standard module | `use zp.physics` and its documented API pass checking | Box2D engine and Windows native runtime are implemented; Linux native execution is not validated |
@@ -834,7 +889,7 @@ start {
 } stop
 ```
 
-This opens a real desktop window when run with `zp run` or built as a native Windows x64 program. Native builds package `zgraphics_runtime.dll` beside the output executable; both files must remain together. Linux native graphics linking is not implemented. Basic drawing calls include `line`, `rectangle`, and `circle`. `pollEvent` returns immediately with an event code or `0`; `waitEvent` blocks. Event details are read through `eventX`, `eventY`, `eventKey`, and `eventText`. Event codes are `1` for close, `2`/`3` for mouse down/up, `4` for mouse move, `5` for key down, and `6` for text input. See [ZPGraphics/README.md](../ZPGraphics/README.md) for the complete API and platform limitations. There are no object methods, native controls, or function callbacks.
+This opens a real desktop window when run with `zp run` or built as a native Windows x64 program. Native builds package `zgraphics_runtime.dll` beside the output executable; both files must remain together. Linux native graphics linking is not implemented. Basic drawing calls include `line`, `rectangle`, `circle`, and `ellipse` (center and horizontal/vertical radii). Keyboard state queries accept portable aliases for Escape, Enter, arrows, and case-insensitive ASCII letters across Win32 and X11, while event records retain platform-native key values. The pure Z+ geometry helpers cover point/rectangle, rectangle/rectangle, point/circle, circle/circle, circle/rectangle, and line-segment/line-segment tests; the latter helpers are regression-tested for tangency, endpoint contact, collinear overlap, disjoint collinear lines, and parallel lines. `pollEvent` returns immediately with an event code or `0`; `waitEvent` blocks. Event details are read through `eventX`, `eventY`, `eventKey`, and `eventText`. Event codes are `1` for close, `2`/`3` for mouse down/up, `4` for mouse move, `5` for key down, and `6` for text input. See [ZPGraphics/README.md](../ZPGraphics/README.md) for the complete API and platform limitations. There are no object methods, native controls, or function callbacks.
 
 ### Audio module
 

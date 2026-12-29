@@ -1,0 +1,20 @@
+use zp.string as text
+
+start {
+    let sample: string = "café🙂|café"
+    let builder = StringBuilder([])
+    let checksum: number = 0
+    for iteration in 0..1000 {
+        checksum = checksum + text.length(sample)
+        checksum = checksum + text.count(sample, "café")
+        if text.regexMatches("café", "c.fé") {
+            checksum = checksum + 1
+        } end if
+        let replaced: string = text.replaceAll(sample, "café", "tea")
+        let pieces: string[] = text.split(replaced, "|")
+        let joined: string = text.join(pieces, ":")
+        builder.append(joined)
+        checksum = checksum + text.length(text.normalizeNFC("é"))
+    } end for
+    say(checksum + builder.length())
+} stop

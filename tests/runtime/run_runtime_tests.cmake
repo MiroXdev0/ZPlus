@@ -161,8 +161,9 @@ run_success(
 )
 run_success(
     "tests/runtime/memory_management.zp"
-    "0\n30\nZ+ memory\ntrue\ntrue\n30\n42\n4.49985e+08\ntrue\ntrue\ntrue\n2\n"
+    "0\n30\nZ+ memory\ntrue\ntrue\n30\n42\n4.49985e+08\ntrue\ntrue\ntrue\n2\ntrue\ntrue\nsecond\n1501\np:p\n"
 )
+run_success("tests/native/gc_cycles.zp" "2\n0\n")
 run_success(
     "tests/native/scopes.zp"
     "nested inner\nnested scope retained\ninner assignment\nouter retained\nfunction outer retained\nparameter inner\nparameter retained\nouter assignment\nthen binding\nseparate else binding\nbranch outer retained\nloop binding\nloop shadow\nloop binding\nloop variable retained\nloop outer retained\n"
@@ -171,10 +172,9 @@ run_success(
     "tests/runtime/array_scopes.zp"
     "4\n6\n7\n9\n2\n1\n2\n9\n"
 )
-run_success(
+expect_check_error(
     "tests/native/unknown_dynamic_operation.zp"
-    "text1\n"
-)
+    "operator operands have unresolved type 'unknown'")
 
 expect_check_error(
     "tests/runtime/array_type_mismatch.zp"

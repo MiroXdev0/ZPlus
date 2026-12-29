@@ -1,0 +1,20 @@
+use zp.memory.management
+
+start {
+
+struct CycleNode {
+    children: CycleNode[]
+} end struct
+
+fn createCycle(): number {
+    let children: CycleNode[] = []
+    let node = CycleNode(children)
+    push(children, node)
+    return 0
+} end fn
+
+    createCycle()
+    say(memory.heapObjects())
+    memory.collect()
+    say(memory.heapObjects())
+} stop

@@ -79,6 +79,10 @@ pub fn circle(window: number, x: number, y: number, radius: number, color: strin
     __zgraphics_drawCircle(window, x, y, radius, color, filled, thickness)
 } end fn
 
+pub fn ellipse(window: number, x: number, y: number, radiusX: number, radiusY: number, color: string, filled: boolean, thickness: number) {
+    __zgraphics_drawEllipse(window, x, y, radiusX, radiusY, color, filled, thickness)
+} end fn
+
 pub fn clear(window: number) {
     __zgraphics_clear(window)
 } end fn
@@ -174,5 +178,61 @@ pub fn circlesIntersect(firstX: number, firstY: number, firstRadius: number, sec
     let deltaY: number = firstY - secondY
     let combinedRadius: number = firstRadius + secondRadius
     return deltaX * deltaX + deltaY * deltaY <= combinedRadius * combinedRadius
+} end fn
+
+pub fn circleRectangleIntersect(centerX: number, centerY: number, radius: number, x: number, y: number, width: number, height: number): boolean {
+    if radius < 0 or width < 0 or height < 0 { return false } else { } end if
+    let nearestX: number = centerX
+    let nearestY: number = centerY
+    if centerX < x { nearestX = x } else if centerX > x + width { nearestX = x + width } else { } end if
+    if centerY < y { nearestY = y } else if centerY > y + height { nearestY = y + height } else { } end if
+    let deltaX: number = centerX - nearestX
+    let deltaY: number = centerY - nearestY
+    return deltaX * deltaX + deltaY * deltaY <= radius * radius
+} end fn
+
+fn segmentOrientation(firstX: number, firstY: number, secondX: number, secondY: number, pointX: number, pointY: number): number {
+    let firstTerm: number = (secondX - firstX) * (pointY - firstY)
+    let secondTerm: number = (secondY - firstY) * (pointX - firstX)
+    let cross: number = firstTerm - secondTerm
+    let scale: number = firstTerm
+    if scale < 0 { scale = -scale } else { } end if
+    let otherScale: number = secondTerm
+    if otherScale < 0 { otherScale = -otherScale } else { } end if
+    let tolerance: number = (scale + otherScale + 1) * 0.000000000001
+    if cross > tolerance { return 1 } else if cross < -tolerance { return -1 } else { return 0 } end if
+} end fn
+
+fn pointOnSegment(firstX: number, firstY: number, secondX: number, secondY: number, pointX: number, pointY: number): boolean {
+    let minX: number = firstX
+    let maxX: number = secondX
+    let minY: number = firstY
+    let maxY: number = secondY
+    if firstX > secondX { minX = secondX maxX = firstX } else { } end if
+    if firstY > secondY { minY = secondY maxY = firstY } else { } end if
+    let scale: number = minX
+    if scale < 0 { scale = -scale } else { } end if
+    if maxX > scale { scale = maxX } else { } end if
+    let minYAbs: number = minY
+    let maxYAbs: number = maxY
+    if minYAbs < 0 { minYAbs = -minYAbs } else { } end if
+    if maxYAbs < 0 { maxYAbs = -maxYAbs } else { } end if
+    if minYAbs > scale { scale = minYAbs } else { } end if
+    if maxYAbs > scale { scale = maxYAbs } else { } end if
+    let tolerance: number = (scale + 1) * 0.000000000001
+    return pointX + tolerance >= minX and pointX <= maxX + tolerance and pointY + tolerance >= minY and pointY <= maxY + tolerance
+} end fn
+
+pub fn lineSegmentsIntersect(firstStartX: number, firstStartY: number, firstEndX: number, firstEndY: number, secondStartX: number, secondStartY: number, secondEndX: number, secondEndY: number): boolean {
+    let firstOrientation: number = segmentOrientation(firstStartX, firstStartY, firstEndX, firstEndY, secondStartX, secondStartY)
+    let secondOrientation: number = segmentOrientation(firstStartX, firstStartY, firstEndX, firstEndY, secondEndX, secondEndY)
+    let thirdOrientation: number = segmentOrientation(secondStartX, secondStartY, secondEndX, secondEndY, firstStartX, firstStartY)
+    let fourthOrientation: number = segmentOrientation(secondStartX, secondStartY, secondEndX, secondEndY, firstEndX, firstEndY)
+    if firstOrientation != secondOrientation and thirdOrientation != fourthOrientation { return true } else { } end if
+    if firstOrientation == 0 and pointOnSegment(firstStartX, firstStartY, firstEndX, firstEndY, secondStartX, secondStartY) { return true } else { } end if
+    if secondOrientation == 0 and pointOnSegment(firstStartX, firstStartY, firstEndX, firstEndY, secondEndX, secondEndY) { return true } else { } end if
+    if thirdOrientation == 0 and pointOnSegment(secondStartX, secondStartY, secondEndX, secondEndY, firstStartX, firstStartY) { return true } else { } end if
+    if fourthOrientation == 0 and pointOnSegment(secondStartX, secondStartY, secondEndX, secondEndY, firstEndX, firstEndY) { return true } else { } end if
+    return false
 } end fn
 } stop

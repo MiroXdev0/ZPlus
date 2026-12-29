@@ -1,0 +1,227 @@
+use zp.graphics
+use "game/levels.zh" as levels
+use "game/scene.zh" as scene
+
+start {
+    let app = graphics.createWindow("Z+ // DASH", 1280, 720)
+    graphics.setTargetFPS(app, 60)
+    graphics.background(app, "#070B18")
+    graphics.show(app)
+
+    // Screens: title, select, run, pause, crash, clear.
+    let screen: number = 0
+    let selected: number = 0
+    let activeLevel: number = 0
+    let obstacleXs: number[] = levels.obstacleX(0)
+    let obstacleKinds: number[] = levels.obstacleKind(0)
+    let scroll: number = 0
+    let speed: number = 6
+    let score: number = 0
+    let best0: number = 0
+    let best1: number = 0
+    let best2: number = 0
+    let best3: number = 0
+    let best4: number = 0
+    let playerY: number = 528
+    let velocityY: number = 0
+    let grounded: boolean = true
+    let jumpBuffer: number = 0
+    let jumpFlash: number = 0
+    let landFlash: number = 0
+    let accumulator: number = 0
+    let animation: number = 0
+    let deaths: number = 0
+    let coins: number = 0
+    let collected: number[] = [0, 0, 0, 0, 0]
+
+    while graphics.isOpen(app) {
+        graphics.update(app)
+        if not graphics.isOpen(app) { break } else { } end if
+        let dt: number = graphics.deltaTimeMs(app)
+        if dt > 100 { dt = 100 } else { } end if
+        if screen == 2 { accumulator += dt } else { } end if
+        animation += 1
+        let jumpPressed: boolean = graphics.keyPressed(app, 32) or graphics.keyPressed(app, 38) or graphics.keyPressed(app, 87) or graphics.mouseButtonPressed(app, 1)
+        let confirmPressed: boolean = jumpPressed or graphics.keyPressed(app, 13)
+        let escapePressed: boolean = graphics.keyPressed(app, 27)
+        let restartPressed: boolean = graphics.keyPressed(app, 82)
+
+        if escapePressed {
+            if screen == 2 { screen = 3 } else if screen == 3 { screen = 2 } else { screen = 0 } end if
+        } else { } end if
+
+        if screen == 0 {
+            if confirmPressed { screen = 1 } else { } end if
+        } else if screen == 1 {
+            if graphics.keyPressed(app, 37) and selected > 0 { selected -= 1 } else { } end if
+            if graphics.keyPressed(app, 39) and selected < 4 { selected += 1 } else { } end if
+            if graphics.keyPressed(app, 49) { selected = 0 } else { } end if
+            if graphics.keyPressed(app, 50) { selected = 1 } else { } end if
+            if graphics.keyPressed(app, 51) { selected = 2 } else { } end if
+            if graphics.keyPressed(app, 52) { selected = 3 } else { } end if
+            if graphics.keyPressed(app, 53) { selected = 4 } else { } end if
+            if graphics.mouseButtonPressed(app, 1) {
+                let mx: number = graphics.mouseX(app)
+                let my: number = graphics.mouseY(app)
+                if my >= 278 and my <= 510 {
+                    if mx >= 80 and mx < 300 { selected = 0 } else { } end if
+                    if mx >= 320 and mx < 540 { selected = 1 } else { } end if
+                    if mx >= 560 and mx < 780 { selected = 2 } else { } end if
+                    if mx >= 800 and mx < 1020 { selected = 3 } else { } end if
+                    if mx >= 1040 and mx < 1260 { selected = 4 } else { } end if
+                } else if my >= 570 and my <= 660 {
+                    screen = 2
+                    activeLevel = selected
+                    obstacleXs = levels.obstacleX(activeLevel)
+                    obstacleKinds = levels.obstacleKind(activeLevel)
+                    scroll = 0
+                    score = 0
+                    coins = 0
+                    playerY = 528
+                    velocityY = 0
+                    grounded = true
+                    accumulator = 0
+                    speed = levels.baseSpeed(selected)
+                } else { } end if
+            } else { } end if
+            if graphics.keyPressed(app, 13) or graphics.keyPressed(app, 32) {
+                screen = 2
+                activeLevel = selected
+                obstacleXs = levels.obstacleX(activeLevel)
+                obstacleKinds = levels.obstacleKind(activeLevel)
+                scroll = 0
+                score = 0
+                coins = 0
+                playerY = 528
+                velocityY = 0
+                grounded = true
+                accumulator = 0
+                speed = levels.baseSpeed(selected)
+            } else { } end if
+        } else if screen == 2 {
+            if jumpPressed { jumpBuffer = 8 } else { } end if
+            if restartPressed {
+                screen = 2 scroll = 0 score = 0 coins = 0 playerY = 528 velocityY = 0 grounded = true jumpBuffer = 0 accumulator = 0 speed = levels.baseSpeed(activeLevel) collected[activeLevel] = 0
+            } else { } end if
+            while accumulator >= 16 and screen == 2 {
+                accumulator -= 16
+                if jumpBuffer > 0 and grounded {
+                    velocityY = -17
+                    grounded = false
+                    jumpBuffer = 0
+                    jumpFlash = 6
+                } else { } end if
+                if jumpFlash > 0 { jumpFlash -= 1 } else { } end if
+                if landFlash > 0 { landFlash -= 1 } else { } end if
+                if jumpBuffer > 0 { jumpBuffer -= 1 } else { } end if
+                if graphics.keyDown(app, 32) and velocityY < -8 { velocityY -= 1 } else { } end if
+                velocityY += 1
+                playerY += velocityY
+                if playerY >= 528 {
+                    if not grounded { landFlash = 8 } else { } end if
+                    playerY = 528
+                    velocityY = 0
+                    grounded = true
+                } else { grounded = false } end if
+                scroll += speed
+                score += speed
+                let maxAllowed: number = levels.maxSpeed(activeLevel)
+                let startSpeed: number = levels.baseSpeed(activeLevel)
+                if maxAllowed > speed {
+                    if score > (speed - startSpeed + 1) * 900 { speed += 1 } else { } end if
+                } else { } end if
+                let idx: number = 0
+                for ox in obstacleXs {
+                    let sx: number = ox - scroll + 240
+                    let kind: number = obstacleKinds[idx]
+                    if kind == 2 {
+                        if collected[activeLevel] == 0 and graphics.circleRectangleIntersect(sx + 19, 438, 14, 250, playerY + 7, 26, 26) {
+                            collected[activeLevel] = 1
+                            coins += 1
+                        } else { } end if
+                    } else if sx > 185 and sx < 310 {
+                        if kind == 0 and graphics.rectanglesIntersect(250, playerY + 8, 24, 29, sx + 10, 536, 20, 32) { screen = 4 } else { } end if
+                        if kind == 1 and graphics.rectanglesIntersect(250, playerY + 4, 28, 34, sx + 3, 526, 42, 42) { screen = 4 } else { } end if
+                    } else { } end if
+                    idx += 1
+                } end for
+                if screen == 4 { deaths += 1 if score > best0 and activeLevel == 0 { best0 = score } else { } end if if score > best1 and activeLevel == 1 { best1 = score } else { } end if if score > best2 and activeLevel == 2 { best2 = score } else { } end if if score > best3 and activeLevel == 3 { best3 = score } else { } end if if score > best4 and activeLevel == 4 { best4 = score } else { } end if } else { } end if
+                if scroll >= levels.length(activeLevel) { screen = 5 } else { } end if
+            } end while
+        } else if screen == 3 {
+            if confirmPressed { screen = 2 } else { } end if
+            if restartPressed { screen = 2 scroll = 0 score = 0 coins = 0 playerY = 528 velocityY = 0 grounded = true accumulator = 0 speed = levels.baseSpeed(activeLevel) collected[activeLevel] = 0 } else { } end if
+            if graphics.mouseButtonPressed(app, 1) {
+                let mx: number = graphics.mouseX(app)
+                let my: number = graphics.mouseY(app)
+                if mx >= 445 and mx <= 835 and my >= 430 and my <= 492 { screen = 2 } else { } end if
+                if mx >= 445 and mx <= 835 and my >= 505 and my <= 567 { screen = 0 } else { } end if
+            } else { } end if
+        } else if screen == 4 {
+            if confirmPressed or restartPressed {
+                screen = 2
+                scroll = 0
+                score = 0
+                coins = 0
+                playerY = 528
+                velocityY = 0
+                grounded = true
+                accumulator = 0
+                speed = levels.baseSpeed(activeLevel)
+                collected[activeLevel] = 0
+            } else { } end if
+            if graphics.keyPressed(app, 77) { screen = 1 } else { } end if
+        } else {
+            if confirmPressed { screen = 1 } else { } end if
+            if graphics.keyPressed(app, 78) and activeLevel < 4 {
+                activeLevel += 1
+                selected = activeLevel
+                obstacleXs = levels.obstacleX(activeLevel)
+                obstacleKinds = levels.obstacleKind(activeLevel)
+                screen = 2
+                scroll = 0
+                score = 0
+                coins = 0
+                playerY = 528
+                velocityY = 0
+                grounded = true
+                accumulator = 0
+                speed = levels.baseSpeed(activeLevel)
+                collected[activeLevel] = 0
+            } else { } end if
+            if score > best0 and activeLevel == 0 { best0 = score } else { } end if
+            if score > best1 and activeLevel == 1 { best1 = score } else { } end if
+            if score > best2 and activeLevel == 2 { best2 = score } else { } end if
+            if score > best3 and activeLevel == 3 { best3 = score } else { } end if
+            if score > best4 and activeLevel == 4 { best4 = score } else { } end if
+        } end if
+
+        graphics.clear(app)
+        if screen == 0 {
+            scene.background(app, 0, animation, 0)
+            scene.title(app, animation, best0, best1, best2, best3, best4)
+        } else if screen == 1 {
+            scene.background(app, 0, animation, selected)
+            scene.selection(app, animation, selected, best0, best1, best2, best3, best4)
+        } else {
+            scene.background(app, scroll, animation, activeLevel)
+            scene.ground(app, scroll, levels.accent(activeLevel))
+            let idx: number = 0
+            for ox in obstacleXs {
+                let sx: number = ox - scroll + 240
+                let kind: number = obstacleKinds[idx]
+                if sx > -70 and sx < 1340 {
+                    if kind == 0 { scene.spike(app, sx, 568, levels.accent(activeLevel)) } else if kind == 1 { scene.block(app, sx, 568, levels.accent(activeLevel)) } else { if collected[activeLevel] == 0 { scene.coin(app, sx + 19, 438, animation, levels.accent(activeLevel)) } else { } end if } end if
+                } else { } end if
+                idx += 1
+            } end for
+            if screen != 5 { scene.player(app, 240, playerY, animation, grounded, levels.accent(activeLevel)) } else { } end if
+            if jumpFlash > 0 { scene.jumpFx(app, 261, playerY + 42, jumpFlash, levels.accent(activeLevel)) } else { } end if
+            if landFlash > 0 { scene.land(app, 261, 570, levels.accent(activeLevel)) } else { } end if
+            scene.hud(app, activeLevel, scroll, levels.length(activeLevel), score, coins, speed, levels.accent(activeLevel))
+            if screen == 3 { scene.pause(app, animation) } else { } end if
+            if screen == 4 { scene.crash(app, animation, score, deaths) } else { } end if
+            if screen == 5 { scene.complete(app, animation, activeLevel, coins, levels.accent(activeLevel)) } else { } end if
+        } end if
+    } end while
+} stop

@@ -1,0 +1,4 @@
+start {
+    let value: number
+    say(value)
+} stop

@@ -1,0 +1,6 @@
+start {
+    let value: number? = null
+    let fallback: number? = 5
+    say(value == null ? "null" : "value")
+    say(fallback == null ? "null" : "value")
+} stop

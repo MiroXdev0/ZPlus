@@ -5,9 +5,13 @@
 #include "../semantic/Type.hpp"
 
 #include <cstddef>
+#include <array>
 #include <deque>
 #include <limits>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <stdexcept>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -21,9 +25,173 @@ inline constexpr std::size_t kInvalidRuntimeSlot =
 inline constexpr std::size_t kInvalidFunctionIndex =
     std::numeric_limits<std::size_t>::max();
 
-// ============================================================
-// IR Value
-// ============================================================
+enum class ResultBehavior { Never, Optional, Required };
+enum class ControlFlowKind {
+    None,
+    Branch,
+    ConditionalBranch,
+    Switch,
+    Return,
+    Throw,
+    ExceptionSetup,
+    ExceptionCleanup
+};
+
+// Keep names, result behavior, and control-flow metadata in one table.
+#define ZPLUS_IR_OPCODE_LIST(X) \
+    X(Add, "add", Required, None) \
+    X(Sub, "sub", Required, None) \
+    X(Mul, "mul", Required, None) \
+    X(Div, "div", Required, None) \
+    X(Mod, "mod", Required, None) \
+    X(AddAssign, "add_assign", Never, None) \
+    X(SubAssign, "sub_assign", Never, None) \
+    X(MulAssign, "mul_assign", Never, None) \
+    X(DivAssign, "div_assign", Never, None) \
+    X(ModAssign, "mod_assign", Never, None) \
+    X(AndAssign, "and_assign", Never, None) \
+    X(OrAssign, "or_assign", Never, None) \
+    X(XorAssign, "xor_assign", Never, None) \
+    X(ShiftLeftAssign, "shl_assign", Never, None) \
+    X(ShiftRightAssign, "shr_assign", Never, None) \
+    X(And, "and", Required, None) \
+    X(Or, "or", Required, None) \
+    X(Not, "not", Required, None) \
+    X(CmpEq, "cmp_eq", Required, None) \
+    X(CmpNe, "cmp_ne", Required, None) \
+    X(CmpLt, "cmp_lt", Required, None) \
+    X(CmpLe, "cmp_le", Required, None) \
+    X(CmpGt, "cmp_gt", Required, None) \
+    X(CmpGe, "cmp_ge", Required, None) \
+    X(BitAnd, "bitand", Required, None) \
+    X(BitOr, "bitor", Required, None) \
+    X(BitXor, "bitxor", Required, None) \
+    X(ShiftLeft, "shl", Required, None) \
+    X(ShiftRight, "shr", Required, None) \
+    X(Is, "is", Required, None) \
+    X(Store, "store", Never, None) \
+    X(Alloc, "alloc", Never, None) \
+    X(StructNew, "struct_new", Required, None) \
+    X(Freeze, "freeze", Never, None) \
+    X(ScopePush, "scope_push", Never, None) \
+    X(ScopePop, "scope_pop", Never, None) \
+    X(Ret, "ret", Never, Return) \
+    X(Throw, "throw", Never, Throw) \
+    X(Branch, "br", Never, Branch) \
+    X(TryPush, "try_push", Never, ExceptionSetup) \
+    X(TryPop, "try_pop", Never, ExceptionCleanup) \
+    X(DeferPush, "defer_push", Never, None) \
+    X(ConditionalBranch, "condbr", Never, ConditionalBranch) \
+    X(Switch, "switch", Never, Switch) \
+    X(Move, "mov", Required, None) \
+    X(FunctionRef, "function_ref", Required, None) \
+    X(ClosureCreate, "closure_create", Required, None) \
+    X(Dec, "dec", Never, None) \
+    X(Param, "param", Never, None) \
+    X(Index, "index", Required, None) \
+    X(IndexStore, "index_store", Never, None) \
+    X(Member, "member", Required, None) \
+    X(MemberPointer, "member_ptr", Required, None) \
+    X(MemberStore, "member_store", Never, None) \
+    X(Select, "select", Required, None) \
+    X(Call, "call", Optional, None) \
+    X(Array, "array", Required, None) \
+    X(Load, "load", Required, None) \
+    X(Neg, "neg", Required, None) \
+    X(Pos, "pos", Required, None) \
+    X(BitNot, "bitnot", Required, None) \
+    X(PreInc, "pre_inc", Required, None) \
+    X(PostInc, "post_inc", Required, None) \
+    X(PreDec, "pre_dec", Required, None) \
+    X(PostDec, "post_dec", Required, None) \
+    X(Import, "import", Never, None)
+
+enum class Opcode {
+    Invalid,
+#define ZPLUS_OPCODE_ENUM(name, text, result, flow) name,
+    ZPLUS_IR_OPCODE_LIST(ZPLUS_OPCODE_ENUM)
+#undef ZPLUS_OPCODE_ENUM
+};
+
+struct OpcodeMetadata {
+    Opcode opcode;
+    std::string_view name;
+    ResultBehavior result;
+    ControlFlowKind controlFlow;
+};
+
+inline constexpr auto kOpcodeMetadata = std::array{
+#define ZPLUS_OPCODE_METADATA(name, text, result, flow) \
+    OpcodeMetadata{Opcode::name, text, ResultBehavior::result, ControlFlowKind::flow},
+    ZPLUS_IR_OPCODE_LIST(ZPLUS_OPCODE_METADATA)
+#undef ZPLUS_OPCODE_METADATA
+};
+
+inline constexpr const OpcodeMetadata* opcodeMetadata(Opcode opcode) noexcept {
+    for (const auto& metadata : kOpcodeMetadata) {
+        if (metadata.opcode == opcode) return &metadata;
+    }
+    return nullptr;
+}
+
+inline constexpr std::string_view opcodeToString(Opcode opcode) noexcept {
+    const auto* metadata = opcodeMetadata(opcode);
+    return metadata ? metadata->name : std::string_view{};
+}
+
+inline constexpr bool isValidOpcode(Opcode opcode) noexcept {
+    return opcodeMetadata(opcode) != nullptr;
+}
+
+inline constexpr bool isTerminatorOpcode(Opcode opcode) noexcept {
+    const auto* metadata = opcodeMetadata(opcode);
+    if (!metadata) return false;
+    return metadata->controlFlow == ControlFlowKind::Branch ||
+           metadata->controlFlow == ControlFlowKind::ConditionalBranch ||
+           metadata->controlFlow == ControlFlowKind::Switch ||
+           metadata->controlFlow == ControlFlowKind::Return ||
+           metadata->controlFlow == ControlFlowKind::Throw;
+}
+
+inline constexpr bool isControlFlowOpcode(Opcode opcode) noexcept {
+    const auto* metadata = opcodeMetadata(opcode);
+    return metadata && metadata->controlFlow != ControlFlowKind::None;
+}
+
+inline constexpr bool opcodeRequiresResult(Opcode opcode) noexcept {
+    const auto* metadata = opcodeMetadata(opcode);
+    return metadata && metadata->result == ResultBehavior::Required;
+}
+
+inline constexpr bool opcodeAllowsResult(Opcode opcode) noexcept {
+    const auto* metadata = opcodeMetadata(opcode);
+    return metadata && metadata->result != ResultBehavior::Never;
+}
+
+inline constexpr bool isComparisonOpcode(Opcode opcode) noexcept {
+    return opcode == Opcode::CmpEq || opcode == Opcode::CmpNe ||
+           opcode == Opcode::CmpLt || opcode == Opcode::CmpLe ||
+           opcode == Opcode::CmpGt || opcode == Opcode::CmpGe;
+}
+
+inline constexpr bool isCompoundAssignmentOpcode(Opcode opcode) noexcept {
+    return opcode == Opcode::AddAssign || opcode == Opcode::SubAssign ||
+           opcode == Opcode::MulAssign || opcode == Opcode::DivAssign ||
+           opcode == Opcode::ModAssign || opcode == Opcode::AndAssign ||
+           opcode == Opcode::OrAssign || opcode == Opcode::XorAssign ||
+           opcode == Opcode::ShiftLeftAssign ||
+           opcode == Opcode::ShiftRightAssign;
+}
+
+inline std::optional<Opcode> opcodeFromString(std::string_view name) noexcept {
+    for (const auto& metadata : kOpcodeMetadata) {
+        if (metadata.name == name) return metadata.opcode;
+    }
+    return std::nullopt;
+}
+
+#undef ZPLUS_IR_OPCODE_LIST
+
 
 struct Value {
 
@@ -58,14 +226,7 @@ struct Value {
 };
 
 
-// ============================================================
-// IR Instruction
-// ============================================================
-
 struct Instruction {
-
-    std::string opcode;
-
     std::string result;
     zplus::semantic::Type resultType;
     bool resultTypeIsResolved = false;
@@ -85,24 +246,38 @@ struct Instruction {
 
     Instruction() = default;
 
-    explicit Instruction(
-        std::string op
-    )
-        : opcode(std::move(op)) {
+    explicit Instruction(Opcode op) {
+        setOpcode(op);
     }
 
-    Instruction(
-        std::string op,
-        std::string resultName,
-        std::vector<Value> args = {}
-    )
-        : opcode(std::move(op)),
-          result(std::move(resultName)),
-          operands(std::move(args)) {
+    Instruction(Opcode op, std::string resultName, std::vector<Value> args = {})
+        : result(std::move(resultName)), operands(std::move(args)) {
+        setOpcode(op);
+    }
+
+    Opcode opcode() const noexcept {
+        return opcode_;
+    }
+
+    std::string_view opcodeName() const noexcept {
+        return opcodeToString(opcode_);
+    }
+
+    void setOpcode(Opcode value) {
+        if (!isValidOpcode(value)) {
+            throw std::invalid_argument("cannot set an invalid IR opcode");
+        }
+        opcode_ = value;
+        removed_ = false;
     }
 
     bool isEmpty() const noexcept {
-        return opcode.empty();
+        return removed_;
+    }
+
+    void markRemoved() noexcept {
+        opcode_ = Opcode::Invalid;
+        removed_ = true;
     }
 
     bool hasResult() const noexcept {
@@ -112,12 +287,12 @@ struct Instruction {
     bool hasOperands() const noexcept {
         return !operands.empty();
     }
+
+private:
+    Opcode opcode_ = Opcode::Invalid;
+    bool removed_ = false;
 };
 
-
-// ============================================================
-// Basic Block
-// ============================================================
 
 struct BasicBlock {
 
@@ -165,10 +340,6 @@ struct BasicBlock {
 };
 
 
-// ============================================================
-// Function Parameter
-// ============================================================
-
 struct Parameter {
 
     std::string name;
@@ -194,22 +365,6 @@ struct Parameter {
 };
 
 
-// ============================================================
-// IR Function
-// ============================================================
-//
-// IMPORTANT:
-//
-// blocks uses std::deque instead of std::vector.
-//
-// IRBuilder.cpp stores BasicBlock* and BasicBlock& values while
-// creating additional blocks. std::vector could invalidate those
-// references when it reallocates.
-//
-// std::deque keeps references/pointers to existing elements stable
-// when new elements are appended.
-//
-
 struct Function {
 
     std::string name;
@@ -221,6 +376,7 @@ struct Function {
 
     zplus::semantic::Type returnType = zplus::semantic::Type::voidType();
 
+    // deque keeps references stable while IRBuilder appends blocks.
     std::deque<BasicBlock> blocks;
     std::size_t runtimeSlotCount = 0;
     std::size_t requiredParameterCount = 0;
@@ -243,10 +399,6 @@ struct Function {
     }
 
 
-    // --------------------------------------------------------
-    // Entry block
-    // --------------------------------------------------------
-
     BasicBlock* entryBlock() noexcept {
 
         if (blocks.empty()) {
@@ -265,10 +417,6 @@ struct Function {
         return &blocks.front();
     }
 
-
-    // --------------------------------------------------------
-    // Create block
-    // --------------------------------------------------------
 
     BasicBlock& createBlock(
         std::string label
@@ -296,17 +444,6 @@ struct StructType {
 };
 
 
-// ============================================================
-// IR Module
-// ============================================================
-//
-// functions also uses std::deque.
-//
-// IRBuilder.cpp keeps references to Function objects while it can
-// create additional functions. std::deque prevents those existing
-// Function references from being invalidated by insertion.
-//
-
 struct Module {
 
     std::string name;
@@ -317,6 +454,7 @@ struct Module {
     std::vector<std::string> globalVariables;
     std::size_t runtimeGlobalSlotCount = 0;
 
+    // deque keeps references stable while IRBuilder appends functions.
     std::deque<Function> functions;
 
     std::unordered_map<std::string, std::string> functionAliases;
@@ -362,10 +500,6 @@ struct Module {
     }
 
 
-    // --------------------------------------------------------
-    // Find function
-    // --------------------------------------------------------
-
     Function* findFunction(
         const std::string& functionName
     ) noexcept {
@@ -409,10 +543,6 @@ struct Module {
     }
 
 
-    // --------------------------------------------------------
-    // Create function
-    // --------------------------------------------------------
-
     Function& createFunction(
         std::string functionName
     ) {
@@ -426,10 +556,6 @@ struct Module {
     }
 
 
-    // --------------------------------------------------------
-    // Strings
-    // --------------------------------------------------------
-
     void addString(
         std::string value
     ) {
@@ -439,10 +565,6 @@ struct Module {
         );
     }
 
-
-    // --------------------------------------------------------
-    // Type
-    // --------------------------------------------------------
 
     void addType(
         std::string type
@@ -465,10 +587,6 @@ struct Module {
 };
 
 
-// ============================================================
-// IR Builder
-// ============================================================
-
 class IRBuilder {
 
 public:
@@ -485,19 +603,12 @@ public:
 
 private:
 
-    // ========================================================
-    // Program
-    // ========================================================
 
     void buildProgram(
         const zplus::ast::Program& program,
         Module& module
     ) const;
 
-
-    // ========================================================
-    // Statements
-    // ========================================================
 
     void buildStatement(
         const zplus::ast::Statement& statement,
@@ -655,10 +766,6 @@ private:
     ) const;
 
 
-    // ========================================================
-    // Expressions
-    // ========================================================
-
     Value buildExpression(
         const zplus::ast::Expression& expression,
         Module& module,
@@ -671,7 +778,10 @@ private:
     ) const;
 
     Value buildIdentifier(
-        const zplus::ast::Identifier& expression
+        const zplus::ast::Identifier& expression,
+        Module& module,
+        Function& function,
+        BasicBlock*& currentBlock
     ) const;
 
     Value buildUnary(
@@ -697,6 +807,13 @@ private:
 
     Value buildConditional(
         const zplus::ast::ConditionalExpression& expression,
+        Module& module,
+        Function& function,
+        BasicBlock*& currentBlock
+    ) const;
+
+    Value buildLambda(
+        const zplus::ast::LambdaExpression& expression,
         Module& module,
         Function& function,
         BasicBlock*& currentBlock
@@ -731,10 +848,6 @@ private:
     ) const;
 
 
-    // ========================================================
-    // Helpers
-    // ========================================================
-
     BasicBlock& createBlock(
         Function& function,
         const std::string& prefix
@@ -749,15 +862,14 @@ private:
 
 private:
 
-    // ========================================================
-    // Builder state
-    // ========================================================
 
     mutable std::size_t temporaryCounter_ = 0;
 
     mutable std::size_t labelCounter_ = 0;
 
     mutable std::size_t defaultFunctionCounter_ = 0;
+
+    mutable std::size_t lambdaCounter_ = 0;
 
     mutable std::vector<std::string> breakTargets_;
 

@@ -1,0 +1,16 @@
+use zp.json as json
+
+start {
+    let payload = "{\"name\":\"Ada\",\"flag\":true,\"score\":3.5,\"items\":[\"first\",\"second\"]}"
+    say(json.valid(payload))
+    say(json.valid("{"))
+    say(json.compact(" { \"ok\" : true } "))
+    say(json.quote("hello"))
+    say(json.get(payload, "/score"))
+    say(json.getString(payload, "/name"))
+    say(json.getNumber(payload, "/score"))
+    say(json.getBoolean(payload, "/flag"))
+    say(json.arrayLength(payload, "/items"))
+    say(json.arrayGet(payload, "/items", 1))
+    say(json.kind(payload, "/items"))
+} stop

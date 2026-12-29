@@ -34,7 +34,18 @@ start {
     if filesystem.exists(copied) or file.read(moved) != "abc" {
         say("move result failed")
     } end if
-    if not filesystem.deleteFile(source) or not filesystem.deleteFile(moved) {
+    let moveDestination = path.join(testDirectory, "preserved.txt")
+    file.write(moveDestination, "preserve")
+    let failedMoveRejected = false
+    try {
+        filesystem.moveFile(path.join(testDirectory, "missing.txt"), moveDestination, true)
+    } catch moveError {
+        failedMoveRejected = true
+    } end try
+    if not failedMoveRejected or not filesystem.exists(moveDestination) or file.read(moveDestination) != "preserve" {
+        say("failed move damaged destination")
+    } end if
+    if not filesystem.deleteFile(source) or not filesystem.deleteFile(moved) or not filesystem.deleteFile(moveDestination) {
         say("delete failed")
     } end if
     if not filesystem.removeEmptyDirectory(testDirectory) {

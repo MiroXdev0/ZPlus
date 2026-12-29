@@ -80,6 +80,16 @@ public:
         bool filled,
         int thickness
     );
+    void drawEllipse(
+        int window,
+        int x,
+        int y,
+        int radiusX,
+        int radiusY,
+        Color color,
+        bool filled,
+        int thickness
+    );
     void clear(int window);
 
     Event pollEvent(int window);

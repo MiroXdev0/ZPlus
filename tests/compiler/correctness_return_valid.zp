@@ -1,0 +1,18 @@
+start {
+    fn choose(flag: boolean): number {
+        if flag {
+            return 10
+        } else {
+            return 20
+        } end if
+    } end fn
+
+    fn infinite(): number {
+        while true {
+            return 30
+        } end while
+    } end fn
+
+    say(choose(true))
+    say(infinite())
+} stop

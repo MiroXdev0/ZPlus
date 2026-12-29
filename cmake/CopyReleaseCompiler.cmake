@@ -25,10 +25,6 @@ function(install_release_file source destination label)
 
     set(temporary "${destination}.release-tmp")
     configure_file("${source}" "${temporary}" COPYONLY)
-    if(UNIX)
-        file(GET_PERMISSIONS "${source}" source_permissions)
-        file(CHMOD "${temporary}" PERMISSIONS ${source_permissions})
-    endif()
     file(RENAME "${temporary}" "${destination}" RESULT rename_result)
 
     if(NOT rename_result STREQUAL "0")

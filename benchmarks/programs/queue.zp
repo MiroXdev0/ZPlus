@@ -1,0 +1,13 @@
+use zp.collections
+
+start {
+    let queue = Queue<number>([])
+    let total: number = 0
+    for value in 0..50000 {
+        queue.enqueue(value)
+    } end for
+    while queue.size() > 0 {
+        total = total + queue.dequeue()
+    } end while
+    say(total)
+} stop

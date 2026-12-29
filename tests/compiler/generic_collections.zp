@@ -17,6 +17,26 @@ start {
     queue.enqueue(6)
     say(queue.dequeue())
 
+    let stressQueue = Queue<number>([])
+    let queueOk: boolean = true
+    for index in 0..64 {
+        stressQueue.enqueue(index)
+    } end for
+    for index in 0..40 {
+        if stressQueue.dequeue() != index {
+            queueOk = false
+        } end if
+    } end for
+    for index in 64..96 {
+        stressQueue.enqueue(index)
+    } end for
+    for index in 40..96 {
+        if stressQueue.dequeue() != index {
+            queueOk = false
+        } end if
+    } end for
+    say(queueOk and stressQueue.size() == 0)
+
     let set = Set<string>([])
     set.add("one")
     set.add("one")

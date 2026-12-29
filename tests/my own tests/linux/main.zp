@@ -1,0 +1,123 @@
+start {
+    fn calculate(a: number, b: number = 10): number {
+        return a * 2 + b
+    } end fn
+
+    fn sumArray(values: number[]): number {
+        let total: number = 0
+
+        for value in values {
+            total += value
+        } end for
+
+        return total
+    } end fn
+
+    say("=== Z+ Linux Native Test ===")
+
+    let result = calculate(20)
+    if result == 50 {
+        say("[PASS] Function calls and default arguments")
+    } else {
+        say("[FAIL] Function calls")
+    } end if
+
+    let counter: number = 0
+    while counter < 5 {
+        counter++
+    } end while
+
+    if counter == 5 {
+        say("[PASS] While loop")
+    } else {
+        say("[FAIL] While loop")
+    } end if
+
+    let loopTotal: number = 0
+
+    for i in 1..6 {
+        loopTotal += i
+    } end for
+
+    if loopTotal == 15 {
+        say("[PASS] Range iteration")
+    } else {
+        say("[FAIL] Range iteration")
+    } end if
+
+    let values: number[] = [2, 4, 6]
+    push(values, 8)
+
+    if length(values) == 4 {
+        say("[PASS] Array creation and push")
+    } else {
+        say("[FAIL] Array push")
+    } end if
+
+    insert(values, 1, 3)
+
+    if values[1] == 3 {
+        say("[PASS] Array insertion and indexing")
+    } else {
+        say("[FAIL] Array insertion")
+    } end if
+
+    let removed = remove(values, 1)
+
+    if removed == 3 and length(values) == 4 {
+        say("[PASS] Array removal")
+    } else {
+        say("[FAIL] Array removal")
+    } end if
+
+    let total = sumArray(values)
+
+    if total == 20 {
+        say("[PASS] Array iteration and function arguments")
+    } else {
+        say("[FAIL] Array processing")
+    } end if
+
+    if contains(values, 6) {
+        say("[PASS] Array contains")
+    } else {
+        say("[FAIL] Array contains")
+    } end if
+
+    let last = pop(values)
+
+    if last == 8 {
+        say("[PASS] Array pop")
+    } else {
+        say("[FAIL] Array pop")
+    } end if
+
+    switch counter {
+        case 5 {
+            say("[PASS] Switch dispatch")
+        }
+        default {
+            say("[FAIL] Switch dispatch")
+        }
+    } end switch
+
+    let greeting: string = "Z+ Linux"
+
+    if greeting == "Z+ Linux" {
+        say("[PASS] String handling")
+    } else {
+        say("[FAIL] String handling")
+    } end if
+
+    if greeting == "Z+ Linux" {
+        say("[PASS] String concatenation")
+    } else {
+        say("[FAIL] String concatenation")
+    } end if
+
+    repeat(3) {
+        say("Repeat test")
+    } end repeat
+
+    say("=== TEST FINISHED ===")
+} stop

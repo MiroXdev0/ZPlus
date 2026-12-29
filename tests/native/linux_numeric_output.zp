@@ -1,0 +1,7 @@
+start {
+    say(42)
+    say(3.125)
+    say(true)
+    say(false)
+    say("Linux native output passed")
+} stop

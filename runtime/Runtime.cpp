@@ -13,6 +13,10 @@
 #include "Http.hpp"
 #include "Web.hpp"
 #include "SQLite.hpp"
+#include "DataFormats.hpp"
+#include "Xml.hpp"
+#include "Compression.hpp"
+#include "Archive.hpp"
 #include "installer/Platform.hpp"
 
 #include <algorithm>
@@ -32,6 +36,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <variant>
 #include <vector>
@@ -45,19 +50,23 @@
 
 namespace zplus::runtime {
 
-// ============================================================
-// Runtime value
-// ============================================================
+using Opcode = zplus::ir::Opcode;
+
 
 struct RuntimeArray;
 struct RuntimeString;
 struct RuntimeStruct;
+struct RuntimeFunction;
+struct RuntimeClosure;
 using RuntimeArrayPtr = RuntimeArray*;
 using RuntimeStringPtr = RuntimeString*;
 using RuntimeStructPtr = RuntimeStruct*;
+using RuntimeFunctionPtr = RuntimeFunction*;
+using RuntimeClosurePtr = RuntimeClosure*;
 using RuntimeValue =
     std::variant<double, std::string, bool, RuntimeArrayPtr, RuntimeStringPtr,
-                 RuntimeStructPtr>;
+                 RuntimeStructPtr, RuntimeFunctionPtr, RuntimeClosurePtr,
+                 std::monostate>;
 
 struct RuntimeArray {
     std::vector<RuntimeValue> elements;
@@ -78,6 +87,19 @@ struct RuntimeStruct {
     std::size_t managedBytes = 0;
 };
 
+struct RuntimeFunction {
+    std::string name;
+    bool marked = false;
+    std::size_t managedBytes = 0;
+};
+
+struct RuntimeClosure {
+    std::string functionName;
+    std::vector<RuntimeValue> captures;
+    bool marked = false;
+    std::size_t managedBytes = 0;
+};
+
 static zplus::graphics::Application& graphicsApplication() {
     static zplus::graphics::Application application;
     return application;
@@ -88,9 +110,6 @@ static std::unordered_map<int, zplus::graphics::Event>& graphicsEvents() {
     return events;
 }
 
-// ============================================================
-// Execution result
-// ============================================================
 
 struct ExecutionResult {
 
@@ -101,10 +120,6 @@ struct ExecutionResult {
     RuntimeValue value = 0.0;
 };
 
-
-// ============================================================
-// Runtime environment
-// ============================================================
 
 struct Environment : std::unordered_map<std::string, RuntimeValue> {
     static constexpr std::size_t inlineSlotCount = 16;
@@ -176,8 +191,47 @@ public:
             throw std::overflow_error("managed heap byte count overflow");
         }
         RuntimeArrayPtr result = object.get();
-        bytesUsed_ += object->managedBytes;
+        const std::size_t allocatedBytes = object->managedBytes;
         arrays_.push_back(std::move(object));
+        bytesUsed_ += allocatedBytes;
+        return result;
+    }
+
+    RuntimeFunctionPtr makeFunction(std::string name) {
+        collectIfNeeded();
+        auto object = std::make_unique<RuntimeFunction>();
+        object->name = std::move(name);
+        std::size_t allocatedBytes = sizeof(RuntimeFunction) + object->name.capacity();
+        if (allocatedBytes > std::numeric_limits<std::size_t>::max() - bytesUsed_) {
+            throw std::overflow_error("managed heap function size overflow");
+        }
+        object->managedBytes = allocatedBytes;
+        RuntimeFunctionPtr result = object.get();
+        functions_.push_back(std::move(object));
+        bytesUsed_ += allocatedBytes;
+        return result;
+    }
+
+    RuntimeClosurePtr makeClosure(
+        std::string functionName,
+        std::span<const RuntimeValue> captures
+    ) {
+        collectIfNeeded(captures);
+        auto object = std::make_unique<RuntimeClosure>();
+        object->functionName = std::move(functionName);
+        object->captures.assign(captures.begin(), captures.end());
+        std::size_t allocatedBytes = sizeof(RuntimeClosure);
+        addManagedBytes(allocatedBytes, object->functionName.capacity());
+        addManagedBytes(
+            allocatedBytes,
+            checkedMultiply(object->captures.capacity(), sizeof(RuntimeValue)));
+        if (allocatedBytes > std::numeric_limits<std::size_t>::max() - bytesUsed_) {
+            throw std::overflow_error("managed heap closure size overflow");
+        }
+        object->managedBytes = allocatedBytes;
+        RuntimeClosurePtr result = object.get();
+        closures_.push_back(std::move(object));
+        bytesUsed_ += allocatedBytes;
         return result;
     }
 
@@ -185,7 +239,6 @@ public:
         std::array<RuntimeValue, 2> roots{RuntimeArrayPtr{&array}, value};
         ensureCapacity(array, checkedRequiredSize(array, 1), roots);
         array.elements.push_back(std::move(value));
-        updateArrayBytes(array);
     }
 
     RuntimeValue pop(RuntimeArray& array) {
@@ -213,7 +266,6 @@ public:
         array.elements.insert(
             array.elements.begin() + static_cast<std::ptrdiff_t>(index),
             std::move(value));
-        updateArrayBytes(array);
     }
 
     RuntimeValue remove(RuntimeArray& array, std::size_t index) {
@@ -236,14 +288,16 @@ public:
         collectIfNeeded(temporaryRoots);
         auto object = std::make_unique<RuntimeString>();
         object->value = std::move(value);
-        object->managedBytes = sizeof(RuntimeString) + object->value.capacity();
+        object->managedBytes = checkedAdd(
+            sizeof(RuntimeString), object->value.capacity());
         if (object->managedBytes >
             std::numeric_limits<std::size_t>::max() - bytesUsed_) {
             throw std::overflow_error("managed heap byte count overflow");
         }
         RuntimeStringPtr result = object.get();
-        bytesUsed_ += object->managedBytes;
+        const std::size_t allocatedBytes = object->managedBytes;
         strings_.push_back(std::move(object));
+        bytesUsed_ += allocatedBytes;
         return result;
     }
 
@@ -256,27 +310,31 @@ public:
         auto object = std::make_unique<RuntimeStruct>();
         object->typeName = std::move(typeName);
         object->fields = std::move(fields);
-        object->managedBytes = sizeof(RuntimeStruct) +
-            object->typeName.capacity() +
-            object->fields.bucket_count() * sizeof(void*);
+        std::size_t allocatedBytes = sizeof(RuntimeStruct);
+        addManagedBytes(allocatedBytes, object->typeName.capacity());
+        addManagedBytes(
+            allocatedBytes,
+            checkedMultiply(object->fields.bucket_count(), sizeof(void*)));
         for (const auto& [name, _] : object->fields) {
-            object->managedBytes +=
-                sizeof(std::pair<const std::string, RuntimeValue>) +
-                name.capacity();
+            addManagedBytes(
+                allocatedBytes,
+                sizeof(std::pair<const std::string, RuntimeValue>));
+            addManagedBytes(allocatedBytes, name.capacity());
         }
-        if (object->managedBytes >
-            std::numeric_limits<std::size_t>::max() - bytesUsed_) {
+        if (allocatedBytes > std::numeric_limits<std::size_t>::max() - bytesUsed_) {
             throw std::overflow_error("managed heap byte count overflow");
         }
+        object->managedBytes = allocatedBytes;
         RuntimeStructPtr result = object.get();
-        bytesUsed_ += object->managedBytes;
         structs_.push_back(std::move(object));
+        bytesUsed_ += allocatedBytes;
         return result;
     }
 
     std::size_t collect(std::span<const RuntimeValue> temporaryRoots = {}) {
         std::vector<RuntimeArrayPtr> pendingArrays;
         std::vector<RuntimeStructPtr> pendingStructs;
+        std::vector<RuntimeClosurePtr> pendingClosures;
 
         const auto markValue = [&](const RuntimeValue& value) {
             if (const auto* array = std::get_if<RuntimeArrayPtr>(&value);
@@ -291,38 +349,66 @@ public:
                        structure && *structure && !(*structure)->marked) {
                 (*structure)->marked = true;
                 pendingStructs.push_back(*structure);
+            } else if (const auto* closure =
+                           std::get_if<RuntimeClosurePtr>(&value);
+                       closure && *closure && !(*closure)->marked) {
+                (*closure)->marked = true;
+                pendingClosures.push_back(*closure);
+            } else if (const auto* function =
+                           std::get_if<RuntimeFunctionPtr>(&value);
+                       function && *function && !(*function)->marked) {
+                (*function)->marked = true;
             }
         };
 
-        for (const Environment* environment : activeRuntimeEnvironments) {
-            for (const auto& [_, value] : *environment) {
+        const auto resetMarks = [this]() noexcept {
+            for (const auto& object : arrays_) object->marked = false;
+            for (const auto& object : strings_) object->marked = false;
+            for (const auto& object : structs_) object->marked = false;
+            for (const auto& object : closures_) object->marked = false;
+            for (const auto& object : functions_) object->marked = false;
+        };
+        try {
+            for (const Environment* environment : activeRuntimeEnvironments) {
+                for (const auto& [_, value] : *environment) {
+                    markValue(value);
+                }
+                for (std::size_t i = 0; i < environment->slotCount; ++i) {
+                    markValue(environment->slot(i));
+                }
+                for (const RuntimeValue& value : environment->deferredRoots) {
+                    markValue(value);
+                }
+            }
+            for (const RuntimeValue& value : temporaryRoots) {
                 markValue(value);
             }
-            for (std::size_t i = 0; i < environment->slotCount; ++i) {
-                markValue(environment->slot(i));
-            }
-            for (const RuntimeValue& value : environment->deferredRoots) {
-                markValue(value);
-            }
-        }
-        for (const RuntimeValue& value : temporaryRoots) {
-            markValue(value);
-        }
 
-        while (!pendingArrays.empty() || !pendingStructs.empty()) {
-            if (!pendingArrays.empty()) {
-                RuntimeArrayPtr array = pendingArrays.back();
-                pendingArrays.pop_back();
-                for (const RuntimeValue& value : array->elements) {
-                    markValue(value);
-                }
-            } else {
-                RuntimeStructPtr structure = pendingStructs.back();
-                pendingStructs.pop_back();
-                for (const auto& [_, value] : structure->fields) {
-                    markValue(value);
+            while (!pendingArrays.empty() || !pendingStructs.empty() ||
+                   !pendingClosures.empty()) {
+                if (!pendingArrays.empty()) {
+                    RuntimeArrayPtr array = pendingArrays.back();
+                    pendingArrays.pop_back();
+                    for (const RuntimeValue& value : array->elements) {
+                        markValue(value);
+                    }
+                } else if (!pendingStructs.empty()) {
+                    RuntimeStructPtr structure = pendingStructs.back();
+                    pendingStructs.pop_back();
+                    for (const auto& [_, value] : structure->fields) {
+                        markValue(value);
+                    }
+                } else {
+                    RuntimeClosurePtr closure = pendingClosures.back();
+                    pendingClosures.pop_back();
+                    for (const RuntimeValue& value : closure->captures) {
+                        markValue(value);
+                    }
                 }
             }
+        } catch (...) {
+            resetMarks();
+            throw;
         }
         std::size_t reclaimed = 0;
         auto sweep = [this, &reclaimed](auto& objects) {
@@ -341,6 +427,8 @@ public:
         sweep(arrays_);
         sweep(strings_);
         sweep(structs_);
+        sweep(closures_);
+        sweep(functions_);
 
         ++collectionCount_;
         const std::size_t liveGrowth =
@@ -359,11 +447,37 @@ public:
 
     std::size_t bytesUsed() const noexcept { return bytesUsed_; }
     std::size_t objectCount() const noexcept {
-        return arrays_.size() + strings_.size() + structs_.size();
+        return arrays_.size() + strings_.size() + structs_.size() +
+            closures_.size() + functions_.size();
     }
     std::size_t collectionCount() const noexcept { return collectionCount_; }
 
 private:
+    static std::size_t checkedAdd(std::size_t left, std::size_t right) {
+        if (right > std::numeric_limits<std::size_t>::max() - left) {
+            throw std::overflow_error("managed heap object size overflow");
+        }
+        return left + right;
+    }
+
+    static std::size_t checkedMultiply(
+        std::size_t left,
+        std::size_t right
+    ) {
+        if (right != 0 &&
+            left > std::numeric_limits<std::size_t>::max() / right) {
+            throw std::overflow_error("managed heap object size overflow");
+        }
+        return left * right;
+    }
+
+    static void addManagedBytes(std::size_t& total, std::size_t amount) {
+        if (amount > std::numeric_limits<std::size_t>::max() - total) {
+            throw std::overflow_error("managed heap object size overflow");
+        }
+        total += amount;
+    }
+
     static std::size_t checkedRequiredSize(
         const RuntimeArray& array,
         std::size_t additional
@@ -383,21 +497,6 @@ private:
         return sizeof(RuntimeArray) + capacity * sizeof(RuntimeValue);
     }
 
-    void updateArrayBytes(RuntimeArray& array) {
-        const std::size_t updated = checkedArrayBytes(array.elements.capacity());
-        if (updated > array.managedBytes &&
-            updated - array.managedBytes >
-                std::numeric_limits<std::size_t>::max() - bytesUsed_) {
-            throw std::overflow_error("managed heap byte count overflow");
-        }
-        if (updated >= array.managedBytes) {
-            bytesUsed_ += updated - array.managedBytes;
-        } else {
-            bytesUsed_ -= array.managedBytes - updated;
-        }
-        array.managedBytes = updated;
-    }
-
     void ensureCapacity(
         RuntimeArray& array,
         std::size_t required,
@@ -415,14 +514,22 @@ private:
                 ? array.elements.max_size()
                 : capacity * 2;
         const std::size_t newCapacity = std::max(required, doubled);
-        const std::size_t newBytes = checkedArrayBytes(newCapacity);
+        std::vector<RuntimeValue> expanded;
+        expanded.reserve(newCapacity);
+        const std::size_t actualCapacity = expanded.capacity();
+        const std::size_t newBytes = checkedArrayBytes(actualCapacity);
         if (newBytes > array.managedBytes &&
             newBytes - array.managedBytes >
                 std::numeric_limits<std::size_t>::max() - bytesUsed_) {
             throw std::overflow_error("managed heap byte count overflow");
         }
-        array.elements.reserve(newCapacity);
-        updateArrayBytes(array);
+        static_assert(std::is_nothrow_move_constructible_v<RuntimeValue>);
+        for (RuntimeValue& value : array.elements) {
+            expanded.push_back(std::move(value));
+        }
+        array.elements.swap(expanded);
+        bytesUsed_ += newBytes - array.managedBytes;
+        array.managedBytes = newBytes;
     }
 
     void collectIfNeeded(std::span<const RuntimeValue> temporaryRoots = {}) {
@@ -434,6 +541,8 @@ private:
     std::vector<std::unique_ptr<RuntimeArray>> arrays_;
     std::vector<std::unique_ptr<RuntimeString>> strings_;
     std::vector<std::unique_ptr<RuntimeStruct>> structs_;
+    std::vector<std::unique_ptr<RuntimeClosure>> closures_;
+    std::vector<std::unique_ptr<RuntimeFunction>> functions_;
     std::size_t bytesUsed_ = 0;
     std::size_t collectionCount_ = 0;
     std::size_t minimumCollectionThreshold_ = initialThreshold;
@@ -519,9 +628,6 @@ static std::string formatRuntimeError(const std::exception& error) {
     return message.str();
 }
 
-// ============================================================
-// Type helpers
-// ============================================================
 
 static bool isNumber(
     const RuntimeValue& value
@@ -574,6 +680,20 @@ static bool isStruct(const RuntimeValue& value) noexcept {
     return structure && *structure;
 }
 
+static bool isNull(const RuntimeValue& value) noexcept {
+    return std::holds_alternative<std::monostate>(value);
+}
+
+static bool isFunction(const RuntimeValue& value) noexcept {
+    const auto* function = std::get_if<RuntimeFunctionPtr>(&value);
+    return function && *function;
+}
+
+static bool isClosure(const RuntimeValue& value) noexcept {
+    const auto* closure = std::get_if<RuntimeClosurePtr>(&value);
+    return closure && *closure;
+}
+
 static std::size_t checkedArrayIndex(
     const RuntimeValue& value,
     const RuntimeArray& array
@@ -597,13 +717,13 @@ static std::size_t checkedArrayIndex(
 }
 
 
-// ============================================================
-// Conversion helpers
-// ============================================================
-
 static double toNumber(
     const RuntimeValue& value
 ) {
+
+    if (isNull(value)) {
+        throw std::invalid_argument("null cannot be converted to a number");
+    }
 
     if (isNumber(value)) {
         return std::get<double>(value);
@@ -653,17 +773,17 @@ static std::int64_t toBitwiseInteger(const RuntimeValue& value) {
 }
 
 static std::int64_t applyBitwise(
-    const std::string& opcode,
+    Opcode opcode,
     std::int64_t left,
     std::int64_t right
 ) {
-    if (opcode == "bitand" || opcode == "and_assign") return left & right;
-    if (opcode == "bitor" || opcode == "or_assign") return left | right;
-    if (opcode == "bitxor" || opcode == "xor_assign") return left ^ right;
+    if (opcode == Opcode::BitAnd || opcode == Opcode::AndAssign) return left & right;
+    if (opcode == Opcode::BitOr || opcode == Opcode::OrAssign) return left | right;
+    if (opcode == Opcode::BitXor || opcode == Opcode::XorAssign) return left ^ right;
 
     const unsigned shift =
         static_cast<unsigned>(static_cast<std::uint64_t>(right) & 63U);
-    if (opcode == "shl" || opcode == "shl_assign") {
+    if (opcode == Opcode::ShiftLeft || opcode == Opcode::ShiftLeftAssign) {
         const std::uint64_t bits = std::bit_cast<std::uint64_t>(left) << shift;
         return std::bit_cast<std::int64_t>(bits);
     }
@@ -726,14 +846,19 @@ static std::string valueToString(
     if (isStruct(value)) {
         return std::get<RuntimeStructPtr>(value)->typeName;
     }
+    if (isNull(value)) {
+        return "null";
+    }
+    if (isFunction(value)) {
+        return "<function:" + std::get<RuntimeFunctionPtr>(value)->name + ">";
+    }
+    if (isClosure(value)) {
+        return "<closure:" + std::get<RuntimeClosurePtr>(value)->functionName + ">";
+    }
 
     return "";
 }
 
-
-// ============================================================
-// Console
-// ============================================================
 
 void initialize() {
 
@@ -745,10 +870,6 @@ void initialize() {
 #endif
 }
 
-
-// ============================================================
-// Literal helpers
-// ============================================================
 
 static std::string unquote(
     const std::string& value
@@ -784,10 +905,6 @@ static std::string unquote(
 }
 
 
-// ============================================================
-// Resolve IR value
-// ============================================================
-
 static RuntimeValue resolveValue(
     const zplus::ir::Value& operand,
     const Environment& environment
@@ -814,7 +931,7 @@ static RuntimeValue resolveValue(
     }
 
     if (operand.kind == zplus::ir::Value::Kind::Null) {
-        return false;
+        return std::monostate{};
     }
 
     if (operand.kind == zplus::ir::Value::Kind::String ||
@@ -822,9 +939,6 @@ static RuntimeValue resolveValue(
         return unquote(name);
     }
 
-    // --------------------------------------------------------
-    // Variables / temporaries
-    // --------------------------------------------------------
 
     for (const Environment* scope = &environment; scope; scope = scope->parent) {
         const auto found = scope->find(name);
@@ -833,10 +947,6 @@ static RuntimeValue resolveValue(
         }
     }
 
-
-    // --------------------------------------------------------
-    // Boolean
-    // --------------------------------------------------------
 
     if (
         name == "true" ||
@@ -853,10 +963,6 @@ static RuntimeValue resolveValue(
     }
 
 
-    // --------------------------------------------------------
-    // Null
-    // --------------------------------------------------------
-
     if (
         name == "null" ||
         name == "Null"
@@ -864,10 +970,6 @@ static RuntimeValue resolveValue(
         return false;
     }
 
-
-    // --------------------------------------------------------
-    // Quoted string
-    // --------------------------------------------------------
 
     if (
         name.size() >= 2 &&
@@ -887,25 +989,13 @@ static RuntimeValue resolveValue(
     }
 
 
-    // --------------------------------------------------------
-    // Number
-    // --------------------------------------------------------
-
     double number = 0.0;
     if (zplus::numeric::parseLiteral(name, number)) return number;
 
 
-    // --------------------------------------------------------
-    // Raw string
-    // --------------------------------------------------------
-
     return name;
 }
 
-
-// ============================================================
-// Store result
-// ============================================================
 
 static void storeResult(
     const zplus::ir::Instruction& instruction,
@@ -951,10 +1041,6 @@ static void storeVariable(
 }
 
 
-// ============================================================
-// Find basic block
-// ============================================================
-
 static const zplus::ir::BasicBlock* findBlock(
     const zplus::ir::Function& function,
     const std::string& label
@@ -972,10 +1058,6 @@ static const zplus::ir::BasicBlock* findBlock(
 }
 
 
-// ============================================================
-// Forward declaration
-// ============================================================
-
 static ExecutionResult executeFunction(
     const zplus::ir::Module& module,
     const zplus::ir::Function& function,
@@ -983,10 +1065,6 @@ static ExecutionResult executeFunction(
     Environment* parentEnvironment = nullptr
 );
 
-
-// ============================================================
-// Built-in say
-// ============================================================
 
 static RuntimeValue builtinSay(
     const zplus::ir::Instruction& instruction,
@@ -1022,10 +1100,6 @@ static RuntimeValue builtinSay(
 }
 
 
-// ============================================================
-// Built-in output without a newline
-// ============================================================
-
 static RuntimeValue builtinPrint(
     const zplus::ir::Instruction& instruction,
     const Environment& environment
@@ -1050,10 +1124,6 @@ static RuntimeValue builtinPrint(
     return false;
 }
 
-
-// ============================================================
-// Built-in time
-// ============================================================
 
 static RuntimeValue builtinTime() {
 
@@ -1780,6 +1850,129 @@ static RuntimeValue executeStandardLibraryBuiltin(
         throw std::invalid_argument("unknown SQLite operation '" + name + "'");
     }
     const std::string jsonPrefix = "__zjson_";
+    if (callee.rfind("__zdata_", 0) == 0) {
+        const auto delimiter = [&](std::size_t index) {
+            const std::string value = text(index);
+            if (value.size() != 1) throw std::invalid_argument("CSV delimiter must be one byte");
+            return value[0];
+        };
+        const std::string operation = callee.substr(8);
+        const auto separator = operation.find('_');
+        if (separator == std::string::npos) throw std::invalid_argument("invalid data builtin");
+        const std::string module = operation.substr(0, separator);
+        const std::string name = operation.substr(separator + 1);
+        if (module == "csv") {
+            if (count != 2) failArity();
+            if (name == "parse") return managedHeap().makeString(
+            zplus::data::csvParse(text(0), delimiter(1)));
+            if (name == "serialize") return managedHeap().makeString(
+            zplus::data::csvSerialize(text(0), delimiter(1)));
+            if (name == "parseWithHeaders") return managedHeap().makeString(
+                zplus::data::csvParseWithHeaders(text(0), delimiter(1)));
+            if (name == "field") {
+                if (count != 2) failArity();
+                return managedHeap().makeString(zplus::data::csvField(text(0), text(1)));
+            }
+            throw std::invalid_argument("unknown CSV operation '" + name + "'");
+        }
+        if (module == "binary") {
+        if (name == "length") {
+            if (count != 1) failArity();
+            return static_cast<double>(zplus::data::binaryLength(text(0)));
+        }
+        if (name == "append") {
+            if (count != 2) failArity();
+            return managedHeap().makeString(zplus::data::binaryAppend(text(0), text(1)));
+        }
+        if (name == "insert") {
+            if (count != 3) failArity();
+            return managedHeap().makeString(zplus::data::binaryInsert(
+                text(0), integer(1), text(2)));
+        }
+        if (name == "remove") {
+            if (count != 3) failArity();
+            return managedHeap().makeString(zplus::data::binaryRemove(
+                text(0), integer(1), integer(2)));
+        }
+        if (name == "copy") {
+            if (count != 1) failArity();
+            return managedHeap().makeString(zplus::data::binaryCopy(text(0)));
+        }
+        if (name == "compare") {
+            if (count != 2) failArity();
+            return static_cast<double>(zplus::data::binaryCompare(text(0), text(1)));
+        }
+        if (name == "toHex") {
+            if (count != 1) failArity();
+            return managedHeap().makeString(zplus::data::binaryToHex(text(0)));
+        }
+        if (name == "fromHex") {
+            if (count != 1) failArity();
+            return managedHeap().makeString(zplus::data::binaryFromHex(text(0)));
+        }
+        if (name == "toBase64") {
+            if (count != 1) failArity();
+            return managedHeap().makeString(zplus::data::binaryToBase64(text(0)));
+        }
+        if (name == "fromBase64") {
+            if (count != 1) failArity();
+            return managedHeap().makeString(zplus::data::binaryFromBase64(text(0)));
+        }
+        if (name == "slice") {
+            if (count != 3) failArity();
+            return managedHeap().makeString(zplus::data::binarySlice(
+                text(0), integer(1), integer(2)));
+        }
+        if (name == "readInteger") {
+            if (count != 5) failArity();
+            if (!isBoolean(value(3)) || !isBoolean(value(4)))
+                throw std::invalid_argument("binary endian and signed flags must be booleans");
+            return static_cast<double>(zplus::data::binaryReadInteger(
+                text(0), integer(1), integer(2), std::get<bool>(value(3)), std::get<bool>(value(4))));
+        }
+        if (name == "writeInteger") {
+            if (count != 5) failArity();
+            if (!isBoolean(value(4))) throw std::invalid_argument("binary endian flag must be boolean");
+            return managedHeap().makeString(zplus::data::binaryWriteInteger(
+                text(0), integer(1), integer(2), integer(3), std::get<bool>(value(4))));
+        }
+        if (name == "readFloat") {
+            if (count != 4) failArity();
+            if (!isBoolean(value(3))) throw std::invalid_argument("binary endian flag must be boolean");
+            return zplus::data::binaryReadFloat(
+                text(0), integer(1), integer(2), std::get<bool>(value(3)));
+        }
+        if (name == "writeFloat") {
+            if (count != 5) failArity();
+            if (!isBoolean(value(4))) throw std::invalid_argument("binary endian flag must be boolean");
+            return managedHeap().makeString(zplus::data::binaryWriteFloat(
+                text(0), integer(1), integer(2), number(3), std::get<bool>(value(4))));
+        }
+            throw std::invalid_argument("unknown binary operation '" + name + "'");
+        }
+        if (module == "xml") {
+            if (name == "valid") { if(count!=1)failArity(); return zplus::xml::valid(text(0)); }
+            if (name == "children" || name == "findAll") { if(count!=2)failArity(); return managedHeap().makeString(name=="children"?zplus::xml::children(text(0),text(1)):zplus::xml::findAll(text(0),text(1))); }
+            if (name == "rootName" || name == "serialize" || name == "create") { if(count!=1)failArity(); return managedHeap().makeString(name=="rootName"?zplus::xml::rootName(text(0)):name=="serialize"?zplus::xml::serialize(text(0)):zplus::xml::create(text(0))); }
+            if (name == "text") { if(count!=2)failArity(); return managedHeap().makeString(zplus::xml::text(text(0),text(1))); }
+            if (name == "attribute" || name == "removeAttribute") { if(count!=3)failArity(); return managedHeap().makeString(name=="attribute"?zplus::xml::attribute(text(0),text(1),text(2)):zplus::xml::removeAttribute(text(0),text(1),text(2))); }
+            if (name == "setAttribute" || name == "appendElement") { if(count!=4)failArity(); return managedHeap().makeString(name=="setAttribute"?zplus::xml::setAttribute(text(0),text(1),text(2),text(3)):zplus::xml::appendElement(text(0),text(1),text(2),text(3))); }
+            throw std::invalid_argument("unknown XML operation '"+name+"'");
+        }
+        if (module == "compression") {
+            if(count!=3)failArity(); const auto level=integer(2);
+            return managedHeap().makeString(name=="compress"?zplus::compression::compressHex(text(0),text(1),level):name=="decompress"?zplus::compression::decompressHex(text(0),text(1),level):throw std::invalid_argument("unknown compression operation"));
+        }
+        if (module == "archive") {
+            if(name=="list"){if(count!=1)failArity();return managedHeap().makeString(zplus::archive::list(text(0)));}
+            if(name=="read"){if(count!=3)failArity();return managedHeap().makeString(zplus::archive::read(text(0),text(1),integer(2)));}
+            if(name=="add"){if(count!=4)failArity();if(!isBoolean(value(3)))throw std::invalid_argument("archive overwrite must be boolean");zplus::archive::add(text(0),text(1),text(2),std::get<bool>(value(3)));return false;}
+            if(name=="remove"){if(count!=2)failArity();return zplus::archive::remove(text(0),text(1));}
+            if(name=="extract"){if(count!=5)failArity();if(!isBoolean(value(3)))throw std::invalid_argument("archive overwrite must be boolean");zplus::archive::extract(text(0),text(1),text(2),std::get<bool>(value(3)),integer(4));return false;}
+            throw std::invalid_argument("unknown archive operation '"+name+"'");
+        }
+        throw std::invalid_argument("unknown data module '" + module + "'");
+    }
     if (callee.rfind(jsonPrefix, 0) == 0) {
         const std::string name = callee.substr(jsonPrefix.size());
         if (name == "valid") {
@@ -1892,6 +2085,120 @@ static RuntimeValue executeStandardLibraryBuiltin(
             if (count != 2) failArity();
             return managedHeap().makeString(zplus::stdlib::repeat(
                 text(0), standardInteger(value(1), "repeat count")));
+        }
+        if (name == "indexOf" || name == "lastIndexOf") {
+            if (count != 2) failArity();
+            return static_cast<double>(zplus::stdlib::stringIndexOf(
+                text(0), text(1), name == "lastIndexOf"));
+        }
+        if (name == "byteLength") {
+            if (count != 1) failArity();
+            return static_cast<double>(zplus::stdlib::stringByteLength(text(0)));
+        }
+        if (name == "isValidUtf8") {
+            if (count != 1) failArity();
+            return zplus::stdlib::stringIsValidUtf8(text(0));
+        }
+        if (name == "byteOffsetOf" || name == "codePointAt") {
+            if (count != 2) failArity();
+            const auto index = standardInteger(value(1), "code point index");
+            return name == "byteOffsetOf"
+                ? RuntimeValue{static_cast<double>(zplus::stdlib::stringByteOffsetOf(text(0), index))}
+                : RuntimeValue{static_cast<double>(zplus::stdlib::stringCodePointAt(text(0), index))};
+        }
+        if (name == "fromCodePoint") {
+            if (count != 1) failArity();
+            return managedHeap().makeString(zplus::stdlib::stringFromCodePoint(
+                standardInteger(value(0), "code point")));
+        }
+        if (name == "isAscii" || name == "toAscii") {
+            if (count != 1) failArity();
+            if (name == "isAscii") return zplus::stdlib::stringIsAscii(text(0));
+            return managedHeap().makeString(zplus::stdlib::stringToAscii(text(0)));
+        }
+        if (name == "slice") {
+            if (count != 3) failArity();
+            return managedHeap().makeString(zplus::stdlib::stringSlice(
+                text(0), standardInteger(value(1), "slice start"),
+                standardInteger(value(2), "slice end")));
+        }
+        if (name == "count") {
+            if (count != 2) failArity();
+            return static_cast<double>(zplus::stdlib::stringCount(text(0), text(1)));
+        }
+        if (name == "padStart" || name == "padEnd") {
+            if (count != 3) failArity();
+            return managedHeap().makeString(zplus::stdlib::stringPad(
+                text(0), standardInteger(value(1), "padding length"), text(2),
+                name == "padStart"));
+        }
+        if (name == "insert" || name == "remove") {
+            if (count != 3) failArity();
+            const auto index = standardInteger(value(1), "code point index");
+            if (name == "insert") {
+                return managedHeap().makeString(zplus::stdlib::stringInsert(
+                    text(0), index, text(2)));
+            }
+            return managedHeap().makeString(zplus::stdlib::stringRemove(
+                text(0), index, standardInteger(value(2), "remove count")));
+        }
+        if (name == "compare") {
+            if (count != 2) failArity();
+            return static_cast<double>(zplus::stdlib::stringCompare(text(0), text(1)));
+        }
+        if (name == "equalsIgnoreCase") {
+            if (count != 2) failArity();
+            return zplus::stdlib::stringEqualsIgnoreCase(text(0), text(1));
+        }
+        if (name == "isWhitespace" || name == "isNumeric" || name == "isAlphabetic") {
+            if (count != 1) failArity();
+            if (name == "isWhitespace") return zplus::stdlib::stringIsWhitespace(text(0));
+            if (name == "isNumeric") return zplus::stdlib::stringIsNumeric(text(0));
+            return zplus::stdlib::stringIsAlphabetic(text(0));
+        }
+        if (name == "normalize") {
+            if (count != 2) failArity();
+            return managedHeap().makeString(zplus::stdlib::stringNormalize(text(0), text(1)));
+        }
+        if (name == "regexMatches" || name == "regexFind" || name == "regexGroup") {
+            if (count != (name == "regexGroup" ? 3 : 2)) failArity();
+            if (name == "regexMatches") return zplus::stdlib::stringRegexMatches(text(0), text(1));
+            if (name == "regexFind") {
+                return managedHeap().makeString(zplus::stdlib::stringRegexFind(text(0), text(1)));
+            }
+            return managedHeap().makeString(zplus::stdlib::stringRegexGroup(
+                text(0), text(1), standardInteger(value(2), "regular expression group index")));
+        }
+        if (name == "regexReplace" || name == "regexReplaceFirst") {
+            if (count != 3) failArity();
+            return managedHeap().makeString(zplus::stdlib::stringRegexReplace(
+                text(0), text(1), text(2), name == "regexReplace"));
+        }
+        if (name == "hexEncode" || name == "hexDecode" ||
+            name == "base64Encode" || name == "base64Decode" ||
+            name == "urlEncode" || name == "urlDecode" ||
+            name == "jsonEscape" || name == "jsonUnescape") {
+            if (count != 1) failArity();
+            const std::string input = text(0);
+            if (name == "hexEncode") return managedHeap().makeString(zplus::stdlib::stringHexEncode(input));
+            if (name == "hexDecode") return managedHeap().makeString(zplus::stdlib::stringHexDecode(input));
+            if (name == "base64Encode") return managedHeap().makeString(zplus::stdlib::stringBase64Encode(input));
+            if (name == "base64Decode") return managedHeap().makeString(zplus::stdlib::stringBase64Decode(input));
+            if (name == "urlEncode") return managedHeap().makeString(zplus::stdlib::stringUrlEncode(input));
+            if (name == "urlDecode") return managedHeap().makeString(zplus::stdlib::stringUrlDecode(input));
+            if (name == "jsonEscape") return managedHeap().makeString(zplus::stdlib::stringJsonEscape(input));
+            return managedHeap().makeString(zplus::stdlib::stringJsonUnescape(input));
+        }
+        if (name == "formatNumber") {
+            if (count != 2) failArity();
+            return managedHeap().makeString(zplus::stdlib::stringFormatNumber(
+                number(0), standardInteger(value(1), "number precision")));
+        }
+        if (name == "formatInteger") {
+            if (count != 2) failArity();
+            return managedHeap().makeString(zplus::stdlib::stringFormatInteger(
+                standardInteger(value(0), "integer value"),
+                standardInteger(value(1), "integer base")));
         }
         if (name == "contains" || name == "startsWith" || name == "endsWith") {
             if (count != 2) failArity();
@@ -2223,6 +2530,14 @@ static RuntimeValue executeStandardLibraryBuiltin(
             if (count != 0) failArity();
             return zplus::stdlib::timeNow();
         }
+        if (name == "monotonic") {
+            if (count != 0) failArity();
+            return zplus::stdlib::timeMonotonic();
+        }
+        if (name == "elapsedSince") {
+            if (count != 1) failArity();
+            return zplus::stdlib::timeElapsedSince(number(0));
+        }
         if (name == "format" || name == "parse") {
             if (count != 2) failArity();
             if (name == "format") {
@@ -2472,16 +2787,18 @@ static RuntimeValue executeGraphicsBuiltin(
                        graphicsInteger(args[2], "y"), graphicsInteger(args[3], "radius"),
                        parseColor(valueToString(args[4])), toBool(args[5]),
                        graphicsInteger(args[6], "thickness"));
+    } else if (callee == "__zgraphics_drawEllipse") {
+        const auto args = graphicsArguments(instruction, environment, 8);
+        app.drawEllipse(graphicsInteger(args[0], "window"), graphicsInteger(args[1], "x"),
+                        graphicsInteger(args[2], "y"), graphicsInteger(args[3], "radiusX"),
+                        graphicsInteger(args[4], "radiusY"), parseColor(valueToString(args[5])),
+                        toBool(args[6]), graphicsInteger(args[7], "thickness"));
     } else {
         throw std::runtime_error("unknown ZGraphics runtime function '" + callee + "'");
     }
     return false;
 }
 
-
-// ============================================================
-// Execute call
-// ============================================================
 
 static RuntimeValue executeCall(
     const zplus::ir::Module& module,
@@ -2500,6 +2817,7 @@ static RuntimeValue executeCall(
     const zplus::ir::Function* function = nullptr;
     std::string dynamicCallee;
     const std::string* callee = nullptr;
+    std::vector<RuntimeValue> closureCaptures;
     if (instruction.calleeFunctionIndex != zplus::ir::kInvalidFunctionIndex) {
         if (instruction.calleeFunctionIndex >= module.functions.size()) {
             throw std::runtime_error("call instruction has an invalid function index");
@@ -2507,9 +2825,19 @@ static RuntimeValue executeCall(
         function = &module.functions[instruction.calleeFunctionIndex];
         callee = &function->name;
     } else {
-        dynamicCallee = valueToString(
-            resolveValue(instruction.operands[0], environment)
-        );
+        const RuntimeValue calleeValue =
+            resolveValue(instruction.operands[0], environment);
+        if (isFunction(calleeValue)) {
+            dynamicCallee =
+                std::get<RuntimeFunctionPtr>(calleeValue)->name;
+        } else if (isClosure(calleeValue)) {
+            RuntimeClosurePtr closure =
+                std::get<RuntimeClosurePtr>(calleeValue);
+            dynamicCallee = closure->functionName;
+            closureCaptures = closure->captures;
+        } else {
+            dynamicCallee = valueToString(calleeValue);
+        }
         callee = &dynamicCallee;
     }
 
@@ -2557,10 +2885,10 @@ static RuntimeValue executeCall(
     if (!function && callee->rfind("__zsqlite_", 0) == 0) {
         return executeStandardLibraryBuiltin(*callee, instruction, environment);
     }
+    if (!function && callee->rfind("__zdata_", 0) == 0) {
+        return executeStandardLibraryBuiltin(*callee, instruction, environment);
+    }
 
-    // --------------------------------------------------------
-    // say(...)
-    // --------------------------------------------------------
 
     if (!function && (
         *callee == "say" ||
@@ -2573,10 +2901,6 @@ static RuntimeValue executeCall(
         );
     }
 
-
-    // --------------------------------------------------------
-    // printz(...) and the deprecated printm(...) alias
-    // --------------------------------------------------------
 
     if (!function && (
         *callee == "printz" ||
@@ -2638,10 +2962,6 @@ static RuntimeValue executeCall(
             zplus::runtime::input::readRequiredLine(std::cin, "read_boolean"));
     }
 
-
-    // --------------------------------------------------------
-    // time()
-    // --------------------------------------------------------
 
     if (!function && *callee == "time") {
         return builtinTime();
@@ -2762,10 +3082,6 @@ static RuntimeValue executeCall(
     }
 
 
-    // --------------------------------------------------------
-    // User function
-    // --------------------------------------------------------
-
     if (!function) {
         function = module.findFunction(*callee);
     }
@@ -2779,7 +3095,9 @@ static RuntimeValue executeCall(
         );
     }
 
-    const std::size_t argumentCount = instruction.operands.size() - 1;
+    const std::size_t sourceArgumentCount = instruction.operands.size() - 1;
+    const std::size_t argumentCount =
+        closureCaptures.size() + sourceArgumentCount;
     const auto invoke = [&](std::span<RuntimeValue> arguments) -> RuntimeValue {
         ExecutionResult result = executeFunction(
             module,
@@ -2801,11 +3119,12 @@ static RuntimeValue executeCall(
 
     const auto invokeInline = [&]<std::size_t Count>() -> RuntimeValue {
         std::array<RuntimeValue, Count> arguments{};
-        for (std::size_t i = 0; i < Count; ++i) {
-            arguments[i] = resolveValue(
-                instruction.operands[i + 1],
-                environment
-            );
+        for (std::size_t i = 0; i < closureCaptures.size(); ++i) {
+            arguments[i] = closureCaptures[i];
+        }
+        for (std::size_t i = 0; i < sourceArgumentCount; ++i) {
+            arguments[closureCaptures.size() + i] =
+                resolveValue(instruction.operands[i + 1], environment);
         }
         return invoke(std::span<RuntimeValue>(arguments));
     };
@@ -2822,7 +3141,9 @@ static RuntimeValue executeCall(
         default: {
             std::vector<RuntimeValue> arguments;
             arguments.reserve(argumentCount);
-            for (std::size_t i = 0; i < argumentCount; ++i) {
+            arguments.insert(arguments.end(),
+                             closureCaptures.begin(), closureCaptures.end());
+            for (std::size_t i = 0; i < sourceArgumentCount; ++i) {
                 arguments.push_back(resolveValue(
                     instruction.operands[i + 1],
                     environment
@@ -2834,10 +3155,6 @@ static RuntimeValue executeCall(
 }
 
 
-// ============================================================
-// Binary numeric helper
-// ============================================================
-
 template <typename Operation>
 static RuntimeValue numericBinary(
     const zplus::ir::Instruction& instruction,
@@ -2848,7 +3165,7 @@ static RuntimeValue numericBinary(
     if (instruction.operands.size() < 2) {
 
         throw std::runtime_error(
-            instruction.opcode +
+            std::string(zplus::ir::opcodeToString(instruction.opcode())) +
             " requires two operands"
         );
     }
@@ -2878,10 +3195,6 @@ static RuntimeValue numericBinary(
 }
 
 
-// ============================================================
-// Execute function
-// ============================================================
-
 static ExecutionResult executeFunction(
     const zplus::ir::Module& module,
     const zplus::ir::Function& function,
@@ -2902,10 +3215,6 @@ static ExecutionResult executeFunction(
     environment.prepareSlots(function.runtimeSlotCount);
     EnvironmentRootScope environmentRoot(environment);
 
-
-    // ========================================================
-    // Bind parameters
-    // ========================================================
 
     for (
         std::size_t i = 0;
@@ -2938,10 +3247,6 @@ static ExecutionResult executeFunction(
         }
     }
 
-
-    // ========================================================
-    // Entry block
-    // ========================================================
 
     const zplus::ir::BasicBlock* block =
         function.entryBlock();
@@ -2977,8 +3282,7 @@ static ExecutionResult executeFunction(
                 deferredEnvironment.parent = &environment;
                 deferredEnvironment.globals = environment.globals;
                 EnvironmentRootScope deferredRoot(deferredEnvironment);
-                zplus::ir::Instruction deferredInstruction;
-                deferredInstruction.opcode = "call";
+                zplus::ir::Instruction deferredInstruction{Opcode::Call};
                 deferredInstruction.operands.emplace_back(
                     deferred.callee, zplus::ir::Value::Kind::Identifier);
                 for (std::size_t i = 0; i < deferred.arguments.size(); ++i) {
@@ -3000,10 +3304,6 @@ static ExecutionResult executeFunction(
     };
 
 
-    // ========================================================
-    // CFG interpreter
-    // ========================================================
-
     while (block) {
 
         if (
@@ -3011,11 +3311,7 @@ static ExecutionResult executeFunction(
             block->instructions.size()
         ) {
 
-            // A properly generated block should end with
-            // br / condbr / ret.
-            //
-            // Falling off the end is treated as function end.
-
+            // Well-formed IR blocks end in a terminator.
             return result;
         }
 
@@ -3026,14 +3322,10 @@ static ExecutionResult executeFunction(
         activeRuntimeLocation = instruction.location;
 
 
-        const std::string& op =
-            instruction.opcode;
+        const Opcode op = instruction.opcode();
 
         try {
 
-        // ====================================================
-        // Empty instruction
-        // ====================================================
 
         if (instruction.isEmpty()) {
 
@@ -3041,7 +3333,11 @@ static ExecutionResult executeFunction(
             continue;
         }
 
-        if (op == "try_push") {
+        if (!zplus::ir::isValidOpcode(op)) {
+            throw std::runtime_error("invalid IR opcode '<invalid>'");
+        }
+
+        if (op == Opcode::TryPush) {
             if (instruction.operands.size() != 2) {
                 throw std::runtime_error(
                     "try_push requires a handler label and error binding");
@@ -3056,7 +3352,7 @@ static ExecutionResult executeFunction(
             continue;
         }
 
-        if (op == "try_pop") {
+        if (op == Opcode::TryPop) {
             if (exceptionHandlers.empty()) {
                 throw std::runtime_error("try_pop has no active handler");
             }
@@ -3065,7 +3361,7 @@ static ExecutionResult executeFunction(
             continue;
         }
 
-        if (op == "throw") {
+        if (op == Opcode::Throw) {
             if (instruction.operands.size() != 1) {
                 throw std::runtime_error("throw requires one error value");
             }
@@ -3084,13 +3380,13 @@ static ExecutionResult executeFunction(
             throw std::runtime_error(std::move(message));
         }
 
-        if (op == "scope_push") {
+        if (op == Opcode::ScopePush) {
             deferScopeMarks.push_back(deferredCalls.size());
             ++ip;
             continue;
         }
 
-        if (op == "scope_pop") {
+        if (op == Opcode::ScopePop) {
             if (deferScopeMarks.empty()) {
                 throw std::runtime_error("scope_pop has no active scope");
             }
@@ -3101,7 +3397,7 @@ static ExecutionResult executeFunction(
             continue;
         }
 
-        if (op == "defer_push") {
+        if (op == Opcode::DeferPush) {
             if (instruction.operands.empty() ||
                 instruction.operands.front().kind !=
                     zplus::ir::Value::Kind::Identifier) {
@@ -3123,11 +3419,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // ALLOC
-        // ====================================================
-
-        if (op == "alloc") {
+        if (op == Opcode::Alloc) {
 
             if (instruction.operands.empty()) {
 
@@ -3167,36 +3459,22 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // FREEZE
-        // ====================================================
+        if (op == Opcode::Freeze) {
 
-        if (op == "freeze") {
+            // Semantic analysis enforces immutability.
+            ++ip;
+            continue;
+        }
 
-            // Const correctness is already checked by
-            // semantic analysis.
+
+        if (op == Opcode::Param) {
 
             ++ip;
             continue;
         }
 
 
-        // ====================================================
-        // PARAM
-        // ====================================================
-
-        if (op == "param") {
-
-            ++ip;
-            continue;
-        }
-
-
-        // ====================================================
-        // MOV
-        // ====================================================
-
-        if (op == "mov") {
+        if (op == Opcode::Move) {
 
             if (instruction.operands.empty()) {
 
@@ -3219,11 +3497,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // STORE
-        // ====================================================
-
-        if (op == "store") {
+        if (op == Opcode::Store) {
 
             if (instruction.operands.size() < 2) {
 
@@ -3242,7 +3516,7 @@ static ExecutionResult executeFunction(
             continue;
         }
 
-        if (op == "array") {
+        if (op == Opcode::Array) {
             std::vector<RuntimeValue> elements;
             elements.reserve(instruction.operands.size());
             for (const auto& operand : instruction.operands) {
@@ -3257,7 +3531,7 @@ static ExecutionResult executeFunction(
             continue;
         }
 
-        if (op == "struct_new") {
+        if (op == Opcode::StructNew) {
             if (instruction.operands.empty()) {
                 throw std::runtime_error("struct_new requires a type name");
             }
@@ -3300,7 +3574,7 @@ static ExecutionResult executeFunction(
             continue;
         }
 
-        if (op == "index") {
+        if (op == Opcode::Index) {
             if (instruction.operands.size() != 2) {
                 throw std::runtime_error("index requires an array and an index");
             }
@@ -3318,7 +3592,7 @@ static ExecutionResult executeFunction(
             continue;
         }
 
-        if (op == "index_store") {
+        if (op == Opcode::IndexStore) {
             if (instruction.operands.size() != 3) {
                 throw std::runtime_error(
                     "index_store requires an array, an index, and a value"
@@ -3338,7 +3612,7 @@ static ExecutionResult executeFunction(
             continue;
         }
 
-        if (op == "member") {
+        if (op == Opcode::Member) {
             if (instruction.operands.size() != 2) {
                 throw std::runtime_error("member requires an object and member name");
             }
@@ -3377,7 +3651,7 @@ static ExecutionResult executeFunction(
             continue;
         }
 
-        if (op == "member_store") {
+        if (op == Opcode::MemberStore) {
             if (instruction.operands.size() != 3) {
                 throw std::runtime_error(
                     "member_store requires an object, member name, and value");
@@ -3416,11 +3690,8 @@ static ExecutionResult executeFunction(
             continue;
         }
 
-        // ====================================================
-        // LOAD
-        // ====================================================
 
-        if (op == "load") {
+        if (op == Opcode::Load) {
 
             if (instruction.operands.empty()) {
 
@@ -3443,11 +3714,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // ADD
-        // ====================================================
-
-        if (op == "add") {
+        if (op == Opcode::Add) {
 
             if (instruction.operands.size() < 2) {
 
@@ -3498,11 +3765,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // SUB
-        // ====================================================
-
-        if (op == "sub") {
+        if (op == Opcode::Sub) {
 
             storeResult(
                 instruction,
@@ -3525,11 +3788,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // MUL
-        // ====================================================
-
-        if (op == "mul") {
+        if (op == Opcode::Mul) {
 
             storeResult(
                 instruction,
@@ -3552,11 +3811,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // DIV
-        // ====================================================
-
-        if (op == "div") {
+        if (op == Opcode::Div) {
 
             const RuntimeValue value =
                 numericBinary(
@@ -3581,11 +3836,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // MOD
-        // ====================================================
-
-        if (op == "mod") {
+        if (op == Opcode::Mod) {
 
             const RuntimeValue value =
                 numericBinary(
@@ -3621,23 +3872,19 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // CMP
-        // ====================================================
-
         if (
-            op == "cmp_eq" ||
-            op == "cmp_ne" ||
-            op == "cmp_lt" ||
-            op == "cmp_le" ||
-            op == "cmp_gt" ||
-            op == "cmp_ge"
+            op == Opcode::CmpEq ||
+            op == Opcode::CmpNe ||
+            op == Opcode::CmpLt ||
+            op == Opcode::CmpLe ||
+            op == Opcode::CmpGt ||
+            op == Opcode::CmpGe
         ) {
 
             if (instruction.operands.size() < 2) {
 
                 throw std::runtime_error(
-                    op +
+                    std::string(zplus::ir::opcodeToString(op)) +
                     " requires two operands"
                 );
             }
@@ -3671,33 +3918,33 @@ static ExecutionResult executeFunction(
                     toNumber(right);
 
 
-                if (op == "cmp_eq")
+                if (op == Opcode::CmpEq)
                     comparison = l == r;
 
-                else if (op == "cmp_ne")
+                else if (op == Opcode::CmpNe)
                     comparison = l != r;
 
-                else if (op == "cmp_lt")
+                else if (op == Opcode::CmpLt)
                     comparison = l < r;
 
-                else if (op == "cmp_le")
+                else if (op == Opcode::CmpLe)
                     comparison = l <= r;
 
-                else if (op == "cmp_gt")
+                else if (op == Opcode::CmpGt)
                     comparison = l > r;
 
                 else
                     comparison = l >= r;
 
             } else if (isStruct(left) || isStruct(right)) {
-                if (op != "cmp_eq" && op != "cmp_ne") {
+                if (op != Opcode::CmpEq && op != Opcode::CmpNe) {
                     throw std::runtime_error(
                         "relational comparison is not supported for structs");
                 }
                 const bool sameObject = isStruct(left) && isStruct(right) &&
                     std::get<RuntimeStructPtr>(left) ==
                         std::get<RuntimeStructPtr>(right);
-                comparison = op == "cmp_eq" ? sameObject : !sameObject;
+                comparison = op == Opcode::CmpEq ? sameObject : !sameObject;
             } else {
                 const std::string l =
                     valueToString(left);
@@ -3706,19 +3953,19 @@ static ExecutionResult executeFunction(
                     valueToString(right);
 
 
-                if (op == "cmp_eq")
+                if (op == Opcode::CmpEq)
                     comparison = l == r;
 
-                else if (op == "cmp_ne")
+                else if (op == Opcode::CmpNe)
                     comparison = l != r;
 
-                else if (op == "cmp_lt")
+                else if (op == Opcode::CmpLt)
                     comparison = l < r;
 
-                else if (op == "cmp_le")
+                else if (op == Opcode::CmpLe)
                     comparison = l <= r;
 
-                else if (op == "cmp_gt")
+                else if (op == Opcode::CmpGt)
                     comparison = l > r;
 
                 else
@@ -3737,11 +3984,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // AND
-        // ====================================================
-
-        if (op == "and") {
+        if (op == Opcode::And) {
 
             const RuntimeValue left =
                 resolveValue(
@@ -3767,11 +4010,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // OR
-        // ====================================================
-
-        if (op == "or") {
+        if (op == Opcode::Or) {
 
             const RuntimeValue left =
                 resolveValue(
@@ -3797,16 +4036,12 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // BITWISE
-        // ====================================================
-
         if (
-            op == "bitand" ||
-            op == "bitor" ||
-            op == "bitxor" ||
-            op == "shl" ||
-            op == "shr"
+            op == Opcode::BitAnd ||
+            op == Opcode::BitOr ||
+            op == Opcode::BitXor ||
+            op == Opcode::ShiftLeft ||
+            op == Opcode::ShiftRight
         ) {
 
             storeResult(
@@ -3825,11 +4060,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // POS
-        // ====================================================
-
-        if (op == "pos") {
+        if (op == Opcode::Pos) {
 
             storeResult(
                 instruction,
@@ -3847,11 +4078,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // NEG
-        // ====================================================
-
-        if (op == "neg") {
+        if (op == Opcode::Neg) {
 
             storeResult(
                 instruction,
@@ -3869,11 +4096,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // NOT
-        // ====================================================
-
-        if (op == "not") {
+        if (op == Opcode::Not) {
 
             storeResult(
                 instruction,
@@ -3891,11 +4114,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // BIT NOT
-        // ====================================================
-
-        if (op == "bitnot") {
+        if (op == Opcode::BitNot) {
 
             const std::int64_t value = toBitwiseInteger(resolveValue(
                 instruction.operands.at(0), environment));
@@ -3911,11 +4130,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // DEC
-        // ====================================================
-
-        if (op == "dec") {
+        if (op == Opcode::Dec) {
 
             if (instruction.operands.empty()) {
 
@@ -3937,13 +4152,9 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // PRE/POST INC
-        // ====================================================
-
         if (
-            op == "pre_inc" ||
-            op == "post_inc"
+            op == Opcode::PreInc ||
+            op == Opcode::PostInc
         ) {
 
             const double oldValue =
@@ -3962,7 +4173,7 @@ static ExecutionResult executeFunction(
 
             storeResult(
                 instruction,
-                op == "pre_inc"
+                op == Opcode::PreInc
                     ? RuntimeValue{newValue}
                     : RuntimeValue{oldValue},
                 environment
@@ -3973,13 +4184,9 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // PRE/POST DEC
-        // ====================================================
-
         if (
-            op == "pre_dec" ||
-            op == "post_dec"
+            op == Opcode::PreDec ||
+            op == Opcode::PostDec
         ) {
 
             const double oldValue =
@@ -3998,7 +4205,7 @@ static ExecutionResult executeFunction(
 
             storeResult(
                 instruction,
-                op == "pre_dec"
+                op == Opcode::PreDec
                     ? RuntimeValue{newValue}
                     : RuntimeValue{oldValue},
                 environment
@@ -4009,22 +4216,18 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // Compound assignments
-        // ====================================================
-
         if (
-            op == "add_assign" ||
-            op == "sub_assign" ||
-            op == "mul_assign" ||
-            op == "div_assign" ||
-            op == "mod_assign"
+            op == Opcode::AddAssign ||
+            op == Opcode::SubAssign ||
+            op == Opcode::MulAssign ||
+            op == Opcode::DivAssign ||
+            op == Opcode::ModAssign
         ) {
 
             if (instruction.operands.size() < 2) {
 
                 throw std::runtime_error(
-                    op +
+                    std::string(zplus::ir::opcodeToString(op)) +
                     " requires target and value"
                 );
             }
@@ -4046,7 +4249,7 @@ static ExecutionResult executeFunction(
             RuntimeValue newValue;
 
 
-            if (op == "add_assign") {
+            if (op == Opcode::AddAssign) {
 
                 if (
                     isString(left) ||
@@ -4065,19 +4268,19 @@ static ExecutionResult executeFunction(
                         toNumber(right);
                 }
 
-            } else if (op == "sub_assign") {
+            } else if (op == Opcode::SubAssign) {
 
                 newValue =
                     toNumber(left) -
                     toNumber(right);
 
-            } else if (op == "mul_assign") {
+            } else if (op == Opcode::MulAssign) {
 
                 newValue =
                     toNumber(left) *
                     toNumber(right);
 
-            } else if (op == "div_assign") {
+            } else if (op == Opcode::DivAssign) {
 
                 const double divisor =
                     toNumber(right);
@@ -4113,16 +4316,12 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // Bitwise compound assignments
-        // ====================================================
-
         if (
-            op == "and_assign" ||
-            op == "or_assign" ||
-            op == "xor_assign" ||
-            op == "shl_assign" ||
-            op == "shr_assign"
+            op == Opcode::AndAssign ||
+            op == Opcode::OrAssign ||
+            op == Opcode::XorAssign ||
+            op == Opcode::ShiftLeftAssign ||
+            op == Opcode::ShiftRightAssign
         ) {
 
             storeVariable(
@@ -4141,11 +4340,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // CALL
-        // ====================================================
-
-        if (op == "call") {
+        if (op == Opcode::Call) {
 
             RuntimeValue callResult =
                 executeCall(
@@ -4165,11 +4360,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // SELECT
-        // ====================================================
-
-        if (op == "select") {
+        if (op == Opcode::Select) {
 
             if (instruction.operands.size() < 3) {
 
@@ -4204,11 +4395,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // BR
-        // ====================================================
-
-        if (op == "br") {
+        if (op == Opcode::Branch) {
 
             if (instruction.operands.empty()) {
 
@@ -4249,11 +4436,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // CONDBR
-        // ====================================================
-
-        if (op == "condbr") {
+        if (op == Opcode::ConditionalBranch) {
 
             if (instruction.operands.size() < 3) {
 
@@ -4305,11 +4488,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // SWITCH
-        // ====================================================
-
-        if (op == "switch") {
+        if (op == Opcode::Switch) {
 
             if (instruction.operands.size() < 2) {
 
@@ -4405,11 +4584,7 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        // RET
-        // ====================================================
-
-        if (op == "ret") {
+        if (op == Opcode::Ret) {
 
             runDeferredTo(0);
             deferScopeMarks.clear();
@@ -4432,22 +4607,17 @@ static ExecutionResult executeFunction(
         }
 
 
-        // ====================================================
-        if (op == "member_ptr") {
+        if (op == Opcode::MemberPointer) {
 
             throw std::runtime_error(
                 "runtime does not support IR opcode '" +
-                op +
+                std::string(zplus::ir::opcodeToString(op)) +
                 "' yet"
             );
         }
 
 
-        // ====================================================
-        // IS
-        // ====================================================
-
-        if (op == "is") {
+        if (op == Opcode::Is) {
             if (instruction.operands.size() != 2) {
                 throw std::runtime_error("'is' requires a value and a type name");
             }
@@ -4470,14 +4640,43 @@ static ExecutionResult executeFunction(
             continue;
         }
 
+        if (op == Opcode::ClosureCreate) {
+            if (instruction.operands.empty()) {
+                throw std::runtime_error("closure_create requires a function name");
+            }
+            std::vector<RuntimeValue> captures;
+            captures.reserve(instruction.operands.size() - 1);
+            for (std::size_t index = 1;
+                 index < instruction.operands.size(); ++index) {
+                captures.push_back(
+                    resolveValue(instruction.operands[index], environment));
+            }
+            RuntimeClosurePtr closure = managedHeap().makeClosure(
+                instruction.operands.front().name,
+                captures);
+            storeResult(instruction, closure, environment);
+            ++ip;
+            continue;
+        }
 
-        // ====================================================
-        // Unknown opcode
-        // ====================================================
+        if (op == Opcode::FunctionRef) {
+            if (instruction.operands.empty()) {
+                throw std::runtime_error("function_ref requires a function name");
+            }
+            const std::string& name = instruction.operands.front().name;
+            storeResult(
+                instruction,
+                managedHeap().makeFunction(name),
+                environment
+            );
+            ++ip;
+            continue;
+        }
+
 
         throw std::runtime_error(
             "unknown IR opcode '" +
-            op +
+            std::string(zplus::ir::opcodeToString(op)) +
             "'"
         );
         } catch (const std::exception&) {
@@ -4551,10 +4750,6 @@ static ExecutionResult executeFunction(
 }
 
 
-// ============================================================
-// Execute module
-// ============================================================
-
 int Runtime::execute(
     const zplus::ir::Module& module,
     const std::vector<std::string>& arguments
@@ -4626,42 +4821,15 @@ int Runtime::execute(
 }
 
 
-// ============================================================
-// Runtime initialization
-// ============================================================
-
 void Runtime::initialize() {
-    // No global runtime state currently requires initialization.
 }
 
-
-// ============================================================
-// Module execution wrapper
-// ============================================================
 
 int execute(const zplus::ir::Module& module) {
     Runtime runtime;
     return runtime.execute(module);
 }
 
-// ============================================================
-// Execute textual bytecode
-// ============================================================
-//
-// This is intentionally simple.
-//
-// The primary runtime path is Module -> Function -> BasicBlock.
-// This helper exists mainly for compatibility/testing.
-//
-// Format:
-//
-//     block entry
-//     alloc x
-//     ...
-//     block loop
-//     ...
-//
-// ============================================================
 
 int executeBytecode(
     const std::string& bytecode
@@ -4716,10 +4884,6 @@ int executeBytecode(
         }
 
 
-        // ----------------------------------------------------
-        // Block declaration
-        // ----------------------------------------------------
-
         if (first == "block") {
 
             std::string label;
@@ -4745,10 +4909,6 @@ int executeBytecode(
         }
 
 
-        // ----------------------------------------------------
-        // Automatic entry block
-        // ----------------------------------------------------
-
         if (!currentBlock) {
 
             currentBlock =
@@ -4758,14 +4918,11 @@ int executeBytecode(
         }
 
 
-        // ----------------------------------------------------
-        // Instruction
-        // ----------------------------------------------------
-
-        zplus::ir::Instruction instruction;
-
-        instruction.opcode =
-            first;
+        const auto opcode = zplus::ir::opcodeFromString(first);
+        if (!opcode) {
+            throw std::runtime_error("unknown IR opcode '" + first + "'");
+        }
+        zplus::ir::Instruction instruction{*opcode};
 
 
         std::string token;

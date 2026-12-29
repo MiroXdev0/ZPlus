@@ -1,0 +1,27 @@
+// Binary payloads are represented as even-length hexadecimal strings so that
+// arbitrary bytes, including NUL, remain safe across the native string ABI.
+start {
+pub fn length(hex: string): number { return __zdata_binary_length(hex) } end fn
+pub fn readInteger(hex: string, offset: number, width: number, littleEndian: boolean, signed: boolean): number {
+    return __zdata_binary_readInteger(hex, offset, width, littleEndian, signed)
+} end fn
+pub fn writeInteger(hex: string, offset: number, width: number, value: number, littleEndian: boolean): string {
+    return __zdata_binary_writeInteger(hex, offset, width, value, littleEndian)
+} end fn
+pub fn slice(hex: string, offset: number, byteLength: number): string { return __zdata_binary_slice(hex, offset, byteLength) } end fn
+pub fn append(leftHex: string, rightHex: string): string { return __zdata_binary_append(leftHex, rightHex) } end fn
+pub fn insert(hex: string, offset: number, insertedHex: string): string { return __zdata_binary_insert(hex, offset, insertedHex) } end fn
+pub fn remove(hex: string, offset: number, byteLength: number): string { return __zdata_binary_remove(hex, offset, byteLength) } end fn
+pub fn copy(hex: string): string { return __zdata_binary_copy(hex) } end fn
+pub fn compare(leftHex: string, rightHex: string): number { return __zdata_binary_compare(leftHex, rightHex) } end fn
+pub fn toHex(hex: string): string { return __zdata_binary_toHex(hex) } end fn
+pub fn fromHex(text: string): string { return __zdata_binary_fromHex(text) } end fn
+pub fn toBase64(hex: string): string { return __zdata_binary_toBase64(hex) } end fn
+pub fn fromBase64(text: string): string { return __zdata_binary_fromBase64(text) } end fn
+pub fn readFloat(hex: string, offset: number, width: number, littleEndian: boolean): number {
+    return __zdata_binary_readFloat(hex, offset, width, littleEndian)
+} end fn
+pub fn writeFloat(hex: string, offset: number, width: number, value: number, littleEndian: boolean): string {
+    return __zdata_binary_writeFloat(hex, offset, width, value, littleEndian)
+} end fn
+} stop

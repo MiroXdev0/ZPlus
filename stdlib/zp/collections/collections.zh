@@ -78,9 +78,10 @@ pub class Stack<T> {
 
 pub class Queue<T> {
     items: T[]
+    head: number = 0
 
     fn size() -> number {
-        return length(this.items)
+        return length(this.items) - this.head
     } end fn
 
     fn enqueue(value: T) {
@@ -88,7 +89,30 @@ pub class Queue<T> {
     } end fn
 
     fn dequeue() -> T {
-        return remove(this.items, 0)
+        let remaining: number = this.size()
+        if remaining <= 0 {
+            throw "cannot dequeue from empty Queue"
+        } end if
+
+        let value: T = this.items[this.head]
+        this.head = this.head + 1
+
+        // Keep the consumed prefix bounded while making the common dequeue
+        // path constant-time. Compaction happens only after enough entries
+        // have been consumed and at least half the storage is dead.
+        if this.head >= 16 and this.head * 2 >= length(this.items) {
+            let oldLength: number = length(this.items)
+            for index in this.head..oldLength {
+                this.items[index - this.head] = this.items[index]
+            } end for
+            let liveCount: number = oldLength - this.head
+            while length(this.items) > liveCount {
+                pop(this.items)
+            } end while
+            this.head = 0
+        } end if
+
+        return value
     } end fn
 } end class
 

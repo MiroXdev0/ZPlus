@@ -1,0 +1,5 @@
+use zp.string as text
+
+start {
+    text.base64Decode("ab$=")
+} stop

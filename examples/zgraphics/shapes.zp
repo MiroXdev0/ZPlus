@@ -10,6 +10,7 @@ start {
     graphics.rectangle(app, 270, 140, 180, 110, "#FBBF24", false, 5)
     graphics.circle(app, 570, 190, 60, "#60A5FA", true, 2)
     graphics.circle(app, 570, 360, 60, "#F472B6", false, 5)
+    graphics.ellipse(app, 350, 360, 92, 42, "#22D3EE", false, 4)
     graphics.text(app, "Filled rectangle", 50, 275, "#D1D5DB", 16)
     graphics.text(app, "Outlined rectangle", 270, 275, "#D1D5DB", 16)
     graphics.text(app, "Filled circle", 505, 275, "#D1D5DB", 16)

@@ -1,0 +1,5 @@
+use zp.math as math
+
+start {
+    math.inverseLerp(4, 4, 10)
+} stop

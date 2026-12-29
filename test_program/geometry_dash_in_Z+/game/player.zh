@@ -1,0 +1,18 @@
+use zp.graphics
+
+start {
+    pub fn draw(window: number, x: number, y: number) {
+        graphics.rectangle(window, x, y, 34, 34, "#35D7FF", true, 1)
+        graphics.rectangle(window, x, y, 34, 34, "#E8FBFF", false, 3)
+        graphics.rectangle(window, x + 8, y + 8, 6, 6, "#07111F", true, 1)
+        graphics.rectangle(window, x + 21, y + 8, 6, 6, "#07111F", true, 1)
+        graphics.line(window, x + 9, y + 25, x + 25, y + 25, "#07111F", 3)
+    } end fn
+    pub fn hitSpike(playerX: number, playerY: number, spikeX: number, groundY: number): bool {
+        return graphics.rectanglesIntersect(playerX + 5, playerY + 5, 24, 27, spikeX + 9, groundY - 30, 20, 30)
+    } end fn
+
+    pub fn hitBlock(playerX: number, playerY: number, blockX: number, groundY: number): bool {
+        return graphics.rectanglesIntersect(playerX + 3, playerY + 3, 28, 30, blockX, groundY - 46, 40, 46)
+    } end fn
+} stop

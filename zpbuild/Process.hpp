@@ -13,7 +13,8 @@ struct ProcessResult {
 
 ProcessResult runProcess(
     const std::vector<std::string>& arguments,
-    const std::filesystem::path& workingDirectory
+    const std::filesystem::path& workingDirectory,
+    bool mergeStandardError = true
 );
 
 std::filesystem::path findExecutable(const std::string& name);

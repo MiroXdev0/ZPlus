@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AST.hpp"
+#include "../Diagnostic.hpp"
 #include "../lexer/Token.hpp"
 
 #include <cstddef>
@@ -11,52 +12,28 @@
 
 namespace zplus::parser {
 
-// ============================================================
-// Parse error
-// ============================================================
-
-struct ParseError {
-
-    std::string message;
-
-    int line = 1;
-
-    int column = 1;
-
-    std::string sourceFile;
-};
-
-
-// ============================================================
-// Parser
-// ============================================================
-
 class Parser {
 
 public:
 
-    // --------------------------------------------------------
-    // Constructor
-    // --------------------------------------------------------
 
     explicit Parser(
         std::vector<zplus::Token> tokens
     );
 
-    // --------------------------------------------------------
-    // Parse complete source
-    // --------------------------------------------------------
 
     std::unique_ptr<zplus::ast::Program>
     parse();
 
-    // --------------------------------------------------------
-    // Errors
-    // --------------------------------------------------------
 
-    const std::vector<ParseError>&
+    const std::vector<zplus::Diagnostic>&
     errors() const {
         return errors_;
+    }
+
+    const std::vector<zplus::Diagnostic>&
+    warnings() const {
+        return warnings_;
     }
 
 private:
@@ -66,9 +43,6 @@ private:
         Braced
     };
 
-    // ========================================================
-    // Token navigation
-    // ========================================================
 
     bool isAtEnd() const;
 
@@ -104,9 +78,6 @@ private:
     const zplus::Token&
     advance();
 
-    // ========================================================
-    // Token consumption
-    // ========================================================
 
     const zplus::Token&
     consume(
@@ -114,9 +85,6 @@ private:
         const std::string& message
     );
 
-    // ========================================================
-    // Errors
-    // ========================================================
 
     void error(
         const std::string& message
@@ -127,9 +95,11 @@ private:
         const std::string& message
     );
 
-    // ========================================================
-    // Newlines
-    // ========================================================
+    void warning(
+        const zplus::Token& token,
+        const std::string& message
+    );
+
 
     void skipNewlines();
 
@@ -139,16 +109,10 @@ private:
 
     void consumeOptionalSemicolon();
 
-    // ========================================================
-    // Program
-    // ========================================================
 
     std::unique_ptr<zplus::ast::Program>
     parseProgram();
 
-    // ========================================================
-    // Statements
-    // ========================================================
 
     std::unique_ptr<zplus::ast::Statement>
     parseStatement();
@@ -182,9 +146,6 @@ private:
     std::unique_ptr<zplus::ast::Statement>
     parseContinueStatement();
 
-    // ========================================================
-    // Program / blocks
-    // ========================================================
 
     std::unique_ptr<zplus::ast::Statement>
     parseStartBlock();
@@ -222,9 +183,6 @@ private:
         const zplus::Token& opening
     );
 
-    // ========================================================
-    // Control flow
-    // ========================================================
 
     std::unique_ptr<zplus::ast::Statement>
     parseIfStatement();
@@ -244,21 +202,18 @@ private:
     std::unique_ptr<zplus::ast::Statement>
     parseCase();
 
-    // ========================================================
-    // Functions
-    // ========================================================
 
     std::unique_ptr<zplus::ast::Statement>
     parseFunction();
+
+    std::unique_ptr<zplus::ast::LambdaExpression>
+    parseLambda();
 
     std::vector<
         std::unique_ptr<zplus::ast::Parameter>
     >
     parseParameters();
 
-    // ========================================================
-    // Structures
-    // ========================================================
 
     std::unique_ptr<zplus::ast::Statement>
     parseStruct();
@@ -269,9 +224,6 @@ private:
     std::unique_ptr<zplus::ast::Statement>
     parseEnum();
 
-    // ========================================================
-    // Modules / namespaces
-    // ========================================================
 
     std::unique_ptr<zplus::ast::Statement>
     parseNamespace();
@@ -288,16 +240,10 @@ private:
     std::unique_ptr<zplus::ast::Statement>
     parseExport();
 
-    // ========================================================
-    // Conditions
-    // ========================================================
 
     std::unique_ptr<zplus::ast::Expression>
     parseCondition();
 
-    // ========================================================
-    // Expressions
-    // ========================================================
 
     std::unique_ptr<zplus::ast::Expression>
     parseExpression();
@@ -347,9 +293,6 @@ private:
     std::unique_ptr<zplus::ast::Expression>
     parsePrimary();
 
-    // ========================================================
-    // Postfix expressions
-    // ========================================================
 
     std::unique_ptr<zplus::ast::Expression>
     parseCall(
@@ -366,18 +309,12 @@ private:
         std::unique_ptr<zplus::ast::Expression> object
     );
 
-    // ========================================================
-    // Function arguments
-    // ========================================================
 
     std::vector<
         std::unique_ptr<zplus::ast::Expression>
     >
     parseArguments();
 
-    // ========================================================
-    // Types
-    // ========================================================
 
     std::unique_ptr<zplus::ast::Type>
     parseType();
@@ -398,9 +335,6 @@ private:
         zplus::TokenType type
     ) const;
 
-    // ========================================================
-    // Parser helpers
-    // ========================================================
 
     bool isStatementStart() const;
 
@@ -421,9 +355,6 @@ private:
 
 private:
 
-    // ========================================================
-    // Token stream
-    // ========================================================
 
     std::vector<zplus::Token> tokens_;
 
@@ -431,11 +362,9 @@ private:
     std::size_t syntheticNameCounter_ = 0;
     std::vector<BlockSyntax> blockSyntaxStack_;
 
-    // ========================================================
-    // Parser errors
-    // ========================================================
 
-    std::vector<ParseError> errors_;
+    std::vector<zplus::Diagnostic> errors_;
+    std::vector<zplus::Diagnostic> warnings_;
 };
 
 } // namespace zplus::parser

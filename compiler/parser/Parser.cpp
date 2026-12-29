@@ -12,9 +12,6 @@ using zplus::TokenType;
 
 namespace {
 
-// ============================================================
-// Helpers
-// ============================================================
 
 template <typename T>
 void setLocation(
@@ -85,9 +82,6 @@ std::string describeToken(const Token& token) {
 
 } // namespace
 
-// ============================================================
-// Constructor
-// ============================================================
 
 Parser::Parser(
     std::vector<Token> tokens
@@ -106,9 +100,6 @@ Parser::Parser(
     }
 }
 
-// ============================================================
-// Token navigation
-// ============================================================
 
 bool Parser::isAtEnd() const {
     return current().type == TokenType::EndOfFile;
@@ -194,9 +185,6 @@ const Token& Parser::advance() {
     return previous();
 }
 
-// ============================================================
-// Errors
-// ============================================================
 
 void Parser::error(
     const std::string& message
@@ -214,20 +202,44 @@ void Parser::errorAt(
 ) {
 
     if (!errors_.empty()) {
-        const ParseError& previousError = errors_.back();
-        if (previousError.line == token.line &&
-            previousError.column == token.column &&
+        const zplus::Diagnostic& previousError = errors_.back();
+        if (previousError.line == static_cast<std::size_t>(token.line) &&
+            previousError.column == static_cast<std::size_t>(token.column) &&
             previousError.sourceFile == token.sourceFile) {
             return;
         }
     }
 
-    errors_.push_back({
+    errors_.emplace_back(
         message,
-        token.line,
-        token.column,
-        token.sourceFile
-    });
+        token.sourceFile,
+        static_cast<std::size_t>(token.line),
+        static_cast<std::size_t>(token.column),
+        "E1001",
+        zplus::DiagnosticCategory::Syntax
+    );
+}
+
+void Parser::warning(
+    const Token& token,
+    const std::string& message
+) {
+    if (!warnings_.empty()) {
+        const zplus::Diagnostic& previousWarning = warnings_.back();
+        if (previousWarning.line == static_cast<std::size_t>(token.line) &&
+            previousWarning.column == static_cast<std::size_t>(token.column) &&
+            previousWarning.sourceFile == token.sourceFile) {
+            return;
+        }
+    }
+    warnings_.emplace_back(
+        message,
+        token.sourceFile,
+        static_cast<std::size_t>(token.line),
+        static_cast<std::size_t>(token.column),
+        "W1001",
+        zplus::DiagnosticCategory::Syntax
+    );
 }
 
 const Token& Parser::consume(
@@ -243,9 +255,6 @@ const Token& Parser::consume(
     return current();
 }
 
-// ============================================================
-// Newlines
-// ============================================================
 
 void Parser::skipNewlines() {
 
@@ -272,18 +281,12 @@ void Parser::consumeOptionalSemicolon() {
     match(TokenType::Semicolon);
 }
 
-// ============================================================
-// Main parse
-// ============================================================
 
 std::unique_ptr<zplus::ast::Program>
 Parser::parse() {
     return parseProgram();
 }
 
-// ============================================================
-// Program
-// ============================================================
 
 std::unique_ptr<zplus::ast::Program>
 Parser::parseProgram() {
@@ -541,9 +544,6 @@ Parser::parseProgram() {
     return program;
 }
 
-// ============================================================
-// Statements
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseStatement() {
@@ -656,9 +656,6 @@ Parser::parseStatement() {
     }
 }
 
-// ============================================================
-// Declarations
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseDeclaration() {
@@ -668,17 +665,6 @@ Parser::parseDeclaration() {
     );
 }
 
-// ============================================================
-// Variable declaration
-// ============================================================
-//
-// let x
-// let x = 10
-// let x: number
-// let x: number = 10
-//
-// const x = 10
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseVariable(
@@ -715,9 +701,6 @@ Parser::parseVariable(
 
     advance();
 
-    // --------------------------------------------------------
-    // Optional type
-    // --------------------------------------------------------
 
     if (match(TokenType::Colon)) {
 
@@ -728,11 +711,11 @@ Parser::parseVariable(
             declaration->type != nullptr;
     }
 
-    // --------------------------------------------------------
-    // Optional initializer
-    // --------------------------------------------------------
 
     if (match(TokenType::Equal)) {
+
+        while (match(TokenType::Newline)) {
+        }
 
         declaration->initializer =
             parseExpression();
@@ -759,14 +742,6 @@ Parser::parseVariable(
     return declaration;
 }
 
-// ============================================================
-// Start
-// ============================================================
-//
-// start:
-//     ...
-// stop
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseStartBlock() {
@@ -816,20 +791,6 @@ Parser::parseStartBlock() {
     return statement;
 }
 
-// ============================================================
-// If
-// ============================================================
-//
-// if x > 10:
-//     ...
-// end
-//
-// if (x > 10):
-//     ...
-// else:
-//     ...
-// end
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseIfStatement() {
@@ -911,9 +872,6 @@ Parser::parseIfStatement() {
     return statement;
 }
 
-// ============================================================
-// While
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseWhileStatement() {
@@ -958,14 +916,6 @@ Parser::parseWhileStatement() {
     return statement;
 }
 
-// ============================================================
-// Repeat
-// ============================================================
-//
-// repeat (10):
-//     ...
-// end
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseRepeatStatement() {
@@ -1020,9 +970,6 @@ Parser::parseRepeatStatement() {
     return statement;
 }
 
-// ============================================================
-// While / For condition helper
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parseCondition() {
@@ -1043,14 +990,6 @@ Parser::parseCondition() {
     return parseExpression();
 }
 
-// ============================================================
-// For
-// ============================================================
-//
-// for (let i = 0; i < 10; i++):
-//     ...
-// end
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseForStatement() {
@@ -1212,9 +1151,6 @@ Parser::parseForStatement() {
         "expected '(' after 'for'"
     );
 
-    // --------------------------------------------------------
-    // Initializer
-    // --------------------------------------------------------
 
     if (!check(TokenType::Semicolon)) {
 
@@ -1311,9 +1247,6 @@ Parser::parseForStatement() {
         "expected ';' after for initializer"
     );
 
-    // --------------------------------------------------------
-    // Condition
-    // --------------------------------------------------------
 
     if (!check(TokenType::Semicolon)) {
 
@@ -1330,9 +1263,6 @@ Parser::parseForStatement() {
         "expected ';' after for condition"
     );
 
-    // --------------------------------------------------------
-    // Increment
-    // --------------------------------------------------------
 
     if (!check(TokenType::RightParen)) {
 
@@ -1366,14 +1296,6 @@ Parser::parseForStatement() {
     return statement;
 }
 
-// ============================================================
-// Function
-// ============================================================
-//
-// fn add(a: number, b: number) -> number:
-//     return a + b
-// end
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseFunction() {
@@ -1414,14 +1336,11 @@ Parser::parseFunction() {
     function->parameters =
         parseParameters();
 
-    // --------------------------------------------------------
-    // Return type
-    //
-    // -> number
-    // --------------------------------------------------------
 
     bool hasColonReturnType = false;
     if (match(TokenType::Arrow)) {
+        warning(previous(),
+            "legacy '-> returnType' syntax is deprecated; use ': returnType'");
 
         function->returnType =
             parseType();
@@ -1435,7 +1354,8 @@ Parser::parseFunction() {
                 peek(1).type == TokenType::CharacterType ||
                 peek(1).type == TokenType::BooleanType ||
                 peek(1).type == TokenType::VoidType ||
-                peek(1).type == TokenType::Identifier)) {
+                peek(1).type == TokenType::Identifier ||
+                peek(1).type == TokenType::Fn)) {
         advance();
         function->returnType = parseType();
         if (!function->returnType) return nullptr;
@@ -1462,9 +1382,6 @@ Parser::parseFunction() {
     return function;
 }
 
-// ============================================================
-// Parameters
-// ============================================================
 
 std::vector<
     std::unique_ptr<zplus::ast::Parameter>
@@ -1515,7 +1432,6 @@ Parser::parseParameters() {
 
         advance();
 
-        // Optional parameter type
 
         if (match(TokenType::Colon)) {
 
@@ -1527,7 +1443,6 @@ Parser::parseParameters() {
             }
         }
 
-        // Optional default value
 
         if (match(TokenType::Equal)) {
 
@@ -1565,9 +1480,6 @@ Parser::parseParameters() {
     return parameters;
 }
 
-// ============================================================
-// Return
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseReturnStatement() {
@@ -1707,9 +1619,6 @@ Parser::parseDeferStatement() {
     return statement;
 }
 
-// ============================================================
-// Break
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseBreakStatement() {
@@ -1739,9 +1648,6 @@ Parser::parseBreakStatement() {
     return statement;
 }
 
-// ============================================================
-// Continue
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseContinueStatement() {
@@ -1771,9 +1677,6 @@ Parser::parseContinueStatement() {
     return statement;
 }
 
-// ============================================================
-// Expression statement
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseExpressionStatement() {
@@ -1810,9 +1713,6 @@ Parser::parseExpressionStatement() {
     return statement;
 }
 
-// ============================================================
-// Blocks
-// ============================================================
 
 std::vector<
     std::unique_ptr<zplus::ast::Statement>
@@ -1894,6 +1794,10 @@ void Parser::validateBlockSyntax(
     BlockSyntax syntax,
     const Token& opening
 ) {
+    if (syntax == BlockSyntax::Legacy) {
+        warning(opening,
+            "legacy colon-based block syntax is deprecated; use braces and block terminators");
+    }
     if (blockSyntaxStack_.empty() || blockSyntaxStack_.back() == syntax) {
         return;
     }
@@ -1996,9 +1900,6 @@ void Parser::consumeExplicitTerminator(
         "; found " + describeToken(current()));
 }
 
-// ============================================================
-// Expressions
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parseExpression() {
@@ -2006,9 +1907,6 @@ Parser::parseExpression() {
     return parseAssignment();
 }
 
-// ============================================================
-// Assignment
-// ============================================================
 
 bool Parser::isAssignmentOperator(
     TokenType type
@@ -2065,7 +1963,7 @@ Parser::parseAssignment() {
         return nullptr;
     }
 
-    // Only identifiers, members and indexes are assignable.
+    // Assignment targets are limited to identifiers, members, and indexes.
     if (
         !zplus::ast::isIdentifier(
             left.get()
@@ -2108,12 +2006,6 @@ Parser::parseAssignment() {
     return assignment;
 }
 
-// ============================================================
-// Conditional
-// ============================================================
-//
-// condition ? value1 : value2
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parseConditional() {
@@ -2173,9 +2065,6 @@ Parser::parseConditional() {
     return expression;
 }
 
-// ============================================================
-// Logical OR
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parseLogicalOr() {
@@ -2228,9 +2117,6 @@ Parser::parseLogicalOr() {
     return expression;
 }
 
-// ============================================================
-// Logical AND
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parseLogicalAnd() {
@@ -2283,9 +2169,6 @@ Parser::parseLogicalAnd() {
     return expression;
 }
 
-// ============================================================
-// Bitwise OR
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parseBitwiseOr() {
@@ -2335,9 +2218,6 @@ Parser::parseBitwiseOr() {
     return expression;
 }
 
-// ============================================================
-// Bitwise XOR
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parseBitwiseXor() {
@@ -2387,9 +2267,6 @@ Parser::parseBitwiseXor() {
     return expression;
 }
 
-// ============================================================
-// Bitwise AND
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parseBitwiseAnd() {
@@ -2439,9 +2316,6 @@ Parser::parseBitwiseAnd() {
     return expression;
 }
 
-// ============================================================
-// Equality
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parseEquality() {
@@ -2494,9 +2368,6 @@ Parser::parseEquality() {
     return expression;
 }
 
-// ============================================================
-// Comparison
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parseComparison() {
@@ -2552,9 +2423,6 @@ Parser::parseComparison() {
     return expression;
 }
 
-// ============================================================
-// Shift
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parseShift() {
@@ -2607,9 +2475,6 @@ Parser::parseShift() {
     return expression;
 }
 
-// ============================================================
-// Addition / subtraction
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parseTerm() {
@@ -2662,9 +2527,6 @@ Parser::parseTerm() {
     return expression;
 }
 
-// ============================================================
-// Multiplication / division
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parseFactor() {
@@ -2718,9 +2580,6 @@ Parser::parseFactor() {
     return expression;
 }
 
-// ============================================================
-// Unary
-// ============================================================
 
 bool Parser::isUnaryOperator(
     TokenType type
@@ -2784,9 +2643,6 @@ Parser::parseUnary() {
     return expression;
 }
 
-// ============================================================
-// Postfix
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parsePostfix() {
@@ -2817,9 +2673,6 @@ Parser::parsePostfix() {
             continue;
         }
 
-        // ----------------------------------------------------
-        // Call
-        // ----------------------------------------------------
 
         if (check(TokenType::LeftParen)) {
 
@@ -2831,9 +2684,6 @@ Parser::parsePostfix() {
             continue;
         }
 
-        // ----------------------------------------------------
-        // Index
-        // ----------------------------------------------------
 
         if (check(TokenType::LeftBracket)) {
 
@@ -2845,9 +2695,6 @@ Parser::parsePostfix() {
             continue;
         }
 
-        // ----------------------------------------------------
-        // Member
-        // ----------------------------------------------------
 
         if (check(TokenType::Dot)) {
 
@@ -2859,9 +2706,6 @@ Parser::parsePostfix() {
             continue;
         }
 
-        // ----------------------------------------------------
-        // Pointer member
-        // ----------------------------------------------------
 
         if (check(TokenType::Arrow)) {
 
@@ -2906,9 +2750,6 @@ Parser::parsePostfix() {
             continue;
         }
 
-        // ----------------------------------------------------
-        // Postfix ++ / --
-        // ----------------------------------------------------
 
         if (
             check(TokenType::PlusPlus) ||
@@ -2949,9 +2790,6 @@ Parser::parsePostfix() {
     return expression;
 }
 
-// ============================================================
-// Function call
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parseCall(
@@ -2983,9 +2821,6 @@ Parser::parseCall(
     return expression;
 }
 
-// ============================================================
-// Arguments
-// ============================================================
 
 std::vector<
     std::unique_ptr<zplus::ast::Expression>
@@ -3037,9 +2872,6 @@ Parser::parseArguments() {
     return arguments;
 }
 
-// ============================================================
-// Index
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parseIndex(
@@ -3080,9 +2912,6 @@ Parser::parseIndex(
     return expression;
 }
 
-// ============================================================
-// Member
-// ============================================================
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parseMember(
@@ -3127,9 +2956,39 @@ Parser::parseMember(
     return expression;
 }
 
-// ============================================================
-// Primary
-// ============================================================
+
+std::unique_ptr<zplus::ast::LambdaExpression>
+Parser::parseLambda() {
+    const Token token = consume(TokenType::Fn, "expected 'fn'");
+    auto lambda = std::make_unique<zplus::ast::LambdaExpression>(
+        zplus::ast::Location(token.line, token.column, token.sourceFile));
+
+    lambda->parameters = parseParameters();
+
+    if (match(TokenType::Arrow)) {
+        lambda->returnType = parseType();
+    } else if (check(TokenType::Colon) &&
+               (peek(1).type == TokenType::NumberType ||
+                peek(1).type == TokenType::StringType ||
+                peek(1).type == TokenType::CharacterType ||
+                peek(1).type == TokenType::BooleanType ||
+                peek(1).type == TokenType::VoidType ||
+                peek(1).type == TokenType::Identifier ||
+                peek(1).type == TokenType::Fn)) {
+        advance();
+        lambda->returnType = parseType();
+    }
+
+    if (!match(TokenType::LeftBrace)) {
+        error("expected '{' after lambda signature");
+        return nullptr;
+    }
+    const Token opening = previous();
+    lambda->body = parseBracedBody(opening, "lambda");
+    consumeExplicitTerminator(TokenType::Fn, "fn", opening);
+    return lambda;
+}
+
 
 std::unique_ptr<zplus::ast::Expression>
 Parser::parsePrimary() {
@@ -3137,9 +2996,10 @@ Parser::parsePrimary() {
     const Token token =
         current();
 
-    // --------------------------------------------------------
-    // Number
-    // --------------------------------------------------------
+    if (check(TokenType::Fn)) {
+        return parseLambda();
+    }
+
 
     if (match(TokenType::Number)) {
 
@@ -3165,9 +3025,6 @@ Parser::parsePrimary() {
         return literal;
     }
 
-    // --------------------------------------------------------
-    // String
-    // --------------------------------------------------------
 
     if (match(TokenType::String)) {
 
@@ -3190,9 +3047,6 @@ Parser::parsePrimary() {
         return literal;
     }
 
-    // --------------------------------------------------------
-    // Character
-    // --------------------------------------------------------
 
     if (match(TokenType::Character)) {
 
@@ -3215,9 +3069,6 @@ Parser::parsePrimary() {
         return literal;
     }
 
-    // --------------------------------------------------------
-    // true
-    // --------------------------------------------------------
 
     if (match(TokenType::True)) {
 
@@ -3240,9 +3091,6 @@ Parser::parsePrimary() {
         return literal;
     }
 
-    // --------------------------------------------------------
-    // false
-    // --------------------------------------------------------
 
     if (match(TokenType::False)) {
 
@@ -3265,9 +3113,6 @@ Parser::parsePrimary() {
         return literal;
     }
 
-    // --------------------------------------------------------
-    // null
-    // --------------------------------------------------------
 
     if (match(TokenType::Null)) {
 
@@ -3290,9 +3135,6 @@ Parser::parsePrimary() {
         return literal;
     }
 
-    // --------------------------------------------------------
-    // Identifier
-    // --------------------------------------------------------
 
     if (match(TokenType::This)) {
         auto identifier =
@@ -3328,9 +3170,6 @@ Parser::parsePrimary() {
         return identifier;
     }
 
-    // --------------------------------------------------------
-    // Built-in names
-    // --------------------------------------------------------
 
     if (
         match(TokenType::Say) ||
@@ -3353,9 +3192,6 @@ Parser::parsePrimary() {
         return identifier;
     }
 
-    // --------------------------------------------------------
-    // Parentheses
-    // --------------------------------------------------------
 
     if (match(TokenType::LeftParen)) {
 
@@ -3370,9 +3206,6 @@ Parser::parsePrimary() {
         return expression;
     }
 
-    // --------------------------------------------------------
-    // Array
-    // --------------------------------------------------------
 
     if (match(TokenType::LeftBracket)) {
 
@@ -3429,9 +3262,6 @@ Parser::parsePrimary() {
     return nullptr;
 }
 
-// ============================================================
-// Types
-// ============================================================
 
 bool Parser::isTypeStart() const {
 
@@ -3468,6 +3298,29 @@ Parser::parseType() {
     std::unique_ptr<zplus::ast::Type> type;
 
     switch (token.type) {
+
+        case TokenType::Fn: {
+            advance();
+            auto functionType =
+                std::make_unique<zplus::ast::Type>(
+                    zplus::ast::Type::Kind::Function,
+                    zplus::ast::Location{token.line, token.column, token.sourceFile});
+            consume(TokenType::LeftParen, "expected '(' after 'fn' in function type");
+            if (!check(TokenType::RightParen)) {
+                do {
+                    auto parameter = parseType();
+                    if (!parameter) return nullptr;
+                    functionType->parameters.push_back(std::move(parameter));
+                } while (match(TokenType::Comma));
+            }
+            consume(TokenType::RightParen, "expected ')' after function type parameters");
+            consume(TokenType::Colon, "expected ':' and a return type in function type");
+            functionType->returnType = parseType();
+            if (!functionType->returnType) return nullptr;
+            functionType->location.sourceFile = token.sourceFile;
+            type = std::move(functionType);
+            break;
+        }
 
         case TokenType::NumberType:
 
@@ -3599,12 +3452,6 @@ Parser::parseType() {
 
     type->location.sourceFile = token.sourceFile;
 
-    // --------------------------------------------------------
-    // Array type
-    //
-    // number[]
-    // string[]
-    // --------------------------------------------------------
 
     while (
         check(TokenType::LeftBracket) &&
@@ -3630,12 +3477,16 @@ Parser::parseType() {
         type = std::move(arrayType);
     }
 
-    // --------------------------------------------------------
-    // Pointer type
-    //
-    // number*
-    // Player*
-    // --------------------------------------------------------
+
+    if (match(TokenType::Question)) {
+        auto optionalType =
+            std::make_unique<zplus::ast::Type>(
+                zplus::ast::Type::Kind::Optional,
+                type->location);
+        optionalType->elementType = std::move(type);
+        type = std::move(optionalType);
+    }
+
 
     if (match(TokenType::Star)) {
 
@@ -3753,19 +3604,6 @@ bool Parser::looksLikeGenericCall() const {
     return false;
 }
 
-// ============================================================
-// Switch
-// ============================================================
-//
-// switch value:
-//     case 1:
-//         ...
-//     case 2:
-//         ...
-//     default:
-//         ...
-// end
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseSwitchStatement() {
@@ -3929,9 +3767,6 @@ Parser::parseSwitchStatement() {
     return statement;
 }
 
-// ============================================================
-// Case
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseCase() {
@@ -3993,15 +3828,6 @@ Parser::parseCase() {
     return statement;
 }
 
-// ============================================================
-// Struct
-// ============================================================
-//
-// struct Player:
-//     name: string
-//     health: number
-// end
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseStruct() {
@@ -4129,18 +3955,6 @@ Parser::parseStruct() {
     return declaration;
 }
 
-// ============================================================
-// Class
-// ============================================================
-//
-// class Player:
-//     health: number
-//
-//     fn heal(amount: number):
-//         ...
-//     end
-// end
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseClass() {
@@ -4217,9 +4031,6 @@ Parser::parseClass() {
             sawVisibility = true;
         }
 
-        // ----------------------------------------------------
-        // Method
-        // ----------------------------------------------------
 
         if (check(TokenType::Fn)) {
 
@@ -4251,9 +4062,6 @@ Parser::parseClass() {
             continue;
         }
 
-        // ----------------------------------------------------
-        // Field
-        // ----------------------------------------------------
 
         const bool hasLet = match(TokenType::Let);
         if (check(TokenType::Identifier)) {
@@ -4337,16 +4145,6 @@ Parser::parseClass() {
     return declaration;
 }
 
-// ============================================================
-// Enum
-// ============================================================
-//
-// enum Color:
-//     Red
-//     Green
-//     Blue = 10
-// end
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseEnum() {
@@ -4473,9 +4271,6 @@ Parser::parseEnum() {
     return declaration;
 }
 
-// ============================================================
-// Namespace
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseNamespace() {
@@ -4552,14 +4347,6 @@ Parser::parseNamespace() {
     return declaration;
 }
 
-// ============================================================
-// Import
-// ============================================================
-//
-// import math
-// import "math"
-// import math as m
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseImport() {
@@ -4625,9 +4412,6 @@ Parser::parseImport() {
     return declaration;
 }
 
-// ============================================================
-// Use module
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseUse() {
@@ -4712,9 +4496,6 @@ Parser::parsePublicDeclaration() {
     return declaration;
 }
 
-// ============================================================
-// Export
-// ============================================================
 
 std::unique_ptr<zplus::ast::Statement>
 Parser::parseExport() {
@@ -4745,9 +4526,6 @@ Parser::parseExport() {
     return declaration;
 }
 
-// ============================================================
-// Helpers
-// ============================================================
 
 bool Parser::isStatementStart() const {
 
@@ -4857,9 +4635,6 @@ bool Parser::isBinaryOperator(
     }
 }
 
-// ============================================================
-// Synchronization
-// ============================================================
 
 void Parser::synchronizeWithProgress() {
     const std::size_t before = current_;

@@ -26,28 +26,12 @@ void report(
 }
 
 bool isTerminator(const Instruction& instruction) {
-    return instruction.opcode == "br" ||
-        instruction.opcode == "condbr" ||
-        instruction.opcode == "switch" ||
-        instruction.opcode == "ret" ||
-        instruction.opcode == "throw";
+    return isTerminatorOpcode(instruction.opcode());
 }
 
-bool isKnownOpcode(const std::string& opcode) {
-    static const std::unordered_set<std::string> opcodes{
-        "add", "add_assign", "alloc", "and", "and_assign", "array",
-        "bitand", "bitnot", "bitor", "bitxor", "br", "call", "cmp_eq",
-        "cmp_ge", "cmp_gt", "cmp_le", "cmp_lt", "cmp_ne", "condbr",
-        "dec", "defer_push", "div", "div_assign", "freeze", "index",
-        "index_store", "is", "load", "member", "member_ptr", "member_store",
-        "mod", "mod_assign", "mov", "mul", "mul_assign", "neg", "not",
-        "or", "or_assign", "param", "pos", "post_dec", "post_inc",
-        "pre_dec", "pre_inc", "ret", "scope_pop", "scope_push", "select",
-        "shl", "shl_assign", "shr", "shr_assign", "store", "struct_new",
-        "sub", "sub_assign", "switch", "throw", "try_pop", "try_push",
-        "xor_assign"
-    };
-    return opcodes.contains(opcode);
+std::string opcodeText(const Instruction& instruction) {
+    const std::string_view name = instruction.opcodeName();
+    return name.empty() ? "<invalid>" : std::string(name);
 }
 
 const Type& operandType(const Value& value) {
@@ -67,7 +51,7 @@ void requireType(
 ) {
     if (hasKnownType(value.type) && value.type.kind != expected) {
         report(diagnostics, instruction.location,
-               role + " in '" + instruction.opcode + "' has type '" +
+               role + " in '" + opcodeText(instruction) + "' has type '" +
                    zplus::semantic::typeName(value.type) + "'");
     }
 }
@@ -77,9 +61,11 @@ void verifyShape(
     const Instruction& instruction,
     std::vector<zplus::Diagnostic>& diagnostics
 ) {
-    if (!isKnownOpcode(instruction.opcode)) {
+    const Opcode opcode = instruction.opcode();
+    const std::string name = opcodeText(instruction);
+    if (!isValidOpcode(opcode)) {
         report(diagnostics, instruction.location,
-               "unknown IR opcode '" + instruction.opcode + "'");
+               "unknown IR opcode '" + name + "'");
         return;
     }
 
@@ -87,134 +73,75 @@ void verifyShape(
     const auto exact = [&](std::size_t expected) {
         if (count != expected) {
             report(diagnostics, instruction.location,
-                   "IR opcode '" + instruction.opcode + "' expects " +
+                   "IR opcode '" + name + "' expects " +
                        std::to_string(expected) + " operands");
         }
     };
     const auto atLeast = [&](std::size_t minimum) {
         if (count < minimum) {
             report(diagnostics, instruction.location,
-                   "IR opcode '" + instruction.opcode + "' expects at least " +
+                   "IR opcode '" + name + "' expects at least " +
                        std::to_string(minimum) + " operands");
         }
     };
 
-    if (instruction.opcode == "alloc" || instruction.opcode == "freeze" ||
-        instruction.opcode == "param" || instruction.opcode == "mov" ||
-        instruction.opcode == "load" || instruction.opcode == "index" ||
-        instruction.opcode == "member" || instruction.opcode == "member_ptr" ||
-        instruction.opcode == "is" || instruction.opcode == "br" ||
-        instruction.opcode == "try_pop") {
-        exact(instruction.opcode == "index" || instruction.opcode == "member" ||
-                      instruction.opcode == "member_ptr" || instruction.opcode == "is"
-                  ? 2
-                  : 1);
-    } else if (instruction.opcode == "store" ||
-               instruction.opcode == "index_store" ||
-               instruction.opcode == "member_store" ||
-               instruction.opcode == "add" ||
-               instruction.opcode == "sub" ||
-               instruction.opcode == "mul" ||
-               instruction.opcode == "div" ||
-               instruction.opcode == "mod" ||
-               instruction.opcode == "cmp_eq" ||
-               instruction.opcode == "cmp_ne" ||
-               instruction.opcode == "cmp_lt" ||
-               instruction.opcode == "cmp_le" ||
-               instruction.opcode == "cmp_gt" ||
-               instruction.opcode == "cmp_ge" ||
-               instruction.opcode == "and" ||
-               instruction.opcode == "or" ||
-               instruction.opcode == "bitand" ||
-               instruction.opcode == "bitor" ||
-               instruction.opcode == "bitxor" ||
-               instruction.opcode == "shl" ||
-               instruction.opcode == "shr" ||
-               instruction.opcode == "add_assign" ||
-               instruction.opcode == "sub_assign" ||
-               instruction.opcode == "mul_assign" ||
-               instruction.opcode == "div_assign" ||
-               instruction.opcode == "mod_assign" ||
-               instruction.opcode == "and_assign" ||
-               instruction.opcode == "or_assign" ||
-               instruction.opcode == "xor_assign" ||
-               instruction.opcode == "shl_assign" ||
-               instruction.opcode == "shr_assign") {
-        exact(instruction.opcode == "store" ? 2 :
-              instruction.opcode == "index_store" ||
-                      instruction.opcode == "member_store" ? 3 : 2);
-    } else if (instruction.opcode == "neg" ||
-               instruction.opcode == "pos" ||
-               instruction.opcode == "not" ||
-               instruction.opcode == "bitnot" ||
-               instruction.opcode == "dec" ||
-               instruction.opcode == "pre_inc" ||
-               instruction.opcode == "post_inc" ||
-               instruction.opcode == "pre_dec" ||
-               instruction.opcode == "post_dec") {
+    if (opcode == Opcode::Alloc || opcode == Opcode::Freeze ||
+        opcode == Opcode::Param || opcode == Opcode::Move ||
+        opcode == Opcode::FunctionRef ||
+        opcode == Opcode::Load || opcode == Opcode::Branch ||
+        opcode == Opcode::TryPop || opcode == Opcode::Neg ||
+        opcode == Opcode::Pos || opcode == Opcode::Not ||
+        opcode == Opcode::BitNot || opcode == Opcode::Dec ||
+        opcode == Opcode::PreInc || opcode == Opcode::PostInc ||
+        opcode == Opcode::PreDec || opcode == Opcode::PostDec) {
         exact(1);
-    } else if (instruction.opcode == "condbr" ||
-               instruction.opcode == "select") {
-        exact(3);
-    } else if (instruction.opcode == "try_push") {
+    } else if (opcode == Opcode::Index || opcode == Opcode::Member ||
+               opcode == Opcode::MemberPointer || opcode == Opcode::Is) {
         exact(2);
-    } else if (instruction.opcode == "ret") {
+    } else if (opcode == Opcode::Store || isCompoundAssignmentOpcode(opcode) ||
+               opcode == Opcode::Add || opcode == Opcode::Sub ||
+               opcode == Opcode::Mul || opcode == Opcode::Div ||
+               opcode == Opcode::Mod || isComparisonOpcode(opcode) ||
+               opcode == Opcode::And || opcode == Opcode::Or ||
+               opcode == Opcode::BitAnd || opcode == Opcode::BitOr ||
+               opcode == Opcode::BitXor || opcode == Opcode::ShiftLeft ||
+               opcode == Opcode::ShiftRight) {
+        exact(2);
+    } else if (opcode == Opcode::IndexStore || opcode == Opcode::MemberStore) {
+        exact(3);
+    } else if (opcode == Opcode::ConditionalBranch || opcode == Opcode::Select) {
+        exact(3);
+    } else if (opcode == Opcode::TryPush) {
+        exact(2);
+    } else if (opcode == Opcode::Ret) {
         if (count > 1) exact(1);
-    } else if (instruction.opcode == "throw") {
+    } else if (opcode == Opcode::Throw) {
         exact(1);
-    } else if (instruction.opcode == "call" ||
-               instruction.opcode == "defer_push") {
+    } else if (opcode == Opcode::ClosureCreate) {
         atLeast(1);
-    } else if (instruction.opcode == "struct_new") {
+    } else if (opcode == Opcode::Call || opcode == Opcode::DeferPush) {
         atLeast(1);
-    } else if (instruction.opcode == "switch") {
+    } else if (opcode == Opcode::StructNew) {
+        atLeast(1);
+    } else if (opcode == Opcode::Switch) {
         if (count < 2 || count % 2 != 0) {
             report(diagnostics, instruction.location,
                    "switch requires a value, case/target pairs, and a default target");
         }
-    } else if (instruction.opcode == "scope_push" ||
-               instruction.opcode == "scope_pop") {
+    } else if (opcode == Opcode::ScopePush || opcode == Opcode::ScopePop) {
         exact(0);
     }
 
-    const bool mustHaveResult =
-        instruction.opcode == "mov" || instruction.opcode == "array" ||
-        instruction.opcode == "struct_new" || instruction.opcode == "index" ||
-        instruction.opcode == "member" || instruction.opcode == "member_ptr" ||
-        instruction.opcode == "load" || instruction.opcode == "add" ||
-        instruction.opcode == "sub" || instruction.opcode == "mul" ||
-        instruction.opcode == "div" || instruction.opcode == "mod" ||
-        instruction.opcode.rfind("cmp_", 0) == 0 ||
-        instruction.opcode == "and" || instruction.opcode == "or" ||
-        instruction.opcode == "bitand" || instruction.opcode == "bitor" ||
-        instruction.opcode == "bitxor" || instruction.opcode == "shl" ||
-        instruction.opcode == "shr" || instruction.opcode == "neg" ||
-        instruction.opcode == "pos" || instruction.opcode == "not" ||
-        instruction.opcode == "bitnot" || instruction.opcode == "pre_inc" ||
-        instruction.opcode == "post_inc" || instruction.opcode == "pre_dec" ||
-        instruction.opcode == "post_dec" || instruction.opcode == "select" ||
-        instruction.opcode == "is";
-    const bool cannotHaveResult =
-        instruction.opcode == "alloc" || instruction.opcode == "store" ||
-        instruction.opcode == "index_store" ||
-        instruction.opcode == "member_store" || instruction.opcode == "freeze" ||
-        instruction.opcode == "param" || instruction.opcode == "br" ||
-        instruction.opcode == "condbr" || instruction.opcode == "switch" ||
-        instruction.opcode == "ret" || instruction.opcode == "throw" ||
-        instruction.opcode == "try_push" || instruction.opcode == "try_pop" ||
-        instruction.opcode == "scope_push" || instruction.opcode == "scope_pop" ||
-        instruction.opcode == "defer_push" || instruction.opcode == "dec" ||
-        instruction.opcode.ends_with("_assign");
-    if (mustHaveResult && !instruction.hasResult()) {
+    if (opcodeRequiresResult(opcode) && !instruction.hasResult()) {
         report(diagnostics, instruction.location,
-               "IR opcode '" + instruction.opcode + "' requires a result");
+               "IR opcode '" + name + "' requires a result");
     }
-    if (cannotHaveResult && instruction.hasResult()) {
+    if (!opcodeAllowsResult(opcode) && instruction.hasResult()) {
         report(diagnostics, instruction.location,
-               "IR opcode '" + instruction.opcode + "' cannot have a result");
+               "IR opcode '" + name + "' cannot have a result");
     }
 
-    if (instruction.opcode == "import") {
+    if (opcode == Opcode::Import) {
         report(diagnostics, instruction.location,
                "module-only IR opcode 'import' appears in function '" +
                    function.name + "'");
@@ -230,7 +157,7 @@ void verifyInstructionTypes(
         if (hasKnownType(instruction.resultType) &&
             instruction.resultType.kind != expected) {
             report(diagnostics, instruction.location,
-                   "result of IR opcode '" + instruction.opcode +
+                   "result of IR opcode '" + opcodeText(instruction) +
                        "' has incompatible type '" +
                        zplus::semantic::typeName(instruction.resultType) + "'");
         }
@@ -245,7 +172,7 @@ void verifyInstructionTypes(
         }
     };
 
-    if (instruction.opcode == "add") {
+    if (instruction.opcode() == Opcode::Add) {
         const bool strings =
             instruction.operands.size() >= 2 &&
             instruction.operands[0].type.kind == zplus::semantic::TypeKind::String &&
@@ -253,21 +180,21 @@ void verifyInstructionTypes(
         requireResult(strings ? zplus::semantic::TypeKind::String
                               : zplus::semantic::TypeKind::Number);
         if (!strings) requireNumberOperands(2);
-    } else if (instruction.opcode == "sub" ||
-               instruction.opcode == "mul" ||
-               instruction.opcode == "div" ||
-               instruction.opcode == "mod" ||
-               instruction.opcode == "bitand" ||
-               instruction.opcode == "bitor" ||
-               instruction.opcode == "bitxor" ||
-               instruction.opcode == "shl" ||
-               instruction.opcode == "shr") {
+    } else if (instruction.opcode() == Opcode::Sub ||
+               instruction.opcode() == Opcode::Mul ||
+               instruction.opcode() == Opcode::Div ||
+               instruction.opcode() == Opcode::Mod ||
+               instruction.opcode() == Opcode::BitAnd ||
+               instruction.opcode() == Opcode::BitOr ||
+               instruction.opcode() == Opcode::BitXor ||
+               instruction.opcode() == Opcode::ShiftLeft ||
+               instruction.opcode() == Opcode::ShiftRight) {
         requireResult(zplus::semantic::TypeKind::Number);
         requireNumberOperands(2);
-    } else if (instruction.opcode.rfind("cmp_", 0) == 0 ||
-               instruction.opcode == "is") {
+    } else if (isComparisonOpcode(instruction.opcode()) ||
+               instruction.opcode() == Opcode::Is) {
         requireResult(zplus::semantic::TypeKind::Boolean);
-    } else if (instruction.opcode == "and" || instruction.opcode == "or") {
+    } else if (instruction.opcode() == Opcode::And || instruction.opcode() == Opcode::Or) {
         requireResult(zplus::semantic::TypeKind::Boolean);
         for (std::size_t index = 0;
              index < 2 && index < instruction.operands.size();
@@ -276,24 +203,24 @@ void verifyInstructionTypes(
                         zplus::semantic::TypeKind::Boolean,
                         instruction, diagnostics, "logical operand");
         }
-    } else if (instruction.opcode == "not") {
+    } else if (instruction.opcode() == Opcode::Not) {
         requireResult(zplus::semantic::TypeKind::Boolean);
         if (!instruction.operands.empty()) {
             requireType(instruction.operands.front(),
                         zplus::semantic::TypeKind::Boolean,
                         instruction, diagnostics, "operand");
         }
-    } else if (instruction.opcode == "neg" || instruction.opcode == "pos" ||
-               instruction.opcode == "bitnot" || instruction.opcode == "dec" ||
-               instruction.opcode == "pre_inc" ||
-               instruction.opcode == "post_inc" ||
-               instruction.opcode == "pre_dec" ||
-               instruction.opcode == "post_dec") {
-        if (instruction.opcode != "dec") {
+    } else if (instruction.opcode() == Opcode::Neg || instruction.opcode() == Opcode::Pos ||
+               instruction.opcode() == Opcode::BitNot || instruction.opcode() == Opcode::Dec ||
+               instruction.opcode() == Opcode::PreInc ||
+               instruction.opcode() == Opcode::PostInc ||
+               instruction.opcode() == Opcode::PreDec ||
+               instruction.opcode() == Opcode::PostDec) {
+        if (instruction.opcode() != Opcode::Dec) {
             requireResult(zplus::semantic::TypeKind::Number);
         }
         requireNumberOperands(1);
-    } else if (instruction.opcode == "mov" || instruction.opcode == "load") {
+    } else if (instruction.opcode() == Opcode::Move || instruction.opcode() == Opcode::Load) {
         if (!instruction.operands.empty() &&
             hasKnownType(instruction.resultType) &&
             hasKnownType(instruction.operands[0].type) &&
@@ -301,9 +228,9 @@ void verifyInstructionTypes(
                 instruction.resultType, instruction.operands[0].type)) {
             report(diagnostics, instruction.location,
                    "result type does not match the source of IR opcode '" +
-                       instruction.opcode + "'");
+                       opcodeText(instruction) + "'");
         }
-    } else if (instruction.opcode == "store" &&
+    } else if (instruction.opcode() == Opcode::Store &&
                instruction.operands.size() == 2) {
         if (hasKnownType(instruction.operands[0].type) &&
             hasKnownType(instruction.operands[1].type) &&
@@ -312,7 +239,7 @@ void verifyInstructionTypes(
             report(diagnostics, instruction.location,
                    "stored value has an incompatible IR type");
         }
-    } else if (instruction.opcode == "array") {
+    } else if (instruction.opcode() == Opcode::Array) {
         if (instruction.resultType.kind != zplus::semantic::TypeKind::Unknown &&
             instruction.resultType.kind != zplus::semantic::TypeKind::Array) {
             report(diagnostics, instruction.location,
@@ -327,7 +254,7 @@ void verifyInstructionTypes(
                 }
             }
         }
-    } else if (instruction.opcode == "index") {
+    } else if (instruction.opcode() == Opcode::Index) {
         if (instruction.operands.size() == 2) {
             requireType(instruction.operands[1],
                         zplus::semantic::TypeKind::Number,
@@ -345,7 +272,7 @@ void verifyInstructionTypes(
                        "index result type does not match the array element type");
             }
         }
-    } else if (instruction.opcode == "index_store" &&
+    } else if (instruction.opcode() == Opcode::IndexStore &&
                instruction.operands.size() == 3) {
         requireType(instruction.operands[1],
                     zplus::semantic::TypeKind::Number,
@@ -362,7 +289,7 @@ void verifyInstructionTypes(
             report(diagnostics, instruction.location,
                    "indexed value has an incompatible IR type");
         }
-    } else if (instruction.opcode == "struct_new" &&
+    } else if (instruction.opcode() == Opcode::StructNew &&
                !instruction.operands.empty()) {
         const StructType* structure =
             module.findStructType(instruction.operands.front().name);
@@ -387,7 +314,7 @@ void verifyInstructionTypes(
                 }
             }
         }
-    } else if (instruction.opcode == "select" &&
+    } else if (instruction.opcode() == Opcode::Select &&
                instruction.operands.size() == 3) {
         requireType(instruction.operands[0],
                     zplus::semantic::TypeKind::Boolean,
@@ -492,6 +419,10 @@ void verifyCall(
         const Type& expected =
             builtin->signature.parameters[index < parameterCount ? index : parameterCount - 1];
         const Type& actual = operandType(instruction.operands[index + 1]);
+        if (expected.kind == zplus::semantic::TypeKind::Unknown &&
+            actual.kind != zplus::semantic::TypeKind::Unknown) {
+            continue;
+        }
         if (actual.kind != zplus::semantic::TypeKind::Unknown &&
             !zplus::semantic::unify(expected, actual, substitutions)) {
             report(diagnostics, instruction.location,
@@ -520,10 +451,10 @@ std::vector<zplus::Diagnostic> verifyModule(const Module& module) {
     std::unordered_set<std::string> functionNames;
 
     for (const Instruction& instruction : module.globals) {
-        if (instruction.opcode != "import") {
+        if (instruction.opcode() != Opcode::Import) {
             report(diagnostics, instruction.location,
                    "unsupported module-level IR opcode '" +
-                       instruction.opcode + "'");
+                       opcodeText(instruction) + "'");
         } else if (instruction.hasResult() ||
                    instruction.operands.empty() ||
                    instruction.operands.size() > 2) {
@@ -575,14 +506,14 @@ std::vector<zplus::Diagnostic> verifyModule(const Module& module) {
                         worklist.push_back(found->second);
                     }
                 };
-                if (last && last->opcode == "br" &&
+                if (last && last->opcode() == Opcode::Branch &&
                     last->operands.size() == 1) {
                     addTarget(last->operands.front());
-                } else if (last && last->opcode == "condbr" &&
+                } else if (last && last->opcode() == Opcode::ConditionalBranch &&
                            last->operands.size() == 3) {
                     addTarget(last->operands[1]);
                     addTarget(last->operands[2]);
-                } else if (last && last->opcode == "switch" &&
+                } else if (last && last->opcode() == Opcode::Switch &&
                            last->operands.size() >= 2 &&
                            last->operands.size() % 2 == 0) {
                     for (std::size_t targetIndex = 2;
@@ -596,7 +527,7 @@ std::vector<zplus::Diagnostic> verifyModule(const Module& module) {
                     worklist.push_back(blockIndex + 1);
                 }
                 for (const Instruction& instruction : block.instructions) {
-                    if (instruction.opcode == "try_push" &&
+                    if (instruction.opcode() == Opcode::TryPush &&
                         !instruction.operands.empty()) {
                         addTarget(instruction.operands.front());
                     }
@@ -611,7 +542,7 @@ std::vector<zplus::Diagnostic> verifyModule(const Module& module) {
             bool terminated = false;
             for (std::size_t index = 0; index < block.instructions.size(); ++index) {
                 const Instruction& instruction = block.instructions[index];
-                if (instruction.opcode.empty()) {
+                if (instruction.isEmpty()) {
                     report(diagnostics, instruction.location,
                            "IR instruction has no opcode");
                 }
@@ -627,7 +558,7 @@ std::vector<zplus::Diagnostic> verifyModule(const Module& module) {
                     !instruction.resultTypeIsResolved) {
                     report(diagnostics, instruction.location,
                            "result '" + instruction.result +
-                               "' of instruction '" + instruction.opcode +
+                               "' of instruction '" + opcodeText(instruction) +
                                "' in function '" + function.name +
                                "' has no explicit IR type");
                 }
@@ -637,14 +568,14 @@ std::vector<zplus::Diagnostic> verifyModule(const Module& module) {
                            "instruction without a result has a result type");
                 }
 
-                if (instruction.opcode == "call") {
+                if (instruction.opcode() == Opcode::Call) {
                     verifyCall(module, instruction, diagnostics);
-                } else if (instruction.opcode == "defer_push") {
-                    Instruction deferredCall{"call"};
+                } else if (instruction.opcode() == Opcode::DeferPush) {
+                    Instruction deferredCall{Opcode::Call};
                     deferredCall.operands = instruction.operands;
                     deferredCall.location = instruction.location;
                     verifyCall(module, deferredCall, diagnostics);
-                } else if (instruction.opcode == "ret") {
+                } else if (instruction.opcode() == Opcode::Ret) {
                     if (instruction.operands.size() > 1) {
                         report(diagnostics, instruction.location,
                                "return instruction has more than one value");
@@ -667,13 +598,13 @@ std::vector<zplus::Diagnostic> verifyModule(const Module& module) {
                         report(diagnostics, instruction.location,
                                "return value type does not match function return type");
                     }
-                } else if (instruction.opcode == "br") {
+                } else if (instruction.opcode() == Opcode::Branch) {
                     if (instruction.operands.size() != 1 ||
                         !labels.contains(instruction.operands.front().name)) {
                         report(diagnostics, instruction.location,
                                "branch has an invalid target label");
                     }
-                } else if (instruction.opcode == "condbr") {
+                } else if (instruction.opcode() == Opcode::ConditionalBranch) {
                     if (instruction.operands.size() != 3 ||
                         !labels.contains(instruction.operands[1].name) ||
                         !labels.contains(instruction.operands[2].name)) {
@@ -687,7 +618,7 @@ std::vector<zplus::Diagnostic> verifyModule(const Module& module) {
                         report(diagnostics, instruction.location,
                                "conditional branch condition is not boolean");
                     }
-                } else if (instruction.opcode == "switch" &&
+                } else if (instruction.opcode() == Opcode::Switch &&
                            instruction.operands.size() >= 2 &&
                            instruction.operands.size() % 2 == 0) {
                     for (std::size_t targetIndex = 2;
@@ -711,8 +642,8 @@ std::vector<zplus::Diagnostic> verifyModule(const Module& module) {
                         report(diagnostics, instruction.location,
                                "switch has an invalid default target label");
                     }
-                } else if ((instruction.opcode == "try_push" ||
-                            instruction.opcode == "try_pop") &&
+                } else if ((instruction.opcode() == Opcode::TryPush ||
+                            instruction.opcode() == Opcode::TryPop) &&
                            !instruction.operands.empty() &&
                            !labels.contains(instruction.operands.front().name)) {
                     report(diagnostics, instruction.location,

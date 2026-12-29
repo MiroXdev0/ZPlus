@@ -1,0 +1,14 @@
+start {
+    let combined: string = "native " + "backend"
+    say(combined)
+    if combined == "native backend" {
+        say("string equality passed")
+    } else {
+        say("string equality failed")
+    } end if
+    if combined != "native backend!" {
+        say("string inequality passed")
+    } else {
+        say("string inequality failed")
+    } end if
+} stop

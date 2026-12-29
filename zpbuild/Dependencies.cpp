@@ -17,7 +17,8 @@ std::vector<std::filesystem::path> compilerDependencies(
     const std::filesystem::path& projectRoot
 ) {
     const ProcessResult dependencies = runProcess(
-        {pathToUtf8(compiler), "dependencies", pathToUtf8(entry)}, projectRoot);
+        {pathToUtf8(compiler), "dependencies", pathToUtf8(entry)}, projectRoot,
+        false);
     if (dependencies.exitCode != 0) {
         throw std::runtime_error("compiler dependency discovery failed:\n" +
             dependencies.output);

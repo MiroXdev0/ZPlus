@@ -24,7 +24,7 @@ if(NOT terminal_file_result EQUAL 0 OR
 endif()
 
 set(source "${SOURCE_DIR}/tests/stdlib/smoke.zp")
-set(expected "sqrt-ok\npow-ok\nabs-ok\nmin-max-ok\nrounding-ok\ntrig-ok\ninverse-trig-ok\nlog-exp-ok\nALICE\nalpha,beta\nbcd\nxxx\nlower-ok\nreplace-ok\nprefix-suffix-ok\nstring-reverse-ok\nstring-length-ok\nrepeat-zero-ok\nsubstring-end-ok\nunicode-length-ok\nЖ\n🙂Жé\nÉЖ\néж\né\né🙂Ж\néя\nreverse-ok\nsort-ok\ncollections-copy-ok\nsum-ok\naverage-ok\ncollection-min-max-ok\nunique-ok\ncollection-search-ok\nfirst-last-ok\nempty-ok\nset-unique-ok\nset-remove-ok\nmap-update-ok\nrandom-ok\nrandom-seed-ok\nchoice-ok\nrandom-boolean-ok\nshuffle-ok\nreport.txt\nnormalize-ok\nextension-ok\ndirectory-ok\nabsolute-ok\nvisible\nenv-exists\ntime-ok\ndate-parts-ok\nclock-parts-ok\nname=alice\nfile-exists-ok\nfile-size-ok\nfile-append-ok\nfile-lines-write-ok\nfile-lines-read-ok\nfile-lines-final-line-ok\nfile-lines-crlf-ok\nfile-lines-empty-ok\nfile-lines-delete-ok\ndirectory-list-ok\nnested-dir-ok\nroot-dir-ok\nargs-count-ok\nargs-has-ok\nargs-all-ok\nenv-args-ok\nhome-dir-ok\ncurrent-dir-ok\nstdlib-gc-string-ok\nstdlib-gc-array-ok\nlog-ok\nfile-delete-ok\n")
+set(expected "sqrt-ok\npow-ok\nabs-ok\nclamp-ok\nlerp-ok\nrange-map-ok\nangle-conversion-ok\nmin-max-ok\nrounding-ok\ntrig-ok\ninverse-trig-ok\nlog-exp-ok\nALICE\nalpha,beta\nbcd\nxxx\nlower-ok\nreplace-ok\nprefix-suffix-ok\nstring-reverse-ok\nstring-length-ok\nstring-search-index-ok\nrepeat-zero-ok\nsubstring-end-ok\nunicode-length-ok\nЖ\n🙂Жé\nÉЖ\néж\né\né🙂Ж\néя\nreverse-ok\nsort-ok\ncollections-copy-ok\nsum-ok\naverage-ok\ncollection-min-max-ok\nunique-ok\ncollection-search-ok\nfirst-last-ok\nempty-ok\nset-unique-ok\nset-remove-ok\nmap-update-ok\nrandom-ok\nrandom-seed-ok\nchoice-ok\nrandom-boolean-ok\nshuffle-ok\nreport.txt\nnormalize-ok\nextension-ok\ndirectory-ok\nabsolute-ok\nvisible\nenv-exists\ntime-ok\nmonotonic-time-ok\nresult-success-ok\nresult-failure-ok\ndate-parts-ok\nclock-parts-ok\nname=alice\nfile-exists-ok\nfile-size-ok\nfile-append-ok\nfile-lines-write-ok\nfile-lines-read-ok\nfile-lines-final-line-ok\nfile-lines-crlf-ok\nfile-lines-empty-ok\nfile-lines-delete-ok\ndirectory-list-ok\nnested-dir-ok\nroot-dir-ok\nargs-count-ok\nargs-has-ok\nargs-all-ok\nenv-args-ok\nhome-dir-ok\ncurrent-dir-ok\nstdlib-gc-string-ok\nstdlib-gc-array-ok\nlog-ok\nfile-delete-ok\n")
 
 execute_process(
     COMMAND "${ZP}" run "${source}" -- "${WORK_DIR}/interpreter" "test-flag"
@@ -38,6 +38,21 @@ if(NOT interpreter_result EQUAL 0 OR NOT "${interpreter_output}" STREQUAL "${exp
 endif()
 if(NOT EXISTS "${WORK_DIR}/interpreter/run.log")
     message(FATAL_ERROR "standard-library logger did not create its output file")
+endif()
+
+set(results_expected "result-success-state-ok\nresult-unwrap-ok\nresult-failure-state-ok\nmissing value\nresult-fallback-ok\n")
+execute_process(
+    COMMAND "${ZP}" run "${SOURCE_DIR}/tests/stdlib/results.zp"
+    RESULT_VARIABLE results_interpreter_result
+    OUTPUT_VARIABLE results_interpreter_output
+    ERROR_VARIABLE results_interpreter_error
+    TIMEOUT 20
+)
+if(NOT results_interpreter_result EQUAL 0 OR
+   NOT "${results_interpreter_output}" STREQUAL "${results_expected}")
+    message(FATAL_ERROR
+        "Result interpreter test failed (${results_interpreter_result})\n"
+        "${results_interpreter_output}${results_interpreter_error}")
 endif()
 file(READ "${WORK_DIR}/interpreter/run.log" interpreter_log)
 if(NOT interpreter_log MATCHES "warning: visible" OR interpreter_log MATCHES "filtered")
@@ -93,6 +108,10 @@ expect_interpreter_error(invalid_split_delimiter "split delimiter must not be em
 expect_interpreter_error(invalid_args_index "command-line argument index is out of range")
 expect_interpreter_error(invalid_average_empty "average cannot be computed for an empty array")
 expect_interpreter_error(invalid_file_lines "writeLines entries must not contain line breaks")
+expect_interpreter_error(invalid_monotonic_start "the monotonic start time must not be in the future")
+expect_interpreter_error(invalid_result_state "Result must contain exactly one value or one error")
+expect_interpreter_error(invalid_math_clamp "clamp lower bound must not exceed upper bound")
+expect_interpreter_error(invalid_math_inverse_lerp "inverseLerp endpoints must differ")
 
 set(fractional_math_source "${SOURCE_DIR}/tests/stdlib/native_fractional_math.zp")
 set(fractional_math_expected "3.141592653589793\n1.4142135623730951\ninf\nnan\n-0\nnan comparison passed\n")
@@ -139,6 +158,32 @@ if(HOST_WINDOWS)
     )
     if(NOT native_result EQUAL 0 OR NOT "${native_output}" STREQUAL "${expected}")
         message(FATAL_ERROR "standard-library native test failed (${native_result})\n${native_output}${native_error}")
+    endif()
+    execute_process(
+        COMMAND "${ZP}" build "${SOURCE_DIR}/tests/stdlib/results.zp"
+                -o "${WORK_DIR}/native/results.exe"
+        RESULT_VARIABLE results_build_result
+        OUTPUT_VARIABLE results_build_output
+        ERROR_VARIABLE results_build_error
+        TIMEOUT 20
+    )
+    if(NOT results_build_result EQUAL 0)
+        message(FATAL_ERROR
+            "Result native build failed (${results_build_result})\n"
+            "${results_build_output}${results_build_error}")
+    endif()
+    execute_process(
+        COMMAND "${WORK_DIR}/native/results.exe"
+        RESULT_VARIABLE results_native_result
+        OUTPUT_VARIABLE results_native_output
+        ERROR_VARIABLE results_native_error
+        TIMEOUT 20
+    )
+    if(NOT results_native_result EQUAL 0 OR
+       NOT "${results_native_output}" STREQUAL "${results_expected}")
+        message(FATAL_ERROR
+            "Result native test failed (${results_native_result})\n"
+            "${results_native_output}${results_native_error}")
     endif()
     file(READ "${WORK_DIR}/native/run.log" native_log)
     if(NOT native_log MATCHES "warning: visible" OR native_log MATCHES "filtered")
@@ -231,6 +276,10 @@ if(HOST_WINDOWS)
     expect_native_error(invalid_args_index "command-line argument index is out of range")
     expect_native_error(invalid_average_empty "average cannot be computed for an empty array")
     expect_native_error(invalid_file_lines "writeLines entries must not contain line breaks")
+    expect_native_error(invalid_monotonic_start "the monotonic start time must not be in the future")
+    expect_native_error(invalid_result_state "Result must contain exactly one value or one error")
+    expect_native_error(invalid_math_clamp "clamp lower bound must not exceed upper bound")
+    expect_native_error(invalid_math_inverse_lerp "inverseLerp endpoints must differ")
     expect_native_output(
         native_fractional_math
         "${fractional_math_expected}"
