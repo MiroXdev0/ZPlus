@@ -96,3 +96,4 @@ temp.*
 $tempReleaseBin
 test_program/
 /bin/
+/tests/my own tests/
