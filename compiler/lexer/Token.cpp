@@ -49,6 +49,7 @@ const char* tokenTypeName(TokenType type) {
 
 
         case TokenType::Fn:     return "Fn";
+        case TokenType::Extern: return "Extern";
         case TokenType::Return: return "Return";
         case TokenType::Try:    return "Try";
         case TokenType::Catch:  return "Catch";
@@ -236,6 +237,8 @@ const char* tokenTypeName(TokenType type) {
 
         case TokenType::Is:
             return "Is";
+        case TokenType::Unsafe:
+            return "Unsafe";
 
 
         case TokenType::Hash:

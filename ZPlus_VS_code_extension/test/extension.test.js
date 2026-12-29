@@ -12,6 +12,7 @@ const projectRoot = path.resolve(extensionRoot, "..");
 const manifest = require(path.join(extensionRoot, "package.json"));
 const ecosystemMetadata = require(path.join(projectRoot, "website", "ecosystem-metadata.json"));
 const grammar = require(path.join(extensionRoot, "syntaxes", "zplusLanguage.json"));
+const languageConfiguration = require(path.join(extensionRoot, "language-configuration.json"));
 const snippets = require(path.join(extensionRoot, "snippets", "zplus.json"));
 const { parseDiagnostics } = require(path.join(extensionRoot, "lib", "diagnostics"));
 const { executeCompiler, resolveCompilerPath } = require(path.join(extensionRoot, "lib", "compiler"));
@@ -371,12 +372,19 @@ test("manifest, grammar, language configuration and snippets are loadable", () =
     assert.deepEqual(manifest.contributes.languages[0].extensions, [".zp", ".zh"]);
     assert.ok(fs.existsSync(path.join(extensionRoot, manifest.contributes.grammars[0].path)));
     assert.equal(grammar.scopeName, "source.zplus");
+    const foldingEnd = new RegExp(languageConfiguration.folding.markers.end);
+    assert.match("}", foldingEnd);
+    assert.match("} end fn", foldingEnd);
+    assert.match("stop", foldingEnd);
     assert.ok(grammar.repository.comments.patterns.some(pattern => pattern.begin === "/\\*"));
     assert.ok(grammar.repository.keywords.patterns.some(pattern => pattern.match.includes("pub")));
     assert.ok(snippets["Z+ Program"]);
     assert.deepEqual(snippets["Z+ Program"].body, ["start {", "\t$0", "} stop"]);
     assert.ok(snippets.Function.body.some(line => line.includes("{")));
-    assert.ok(snippets.Function.body.includes("} end fn"));
+    assert.equal(snippets.Function.body.at(-1), "}");
+    assert.ok(snippets["Try / Catch"]);
+    assert.ok(snippets.Defer);
+    assert.ok(snippets.Unsafe);
     assert.ok(snippets["Use Module"]?.body[0].startsWith("use "));
     assert.equal(Object.hasOwn(snippets, "Import"), false);
     assert.ok(snippets["Array"].description.includes("array literal"));
@@ -670,11 +678,11 @@ test("formatter adjusts syntax-aware indentation without touching literals or co
         "formatting should be stable across repeated runs");
 });
 
-test("formatter handles legacy blocks, CRLF input and tab indentation", () => {
-    const source = "start:\r\nfn f():\r\nif true:\r\nsay(1)\r\nelse:\r\nsay(2)\r\nend\r\nend\r\nstop\r\n";
+test("formatter handles modern blocks, CRLF input and tab indentation", () => {
+    const source = "start {\r\nfn f() {\r\nif true {\r\nsay(1)\r\n} else {\r\nsay(2)\r\n} end if\r\n} end fn\r\n} stop\r\n";
     const formatted = formatText(source, { tabSize: 2, insertSpaces: false });
     assert.ok(formatted.includes("\r\n"));
-    assert.equal(formatted, "start:\r\n\tfn f():\r\n\t\tif true:\r\n\t\t\tsay(1)\r\n\t\telse:\r\n\t\t\tsay(2)\r\n\t\tend\r\n\tend\r\nstop\r\n");
+    assert.equal(formatted, "start {\r\n\tfn f() {\r\n\t\tif true {\r\n\t\t\tsay(1)\r\n\t\t} else {\r\n\t\t\tsay(2)\r\n\t\t} end if\r\n\t} end fn\r\n} stop\r\n");
     assert.equal(formatText(formatted, { tabSize: 2, insertSpaces: false }), formatted);
 });
 
@@ -800,7 +808,7 @@ test("Go to Type Definition resolves local and imported aggregate types", async 
 });
 
 test("signature help, hover and definition resolve locally declared symbols", () => {
-    const source = "fn sum(a: number, b: number) -> number:\n    return a + b\nend\nstart:\n    sum(1, 2)\nstop";
+    const source = "fn sum(a: number, b: number): number {\n    return a + b\n} end fn\nstart {\n    sum(1, 2)\n} stop";
     const document = documentFrom(source);
     const signature = extension.provideSignatureHelp(document, new vscodeMock.Position(4, 12));
     assert.equal(signature.signatures[0].parameters.length, 2);
@@ -818,7 +826,7 @@ test("imported .zh declarations support completion, signature help and definitio
         const main = path.join(directory, "main.zp");
         await fs.promises.writeFile(header,
             "pub fn fromModule(value: number) -> number:\n    return value\nend\n");
-        const source = 'use "common defs.zh"\nstart:\n    fromModule(1)\nstop';
+        const source = 'use "common defs.zh"\nstart {\n    fromModule(1)\n} stop';
         const document = documentFrom(source, main);
         const names = extension.provideCompletions(document).map(item => String(item.label));
         assert.ok(names.includes("fromModule"));
@@ -834,7 +842,7 @@ test("imported .zh declarations support completion, signature help and definitio
 });
 
 test("zp.graphics import provides canonical qualified API completions and navigation", () => {
-    const source = "use zp.graphics\nstart:\n    graphics.createWindow(\"demo\", 400, 300)\nstop";
+    const source = "use zp.graphics\nstart {\n    graphics.createWindow(\"demo\", 400, 300)\n} stop";
     const document = documentFrom(source, path.join(os.tmpdir(), "zgraphics-main.zp"));
     const completions = extension.provideCompletions(document, new vscodeMock.Position(2, 13))
         .map(item => String(item.label));
@@ -854,7 +862,7 @@ test("zp.graphics import provides canonical qualified API completions and naviga
 });
 
 test("legacy standard-module names resolve the migrated source with the legacy alias", () => {
-    const source = "use zgraphics\nstart:\n    zgraphics.createWindow(\"demo\", 400, 300)\nstop";
+    const source = "use zgraphics\nstart {\n    zgraphics.createWindow(\"demo\", 400, 300)\n} stop";
     const document = documentFrom(source, path.join(os.tmpdir(), "legacy-zgraphics-main.zp"));
     const completions = extension.provideCompletions(document, new vscodeMock.Position(2, 14))
         .map(item => String(item.label));
@@ -874,7 +882,7 @@ test("qualified module completion, hover, signature and definition respect publi
             "pub fn add(left: number, right: number) -> number:\n" +
             "    return left + right\nend\n" +
             "fn hidden() -> number:\n    return 0\nend\n");
-        const source = 'use "math.zh" as math\nstart:\n    math.add(1, 2)\nstop';
+        const source = 'use "math.zh" as math\nstart {\n    math.add(1, 2)\n} stop';
         const document = documentFrom(source, mainPath);
 
         const unqualified = extension.provideCompletions(document)
@@ -907,7 +915,7 @@ test("ambiguous public imports are offered only through module qualification", a
         await fs.promises.writeFile(path.join(directory, "left.zh"), "pub fn shared():\nend\n");
         await fs.promises.writeFile(path.join(directory, "right.zh"), "pub fn shared():\nend\n");
         const document = documentFrom(
-            "use left.zh as left\nuse right.zh as right\nstart:\n    left.shared()\nstop",
+            "use left.zh as left\nuse right.zh as right\nstart {\n    left.shared()\n} stop",
             path.join(directory, "main.zp")
         );
         const unqualified = extension.provideCompletions(document).map(item => String(item.label));
@@ -953,7 +961,7 @@ test("workspace symbols, references and rename include importing project files",
         const modulePath = path.join(directory, "math.zh");
         const entryPath = path.join(directory, "main.zp");
         await fs.promises.writeFile(modulePath, "pub fn total(value: number):\n    return value\nend\n");
-        const entryText = 'use "math.zh" as math\nstart:\n    math.total(2)\nstop\n';
+        const entryText = 'use "math.zh" as math\nstart {\n    math.total(2)\n} stop\n';
         await fs.promises.writeFile(entryPath, entryText);
         const module = documentFrom(await fs.promises.readFile(modulePath, "utf8"), modulePath);
         const entry = documentFrom(entryText, entryPath);
@@ -987,7 +995,7 @@ test("references and rename keep same-named public declarations in separate modu
         const entryPath = path.join(directory, "main.zp");
         await fs.promises.writeFile(leftPath, "pub fn same():\nend\n");
         await fs.promises.writeFile(rightPath, "pub fn same():\nend\n");
-        const entryText = 'use "left.zh" as left\nuse "right.zh" as right\nstart:\n    left.same()\n    right.same()\nstop\n';
+        const entryText = 'use "left.zh" as left\nuse "right.zh" as right\nstart {\n    left.same()\n    right.same()\n} stop\n';
         await fs.promises.writeFile(entryPath, entryText);
         const left = documentFrom(await fs.promises.readFile(leftPath, "utf8"), leftPath);
         const right = documentFrom(await fs.promises.readFile(rightPath, "utf8"), rightPath);
@@ -1092,7 +1100,7 @@ test("workspace index handles a thousand source files with a bounded cache", asy
 });
 
 test("diagnostics are positioned and unknown source positions are not fabricated", () => {
-    const document = documentFrom("start:\n    missing\nstop");
+    const document = documentFrom("start {\n    missing\n} stop");
     const diagnostics = extension.toVscodeDiagnostics(
         '{"severity":"error","code":"E2001","message":"undefined variable","line":2,"column":5}\n' +
         '{"severity":"error","message":"backend issue","line":0,"column":0}',
@@ -1180,7 +1188,7 @@ test("real compiler checks and runs source files in paths containing spaces", {
     const source = path.join(directory, "a file.zp");
     try {
         await fs.promises.writeFile(source,
-            'start:\n    let total: number = 2 + 3\n    say("hello")\n    say(total)\nstop\n');
+            'start {\n    let total: number = 2 + 3\n    say("hello")\n    say(total)\n} stop\n');
         const check = await executeCompiler(compiler, ["check", source, "--diagnostics=json"]);
         assert.equal(check.code, 0, check.stderr);
         const run = await executeCompiler(compiler, ["run", source, "--diagnostics=json"]);
@@ -1198,11 +1206,11 @@ test("live checks analyze unsaved text without creating project snapshots", {
     const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "zplus live check "));
     const sourcePath = path.join(directory, "main.zp");
     const document = documentFrom(
-        'use "common.zh"\nstart:\n    say(importedValue)\n    say(missing)\nstop\n',
+        'use "common.zh"\nstart {\n    say(importedValue)\n    say(missing)\n} stop\n',
         sourcePath
     );
     try {
-        await fs.promises.writeFile(sourcePath, "start:\nstop\n");
+        await fs.promises.writeFile(sourcePath, "start {\n} stop\n");
         await fs.promises.writeFile(
             path.join(directory, "common.zh"),
             "start {\npub let importedValue: number = 1\n} stop\n"
@@ -1246,13 +1254,13 @@ test("real compiler emits positioned syntax and semantic diagnostics", {
     const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "zplus diagnostics "));
     try {
         const syntaxFile = path.join(directory, "syntax.zp");
-        await fs.promises.writeFile(syntaxFile, "start:\n    @\nstop\n");
+        await fs.promises.writeFile(syntaxFile, "start {\n    @\n} stop\n");
         const syntax = await executeCompiler(compiler, ["check", syntaxFile, "--diagnostics=json"]);
         assert.notEqual(syntax.code, 0);
         assert.ok(parseDiagnostics(syntax.stderr).some(item => item.line === 2 && item.column > 0));
 
         const semanticFile = path.join(directory, "semantic.zp");
-        await fs.promises.writeFile(semanticFile, "start:\n    say(missing)\nstop\n");
+        await fs.promises.writeFile(semanticFile, "start {\n    say(missing)\n} stop\n");
         const semantic = await executeCompiler(compiler, ["check", semanticFile, "--diagnostics=json"]);
         assert.notEqual(semantic.code, 0);
         assert.ok(parseDiagnostics(semantic.stderr).some(item => /undefined/.test(item.message)));
@@ -1289,7 +1297,7 @@ test("real compiler reports diagnostics from imported .zh files", {
         await fs.promises.writeFile(moduleFile,
             "start {\nfn broken() -> number {\n    return notDeclared\n} end fn\n} stop\n");
         await fs.promises.writeFile(entryFile,
-            'use "bad module.zh"\nstart:\nstop\n');
+            'use "bad module.zh"\nstart {\n} stop\n');
 
         const result = await executeCompiler(compiler, ["check", entryFile, "--diagnostics=json"]);
         assert.notEqual(result.code, 0);
@@ -1320,7 +1328,7 @@ test("real compiler executable and source/output paths containing spaces work", 
             await fs.promises.chmod(executable, compilerMode);
         }
         await fs.promises.writeFile(source,
-            'start {\nfn main(): number {\n    say("native output")\n    return 0\n} end fn\n} stop\n');
+            'fn main(): number {\n    say("native output")\n    return 0\n} end fn\n');
         const built = await executeCompiler(executable, ["build", source, "-o", output, "--diagnostics=json"]);
         assert.equal(built.code, 0, built.stderr);
         assert.ok((await fs.promises.stat(output)).size > 0);
@@ -1332,7 +1340,7 @@ test("real compiler executable and source/output paths containing spaces work", 
 
         const unsupported = path.join(directory, "unsupported.zp");
         await fs.promises.writeFile(unsupported,
-            "start:\n    let values: number[] = [1, 2]\n    say(values[0])\nstop\n");
+            "start {\n    let values: number[] = [1, 2]\n    say(values[0])\n} stop\n");
         const failedBuild = await executeCompiler(executable, ["build", unsupported, "-o", path.join(directory, "bad.exe")]);
         assert.notEqual(failedBuild.code, 0);
         assert.match(failedBuild.stderr, /native compilation failed/i);

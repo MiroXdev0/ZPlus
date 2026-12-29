@@ -1,0 +1,18 @@
+start {
+    let input: u64 = 40
+    let result: u64 = 0
+    unsafe {
+        __zp_asm(
+            "add %1, %0",
+            "=r", &result,
+            "r", input,
+            "clobber:memory"
+        )
+    }
+    if result == 40 {
+        let unchanged: u64 = input
+        say(unchanged)
+    } else {
+        say(0)
+    } end if
+} stop

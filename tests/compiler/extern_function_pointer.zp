@@ -1,0 +1,5 @@
+extern fn zplus_test_external_add(left: i32, right: i32): i32;
+
+start {
+    let callback: fn(i32, i32): i32 = zplus_test_external_add
+} stop

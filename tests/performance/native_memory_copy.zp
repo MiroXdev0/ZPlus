@@ -1,0 +1,17 @@
+fn main(): int {
+    let source: u64 = 0
+    let destination: u64 = 0
+    unsafe {
+        let sourcePointer: u64* = &source
+        let destinationPointer: u64* = &destination
+        __zp_memset(ptrCast<usize>(sourcePointer), 0, usize(8))
+        let i: u64 = 0
+        while i < u64(1000) {
+            __zp_memcpy(ptrCast<usize>(destinationPointer),
+                        ptrCast<usize>(sourcePointer),
+                        usize(8))
+            i = i + u64(1)
+        } end while
+    }
+    return 0
+} end fn

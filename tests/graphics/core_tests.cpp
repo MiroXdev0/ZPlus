@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <string>
 #include <iostream>
+#include <limits>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -75,6 +76,92 @@ int main() {
         invalidAlphaColorRejected = true;
     }
     require(invalidAlphaColorRejected);
+
+    const auto sameColor = [](Color left, Color right) {
+        return left.red == right.red && left.green == right.green &&
+            left.blue == right.blue && left.alpha == right.alpha;
+    };
+    {
+        zplus::graphics::Framebuffer framebuffer(8, 6, {1, 2, 3, 4});
+        require(framebuffer.width() == 8);
+        require(framebuffer.height() == 6);
+        require(framebuffer.size() == 48);
+        require(sameColor(framebuffer.pixel(7, 5), {1, 2, 3, 4}));
+        require(framebuffer.setPixel(3, 2, {5, 6, 7, 8}));
+        require(sameColor(framebuffer.pixel(3, 2), {5, 6, 7, 8}));
+        require(!framebuffer.setPixel(-1, 0, {9, 9, 9, 9}));
+        require(!framebuffer.setPixel(8, 5, {9, 9, 9, 9}));
+
+        bool invalidPixelReadRejected = false;
+        try {
+            (void)framebuffer.pixel(8, 0);
+        } catch (const std::out_of_range&) {
+            invalidPixelReadRejected = true;
+        }
+        require(invalidPixelReadRejected);
+
+        framebuffer.clear({10, 20, 30, 40});
+        require(sameColor(framebuffer.pixel(3, 2), {10, 20, 30, 40}));
+        framebuffer.drawLine(-5, 2, 12, 2, {200, 1, 2, 255});
+        for (int x = 0; x < framebuffer.width(); ++x) {
+            require(sameColor(framebuffer.pixel(x, 2), {200, 1, 2, 255}));
+        }
+        framebuffer.drawLine((std::numeric_limits<int>::min)(), 5,
+                             (std::numeric_limits<int>::max)(), 5,
+                             {150, 140, 130, 255});
+        require(sameColor(framebuffer.pixel(7, 5), {150, 140, 130, 255}));
+        framebuffer.drawRectangle(-1, -1, 3, 3, {30, 40, 50, 255});
+        require(sameColor(framebuffer.pixel(0, 0), {30, 40, 50, 255}));
+        require(sameColor(framebuffer.pixel(1, 1), {30, 40, 50, 255}));
+        require(sameColor(framebuffer.pixel(2, 1), {10, 20, 30, 40}));
+        framebuffer.drawRectangle(2, 1, 4, 4, {90, 80, 70, 255}, false, 1);
+        require(sameColor(framebuffer.pixel(2, 1), {90, 80, 70, 255}));
+        require(sameColor(framebuffer.pixel(4, 3), {10, 20, 30, 40}));
+        framebuffer.drawCircle(5, 4, 2, {40, 50, 60, 255});
+        require(sameColor(framebuffer.pixel(5, 4), {40, 50, 60, 255}));
+        framebuffer.drawEllipse(1, 4, 2, 1, {70, 60, 50, 255});
+        require(sameColor(framebuffer.pixel(1, 4), {70, 60, 50, 255}));
+        framebuffer.drawCircle(-2, 0, 3, {80, 90, 100, 255});
+        require(sameColor(framebuffer.pixel(0, 0), {80, 90, 100, 255}));
+
+        auto rawPixels = framebuffer.pixels();
+        rawPixels[0] = {11, 12, 13, 14};
+        require(sameColor(framebuffer.pixel(0, 0), {11, 12, 13, 14}));
+    }
+
+    bool invalidRectangleRejected = false;
+    try {
+        zplus::graphics::Framebuffer framebuffer(2, 2);
+        framebuffer.drawRectangle(0, 0, 0, 1, {0, 0, 0, 0});
+    } catch (const std::invalid_argument&) {
+        invalidRectangleRejected = true;
+    }
+    require(invalidRectangleRejected);
+
+    bool invalidCircleRejected = false;
+    try {
+        zplus::graphics::Framebuffer framebuffer(2, 2);
+        framebuffer.drawCircle(0, 0, 0, {0, 0, 0, 0});
+    } catch (const std::invalid_argument&) {
+        invalidCircleRejected = true;
+    }
+    require(invalidCircleRejected);
+
+    bool invalidFramebufferDimensionsRejected = false;
+    try {
+        (void)zplus::graphics::Framebuffer(0, 10);
+    } catch (const std::invalid_argument&) {
+        invalidFramebufferDimensionsRejected = true;
+    }
+    require(invalidFramebufferDimensionsRejected);
+
+    bool oversizedFramebufferRejected = false;
+    try {
+        (void)zplus::graphics::Framebuffer(16384, 16384);
+    } catch (const std::length_error&) {
+        oversizedFramebufferRejected = true;
+    }
+    require(oversizedFramebufferRejected);
 
 #ifdef _WIN32
     zplus::graphics::Application app;
@@ -214,6 +301,20 @@ int main() {
     requireNear(GetRValue(overlapBlend), 64);
     requireNear(GetGValue(overlapBlend), 128);
     requireNear(GetBValue(overlapBlend), 63);
+
+    zplus::graphics::Framebuffer presentedFrame(4, 4, {12, 34, 56, 255});
+    app.clear(window);
+    app.setBackground(window, {0, 0, 0, 255});
+    app.drawFramebuffer(window, presentedFrame);
+    app.update(window);
+    UpdateWindow(nativeWindow);
+    const COLORREF presentedPixel = pixelAt(nativeWindow, 1, 1);
+    if (presentedPixel != RGB(12, 34, 56)) {
+        throw std::runtime_error("framebuffer present got RGB(" +
+            std::to_string(GetRValue(presentedPixel)) + "," +
+            std::to_string(GetGValue(presentedPixel)) + "," +
+            std::to_string(GetBValue(presentedPixel)) + ")");
+    }
 
     app.setBackground(window, color);
     app.drawText(window, "Z+ test", 8, 8, {0, 0, 0, 255}, 16);

@@ -1,0 +1,7 @@
+fn main(): int {
+    let zero: number = 0.0
+    let notANumber: number = zero / zero
+    let converted: int = int(notANumber)
+    say(converted)
+    return 0
+} end fn

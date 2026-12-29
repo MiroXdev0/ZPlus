@@ -1,0 +1,26 @@
+fn main(): int {
+    let fillTarget: u64 = 0
+    let copySource: u64 = 72623859790382856
+    let copyTarget: u64 = 0
+    let moveTarget: u64 = 72623859790382856
+
+    unsafe {
+        let fillAddress: usize = __zp_ptr_to_usize(&fillTarget)
+        let sourceAddress: usize = __zp_ptr_to_usize(&copySource)
+        let copyAddress: usize = __zp_ptr_to_usize(&copyTarget)
+        let moveAddress: usize = __zp_ptr_to_usize(&moveTarget)
+        let moveOffset: usize = usize(moveAddress + usize(2))
+
+        __zp_memset(fillAddress, 255, 8)
+        __zp_memcpy(copyAddress, sourceAddress, 8)
+        __zp_memmove(moveOffset, moveAddress, 6)
+
+        say(__zp_memcmp(sourceAddress, copyAddress, 8))
+        say(__zp_memcmp(sourceAddress, moveAddress, 8))
+    }
+
+    say(fillTarget)
+    say(copyTarget)
+    say(moveTarget)
+    return 0
+} end fn

@@ -1,0 +1,7 @@
+start {
+    let value: i32 = 7
+    unsafe {
+        let address: i32* = &value
+        let copy: i32 = *address
+    }
+} stop

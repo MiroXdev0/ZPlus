@@ -1,7 +1,9 @@
 #include "IR.hpp"
+#include "MemoryLayout.hpp"
 #include "../NumericLiteral.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <stdexcept>
 #include <string>
@@ -17,7 +19,6 @@ template <typename T, typename U>
 const T* as(const U* node) {
     return dynamic_cast<const T*>(node);
 }
-
 
 bool isTerminator(const Instruction& instruction) {
     return isTerminatorOpcode(instruction.opcode());
@@ -52,7 +53,10 @@ zplus::semantic::Type irType(const zplus::ast::Type* type) {
             return Type::custom(type->name, std::move(arguments));
         }
         case zplus::ast::Type::Kind::Array:
-            return Type::array(irType(type->elementType.get()));
+            return type->fixedArrayLength
+                ? Type::fixedArray(irType(type->elementType.get()),
+                                   *type->fixedArrayLength)
+                : Type::array(irType(type->elementType.get()));
         case zplus::ast::Type::Kind::Optional:
             return type->elementType
                 ? Type::optional(irType(type->elementType.get()))
@@ -757,13 +761,24 @@ void IRBuilder::buildProgram(
                                nested
                                    ? as<zplus::ast::VariableDeclaration>(nested)
                                    : nullptr) {
-                    module.globalVariables.push_back(
+                    const std::string variableName =
                         variable->bindingName.empty()
                             ? (variable->internalName.empty()
                                    ? variable->name
                                    : variable->internalName)
-                            : variable->bindingName
-                    );
+                            : variable->bindingName;
+                    module.globalVariables.push_back(variableName);
+                    module.globalVariableMetadata.push_back({
+                        variableName,
+                        variable->externalName.empty()
+                            ? variable->name
+                            : variable->externalName,
+                        variable->sectionName,
+                        variable->alignment,
+                        variable->isExtern,
+                        variable->isReadOnly || variable->isConst,
+                        variable->isPublic
+                    });
                 } else if (const auto* nestedStruct =
                                nested
                                    ? as<zplus::ast::StructDeclaration>(nested)
@@ -824,13 +839,24 @@ void IRBuilder::buildProgram(
         if (const auto* variable =
                 as<zplus::ast::VariableDeclaration>(declaration)) {
             moduleVariables.push_back(variable);
-            module.globalVariables.push_back(
+            const std::string variableName =
                 variable->bindingName.empty()
                     ? (variable->internalName.empty()
                            ? variable->name
                            : variable->internalName)
-                    : variable->bindingName
-            );
+                    : variable->bindingName;
+            module.globalVariables.push_back(variableName);
+            module.globalVariableMetadata.push_back({
+                variableName,
+                variable->externalName.empty()
+                    ? variable->name
+                    : variable->externalName,
+                variable->sectionName,
+                variable->alignment,
+                variable->isExtern,
+                variable->isReadOnly || variable->isConst,
+                variable->isPublic
+            });
             continue;
         }
 
@@ -2213,10 +2239,21 @@ void IRBuilder::buildFunction(
         functionPointer = module.findFunction(functionName);
     }
     Function& function = *functionPointer;
+    function.interruptVector = statement.interruptVector;
+    if (statement.callingConvention == "systemv") {
+        function.callingConvention =
+            zplus::semantic::CallingConvention::SystemVAMD64;
+    } else if (statement.callingConvention == "microsoft") {
+        function.callingConvention =
+            zplus::semantic::CallingConvention::MicrosoftX64;
+    } else {
+        function.callingConvention =
+            zplus::semantic::CallingConvention::Target;
+    }
     if (!function.blocks.empty()) {
         return;
     }
-    if (statement.body.empty()) {
+    if (statement.body.empty() && !statement.isInterrupt) {
         function.external = true;
         return;
     }
@@ -2330,6 +2367,8 @@ void IRBuilder::prepareFunction(
 
     Function& function = module.createFunction(functionName);
     function.location = statement.location;
+    function.isInterrupt = statement.isInterrupt;
+    function.interruptVector = statement.interruptVector;
     const zplus::semantic::Type signature = resolvedType(statement);
     function.returnType = signature.kind == zplus::semantic::TypeKind::Function &&
             signature.returnType
@@ -2618,6 +2657,9 @@ void IRBuilder::buildStruct(
 
     StructType type;
     type.name = canonicalName;
+    type.packed = statement.packed;
+    type.nativeLayout = statement.nativeLayout;
+    type.explicitAlignment = statement.explicitAlignment;
     const zplus::semantic::Type declarationType = resolvedType(statement);
     for (const auto& argument : declarationType.arguments) {
         if (argument.kind == zplus::semantic::TypeKind::TypeParameter) {
@@ -2630,6 +2672,7 @@ void IRBuilder::buildStruct(
         StructField irField;
         irField.name = field->name;
         irField.type = resolvedType(*field, field->type.get());
+        irField.explicitAlignment = field->explicitAlignment;
         if (field->defaultValue) {
             const auto* literal =
                 as<zplus::ast::Literal>(field->defaultValue.get());
@@ -2946,9 +2989,25 @@ Value IRBuilder::buildExpression(
         });
     }
     if (expression.resolvedType) {
-        result.type = *expression.resolvedType;
+        // Native aggregate values reached through a pointer are represented in
+        // IR by their address. Keep that representation while lowering chained
+        // field and array access; replacing it with the source-level aggregate
+        // type makes later pointer arithmetic and casts lose their pointee.
+        const bool nativeAggregateAddress =
+            result.type.kind == zplus::semantic::TypeKind::Pointer &&
+            result.type.elementType &&
+            ((expression.resolvedType->kind ==
+                  zplus::semantic::TypeKind::Custom &&
+              module.findStructType(expression.resolvedType->name) &&
+              module.findStructType(expression.resolvedType->name)->nativeLayout) ||
+             expression.resolvedType->kind ==
+                 zplus::semantic::TypeKind::Array);
+        if (!nativeAggregateAddress) {
+            result.type = *expression.resolvedType;
+        }
         forEachNewInstruction([&](Instruction& instruction) {
-            if (!result.name.empty() && instruction.result == result.name) {
+            if (!nativeAggregateAddress && !result.name.empty() &&
+                instruction.result == result.name) {
                 instruction.resultType = result.type;
                 instruction.resultTypeIsResolved = true;
             }
@@ -2987,6 +3046,7 @@ Value IRBuilder::buildLiteral(
     }
 
     Value value{expression.value, kind};
+    if (expression.resolvedType) value.type = *expression.resolvedType;
     if (kind == Value::Kind::Number) {
         double parsed = 0.0;
         if (zplus::numeric::parseLiteral(expression.value, parsed)) {
@@ -3049,6 +3109,275 @@ Value IRBuilder::buildUnary(
         );
     }
 
+    const bool increment =
+        expression.operatorType == zplus::TokenType::PlusPlus;
+    const bool decrement =
+        expression.operatorType == zplus::TokenType::MinusMinus;
+    const bool isMutation = increment || decrement;
+    const auto* identifierTarget =
+        as<zplus::ast::Identifier>(expression.operand.get());
+
+    if (isMutation && !identifierTarget) {
+        const zplus::semantic::Type targetType =
+            expression.operand->resolvedType.value_or(
+                resolvedType(expression));
+        Value one{"1", Value::Kind::Number};
+        one.numericValue = 1.0;
+        one.hasNumericValue = true;
+        one.type = targetType;
+
+        const auto updateValue = [&](const Value& oldValue) {
+            const std::string updatedName = nextTemporary();
+            Instruction update{
+                increment ? Opcode::Add : Opcode::Sub,
+                updatedName,
+                {oldValue, one}
+            };
+            update.resultType = targetType;
+            update.resultTypeIsResolved = true;
+            update.location = expression.location;
+            currentBlock->emit(std::move(update));
+            Value updated{updatedName};
+            updated.type = targetType;
+            return updated;
+        };
+
+        const auto loadThroughPointer = [&](const Value& pointer) {
+            const std::string loadedName = nextTemporary();
+            Instruction load{Opcode::Load, loadedName, {pointer}};
+            load.resultType = targetType;
+            load.resultTypeIsResolved = true;
+            load.location = expression.location;
+            currentBlock->emit(std::move(load));
+            Value oldValue{loadedName};
+            oldValue.type = targetType;
+            return oldValue;
+        };
+
+        const auto storeThroughPointer = [&](const Value& pointer,
+                                             const Value& value) {
+            currentBlock->emit(Instruction{
+                Opcode::StoreIndirect, {}, {pointer, value}});
+        };
+
+        const auto finishMutation = [&](const Value& oldValue,
+                                        const Value& updatedValue) {
+            return expression.prefix ? updatedValue : oldValue;
+        };
+
+        if (const auto* memberTarget =
+                as<zplus::ast::MemberExpression>(expression.operand.get())) {
+            if (!memberTarget->object) {
+                throw std::runtime_error(
+                    "increment/decrement member target has no object");
+            }
+
+            if (const auto* qualifier =
+                    as<zplus::ast::Identifier>(memberTarget->object.get())) {
+                const std::string qualifiedName =
+                    qualifier->name + "." + memberTarget->member;
+                const std::string variableName =
+                    module.resolveVariable(qualifiedName);
+                if (variableName != qualifiedName) {
+                    Value variable{variableName, Value::Kind::Identifier};
+                    variable.type = targetType;
+                    const std::string resultName = nextTemporary();
+                    const Opcode opcode = increment
+                        ? (expression.prefix ? Opcode::PreInc : Opcode::PostInc)
+                        : (expression.prefix ? Opcode::PreDec : Opcode::PostDec);
+                    Instruction update{opcode, resultName, {variable}};
+                    update.resultType = targetType;
+                    update.resultTypeIsResolved = true;
+                    update.location = expression.location;
+                    currentBlock->emit(std::move(update));
+                    Value result{resultName};
+                    result.type = targetType;
+                    return result;
+                }
+            }
+
+            Value object = buildExpression(
+                *memberTarget->object, module, function, currentBlock);
+            if (!currentBlock) {
+                throw std::runtime_error(
+                    "increment/decrement member target lost its block");
+            }
+
+            const bool nativeAggregatePointer =
+                object.type.kind == zplus::semantic::TypeKind::Pointer &&
+                object.type.elementType &&
+                object.type.elementType->kind ==
+                    zplus::semantic::TypeKind::Custom &&
+                module.findStructType(object.type.elementType->name) &&
+                module.findStructType(object.type.elementType->name)->nativeLayout;
+            if (nativeAggregatePointer) {
+                const auto* structure = module.findStructType(
+                    object.type.elementType->name);
+                const auto field = std::find_if(
+                    structure->fields.begin(), structure->fields.end(),
+                    [&](const StructField& candidate) {
+                        return candidate.name == memberTarget->member;
+                    });
+                if (field == structure->fields.end()) {
+                    throw std::runtime_error("native struct '" + structure->name +
+                        "' has no field '" + memberTarget->member + "'");
+                }
+
+                Value bytePointer{nextTemporary()};
+                bytePointer.type = zplus::semantic::Type::pointer(
+                    zplus::semantic::Type::u8());
+                Instruction byteCast{Opcode::PointerCast, bytePointer.name, {object}};
+                byteCast.resultType = bytePointer.type;
+                byteCast.resultTypeIsResolved = true;
+                currentBlock->emit(std::move(byteCast));
+
+                const std::size_t offset = MemoryLayoutCalculator(module).offsetOf(
+                    *object.type.elementType, memberTarget->member);
+                if (offset != 0) {
+                    Value offsetValue{std::to_string(offset), Value::Kind::Number};
+                    offsetValue.numericValue = static_cast<double>(offset);
+                    offsetValue.hasNumericValue = true;
+                    offsetValue.type = zplus::semantic::Type::usize();
+                    const std::string advancedName = nextTemporary();
+                    Instruction advance{Opcode::Add, advancedName,
+                                        {bytePointer, offsetValue}};
+                    advance.resultType = bytePointer.type;
+                    advance.resultTypeIsResolved = true;
+                    currentBlock->emit(std::move(advance));
+                    bytePointer = Value{advancedName};
+                    bytePointer.type = zplus::semantic::Type::pointer(
+                        zplus::semantic::Type::u8());
+                }
+
+                Value fieldPointer{nextTemporary()};
+                fieldPointer.type = zplus::semantic::Type::pointer(field->type);
+                Instruction fieldCast{Opcode::PointerCast, fieldPointer.name,
+                                      {bytePointer}};
+                fieldCast.resultType = fieldPointer.type;
+                fieldCast.resultTypeIsResolved = true;
+                currentBlock->emit(std::move(fieldCast));
+                const Value oldValue = loadThroughPointer(fieldPointer);
+                const Value updatedValue = updateValue(oldValue);
+                storeThroughPointer(fieldPointer, updatedValue);
+                return finishMutation(oldValue, updatedValue);
+            }
+
+            if (memberTarget->pointerAccess) {
+                if (object.type.kind != zplus::semantic::TypeKind::Pointer ||
+                    !object.type.elementType) {
+                    throw std::runtime_error(
+                        "pointer member increment requires a typed pointer");
+                }
+                const zplus::semantic::Type pointeeType =
+                    *object.type.elementType;
+                const std::string pointeeName = nextTemporary();
+                Instruction dereference{Opcode::Load, pointeeName, {object}};
+                dereference.resultType = pointeeType;
+                dereference.resultTypeIsResolved = true;
+                currentBlock->emit(std::move(dereference));
+                object = Value{pointeeName};
+                object.type = pointeeType;
+            }
+
+            const std::string oldName = nextTemporary();
+            Instruction load{Opcode::Member, oldName,
+                             {object, Value{memberTarget->member}}};
+            load.resultType = targetType;
+            load.resultTypeIsResolved = true;
+            load.location = expression.location;
+            currentBlock->emit(std::move(load));
+            Value oldValue{oldName};
+            oldValue.type = targetType;
+            const Value updatedValue = updateValue(oldValue);
+            currentBlock->emit(Instruction{
+                Opcode::MemberStore, {},
+                {object, Value{memberTarget->member}, updatedValue}});
+            return finishMutation(oldValue, updatedValue);
+        }
+
+        if (const auto* indexTarget =
+                as<zplus::ast::IndexExpression>(expression.operand.get())) {
+            if (!indexTarget->object || !indexTarget->index) {
+                throw std::runtime_error(
+                    "increment/decrement index target is incomplete");
+            }
+            Value object = buildExpression(
+                *indexTarget->object, module, function, currentBlock);
+            Value index = buildExpression(
+                *indexTarget->index, module, function, currentBlock);
+            if (!currentBlock) {
+                throw std::runtime_error(
+                    "increment/decrement index target lost its block");
+            }
+
+            if (object.type.kind == zplus::semantic::TypeKind::Pointer &&
+                object.type.elementType) {
+                if (index.kind == Value::Kind::Number &&
+                    !zplus::semantic::isIntegerType(index.type.kind) &&
+                    index.hasNumericValue && std::isfinite(index.numericValue) &&
+                    std::floor(index.numericValue) == index.numericValue) {
+                    index.type = zplus::semantic::Type::isize();
+                }
+                const std::string addressName = nextTemporary();
+                Instruction address{Opcode::Add, addressName, {object, index}};
+                address.resultType = object.type;
+                address.resultTypeIsResolved = true;
+                currentBlock->emit(std::move(address));
+                Value pointer{addressName};
+                pointer.type = object.type;
+                const Value oldValue = loadThroughPointer(pointer);
+                const Value updatedValue = updateValue(oldValue);
+                storeThroughPointer(pointer, updatedValue);
+                return finishMutation(oldValue, updatedValue);
+            }
+
+            const std::string oldName = nextTemporary();
+            Instruction load{Opcode::Index, oldName, {object, index}};
+            load.resultType = targetType;
+            load.resultTypeIsResolved = true;
+            load.location = expression.location;
+            currentBlock->emit(std::move(load));
+            Value oldValue{oldName};
+            oldValue.type = targetType;
+            const Value updatedValue = updateValue(oldValue);
+            currentBlock->emit(Instruction{
+                Opcode::IndexStore, {}, {object, index, updatedValue}});
+            return finishMutation(oldValue, updatedValue);
+        }
+
+        if (const auto* dereferenceTarget =
+                as<zplus::ast::UnaryExpression>(expression.operand.get());
+            dereferenceTarget &&
+            dereferenceTarget->operatorType == zplus::TokenType::Star &&
+            dereferenceTarget->operand) {
+            const Value pointer = buildExpression(
+                *dereferenceTarget->operand, module, function, currentBlock);
+            const Value oldValue = loadThroughPointer(pointer);
+            const Value updatedValue = updateValue(oldValue);
+            storeThroughPointer(pointer, updatedValue);
+            return finishMutation(oldValue, updatedValue);
+        }
+    }
+
+    if (expression.operatorType == zplus::TokenType::Minus &&
+        expression.resolvedType &&
+        zplus::semantic::isSignedIntegerType(
+            expression.resolvedType->kind)) {
+        if (const auto* literal =
+                as<zplus::ast::Literal>(expression.operand.get());
+            literal &&
+            literal->kind == zplus::ast::Literal::Kind::Number &&
+            literal->value == std::to_string(
+                std::uint64_t{1} <<
+                (zplus::semantic::integerWidthBits(
+                    expression.resolvedType->kind) - 1))) {
+            auto minimum = *literal;
+            minimum.value = "-" + literal->value;
+            minimum.resolvedType = expression.resolvedType;
+            return buildLiteral(minimum);
+        }
+    }
+
     Value operand =
         buildExpression(
             *expression.operand,
@@ -3089,6 +3418,10 @@ Value IRBuilder::buildUnary(
 
         case zplus::TokenType::Star:
             opcode = Opcode::Load;
+            break;
+
+        case zplus::TokenType::BitAnd:
+            opcode = Opcode::AddressOf;
             break;
 
         case zplus::TokenType::PlusPlus:
@@ -3217,6 +3550,7 @@ Value IRBuilder::buildLambda(
         : 0;
     closure.resultType = zplus::semantic::Type::function(
         std::move(parameterTypes), returnType);
+    closure.resultType.isClosureFunction = true;
     closure.operands.push_back(
         Value{lambdaName, Value::Kind::Identifier});
     for (const std::string& capture : expression.captures) {
@@ -3340,6 +3674,45 @@ Value IRBuilder::buildBinary(
         );
     }
 
+    const bool leftInteger =
+        zplus::semantic::isIntegerType(left.type.kind);
+    const bool rightInteger =
+        zplus::semantic::isIntegerType(right.type.kind);
+    const auto isWholeIntegerLiteral = [](const Value& value) {
+        if (value.kind != Value::Kind::Number || value.name.empty()) {
+            return false;
+        }
+        if (value.name.find('.') != std::string::npos) return false;
+        const bool hexadecimal =
+            value.name.size() > 2 && value.name[0] == '0' &&
+            (value.name[1] == 'x' || value.name[1] == 'X');
+        const bool binary =
+            value.name.size() > 2 && value.name[0] == '0' &&
+            (value.name[1] == 'b' || value.name[1] == 'B');
+        if (!hexadecimal && !binary &&
+            value.name.find_first_of("eE") != std::string::npos) {
+            return false;
+        }
+        return true;
+    };
+    if (leftInteger || rightInteger) {
+        if (leftInteger && right.kind == Value::Kind::Number &&
+            !zplus::semantic::isIntegerType(right.type.kind) &&
+            isWholeIntegerLiteral(right)) {
+            right.type = left.type;
+        } else if (rightInteger &&
+                   left.kind == Value::Kind::Number &&
+                   !zplus::semantic::isIntegerType(left.type.kind) &&
+                   isWholeIntegerLiteral(left)) {
+            left.type = right.type;
+        } else if (leftInteger && rightInteger) {
+            const zplus::semantic::Type common =
+                zplus::semantic::commonIntegerType(left.type, right.type);
+            left.type = common;
+            right.type = common;
+        }
+    }
+
     if (!currentBlock) {
         throw std::runtime_error(
             "binary expression lost its basic block"
@@ -3349,18 +3722,13 @@ Value IRBuilder::buildBinary(
     const std::string result =
         nextTemporary();
 
-    currentBlock->emit(
-        Instruction{
-            binaryOpcode(
-                expression.operatorType
-            ),
-            result,
-            {
-                left,
-                right
-            }
-        }
-    );
+    Instruction instruction{
+        binaryOpcode(expression.operatorType),
+        result,
+        {left, right}
+    };
+    instruction.location = expression.location;
+    currentBlock->emit(std::move(instruction));
 
     return Value{
         result
@@ -3404,6 +3772,68 @@ Value IRBuilder::buildAssignment(
         );
         if (!currentBlock) {
             throw std::runtime_error("indexed assignment target lost its block");
+        }
+
+        if (object.type.kind == zplus::semantic::TypeKind::Pointer &&
+            object.type.elementType) {
+            Value pointerIndex = index;
+            if (pointerIndex.kind == Value::Kind::Number &&
+                !zplus::semantic::isIntegerType(pointerIndex.type.kind) &&
+                pointerIndex.hasNumericValue &&
+                std::isfinite(pointerIndex.numericValue) &&
+                std::floor(pointerIndex.numericValue) ==
+                    pointerIndex.numericValue) {
+                pointerIndex.type = zplus::semantic::Type::isize();
+            }
+            const std::string addressName = nextTemporary();
+            Instruction advance{
+                Opcode::Add, addressName, {object, pointerIndex}};
+            advance.resultType = object.type;
+            advance.resultTypeIsResolved = true;
+            currentBlock->emit(std::move(advance));
+            Value address{addressName};
+            address.type = object.type;
+            Value assignedValue = buildExpression(
+                *expression.value, module, function, currentBlock);
+            if (!currentBlock) {
+                throw std::runtime_error(
+                    "pointer indexed assignment lost its block");
+            }
+            if (expression.operatorType != zplus::TokenType::Equal) {
+                const std::string loadedName = nextTemporary();
+                Instruction load{Opcode::Load, loadedName, {address}};
+                load.resultType = *object.type.elementType;
+                load.resultTypeIsResolved = true;
+                currentBlock->emit(std::move(load));
+                Opcode operationOpcode;
+                switch (expression.operatorType) {
+                    case zplus::TokenType::PlusEqual: operationOpcode = Opcode::Add; break;
+                    case zplus::TokenType::MinusEqual: operationOpcode = Opcode::Sub; break;
+                    case zplus::TokenType::StarEqual: operationOpcode = Opcode::Mul; break;
+                    case zplus::TokenType::SlashEqual: operationOpcode = Opcode::Div; break;
+                    case zplus::TokenType::PercentEqual: operationOpcode = Opcode::Mod; break;
+                    case zplus::TokenType::AndEqual: operationOpcode = Opcode::BitAnd; break;
+                    case zplus::TokenType::OrEqual: operationOpcode = Opcode::BitOr; break;
+                    case zplus::TokenType::XorEqual: operationOpcode = Opcode::BitXor; break;
+                    case zplus::TokenType::LeftShiftEqual: operationOpcode = Opcode::ShiftLeft; break;
+                    case zplus::TokenType::RightShiftEqual: operationOpcode = Opcode::ShiftRight; break;
+                    default:
+                        throw std::runtime_error(
+                            "unsupported pointer indexed assignment operator");
+                }
+                const std::string resultName = nextTemporary();
+                Instruction operation{
+                    operationOpcode, resultName,
+                    {Value{loadedName}, assignedValue}};
+                operation.resultType = resolvedType(expression);
+                operation.resultTypeIsResolved = true;
+                currentBlock->emit(std::move(operation));
+                assignedValue = Value{resultName};
+                assignedValue.type = *object.type.elementType;
+            }
+            currentBlock->emit(Instruction{
+                Opcode::StoreIndirect, {}, {address, assignedValue}});
+            return assignedValue;
         }
 
         Value assignedValue;
@@ -3460,6 +3890,57 @@ Value IRBuilder::buildAssignment(
         return assignedValue;
     }
 
+    if (const auto* dereferenceTarget =
+            as<zplus::ast::UnaryExpression>(expression.target.get());
+        dereferenceTarget &&
+        dereferenceTarget->operatorType == zplus::TokenType::Star &&
+        dereferenceTarget->operand) {
+        const Value pointer = buildExpression(
+            *dereferenceTarget->operand, module, function, currentBlock);
+        if (!currentBlock) {
+            throw std::runtime_error(
+                "indirect assignment target lost its block");
+        }
+        Value assignedValue = buildExpression(
+            *expression.value, module, function, currentBlock);
+        if (!currentBlock) {
+            throw std::runtime_error("indirect assignment lost its block");
+        }
+        if (expression.operatorType != zplus::TokenType::Equal) {
+            const std::string loadedName = nextTemporary();
+            Instruction load{Opcode::Load, loadedName, {pointer}};
+            load.resultType = dereferenceTarget->resolvedType.value_or(
+                zplus::semantic::Type::unknown());
+            currentBlock->emit(std::move(load));
+            Opcode operationOpcode;
+            switch (expression.operatorType) {
+                case zplus::TokenType::PlusEqual: operationOpcode = Opcode::Add; break;
+                case zplus::TokenType::MinusEqual: operationOpcode = Opcode::Sub; break;
+                case zplus::TokenType::StarEqual: operationOpcode = Opcode::Mul; break;
+                case zplus::TokenType::SlashEqual: operationOpcode = Opcode::Div; break;
+                case zplus::TokenType::PercentEqual: operationOpcode = Opcode::Mod; break;
+                case zplus::TokenType::AndEqual: operationOpcode = Opcode::BitAnd; break;
+                case zplus::TokenType::OrEqual: operationOpcode = Opcode::BitOr; break;
+                case zplus::TokenType::XorEqual: operationOpcode = Opcode::BitXor; break;
+                case zplus::TokenType::LeftShiftEqual: operationOpcode = Opcode::ShiftLeft; break;
+                case zplus::TokenType::RightShiftEqual: operationOpcode = Opcode::ShiftRight; break;
+                default:
+                    throw std::runtime_error(
+                        "unsupported indirect assignment operator");
+            }
+            const std::string resultName = nextTemporary();
+            Instruction operation{
+                operationOpcode, resultName, {Value{loadedName}, assignedValue}};
+            operation.resultType = resolvedType(expression);
+            currentBlock->emit(std::move(operation));
+            assignedValue = Value{resultName};
+        }
+        Instruction store{
+            Opcode::StoreIndirect, {}, {pointer, assignedValue}};
+        currentBlock->emit(std::move(store));
+        return assignedValue;
+    }
+
     if (const auto* memberTarget =
             as<zplus::ast::MemberExpression>(expression.target.get());
         memberTarget && memberTarget->object) {
@@ -3493,6 +3974,119 @@ Value IRBuilder::buildAssignment(
         }
         const Value object = buildExpression(
             *memberTarget->object, module, function, currentBlock);
+        const bool nativeAggregatePointer =
+            object.type.kind == zplus::semantic::TypeKind::Pointer &&
+            object.type.elementType &&
+            object.type.elementType->kind == zplus::semantic::TypeKind::Custom &&
+            module.findStructType(object.type.elementType->name) &&
+            module.findStructType(object.type.elementType->name)->nativeLayout;
+        if ((memberTarget->pointerAccess || nativeAggregatePointer) &&
+            nativeAggregatePointer) {
+            const auto* structure = module.findStructType(
+                object.type.elementType->name);
+            const auto field = std::find_if(
+                structure->fields.begin(), structure->fields.end(),
+                [&](const StructField& candidate) {
+                    return candidate.name == memberTarget->member;
+                });
+            if (field == structure->fields.end()) {
+                throw std::runtime_error("native struct '" + structure->name +
+                    "' has no field '" + memberTarget->member + "'");
+            }
+            if (field->type.kind == zplus::semantic::TypeKind::Custom) {
+                throw std::runtime_error(
+                    "assigning a native aggregate field by value is unsupported; "
+                    "assign its scalar fields through the aggregate pointer");
+            }
+            const std::size_t offset = MemoryLayoutCalculator(module).offsetOf(
+                *object.type.elementType, memberTarget->member);
+            Value bytePointer{nextTemporary()};
+            bytePointer.type = zplus::semantic::Type::pointer(
+                zplus::semantic::Type::u8());
+            Instruction byteCast{Opcode::PointerCast, bytePointer.name, {object}};
+            byteCast.resultType = bytePointer.type;
+            byteCast.resultTypeIsResolved = true;
+            currentBlock->emit(std::move(byteCast));
+            if (offset != 0) {
+                Value offsetValue{std::to_string(offset), Value::Kind::Number};
+                offsetValue.numericValue = static_cast<double>(offset);
+                offsetValue.hasNumericValue = true;
+                offsetValue.type = zplus::semantic::Type::usize();
+                const std::string advancedName = nextTemporary();
+                Instruction advance{Opcode::Add, advancedName,
+                                    {bytePointer, offsetValue}};
+                advance.resultType = bytePointer.type;
+                advance.resultTypeIsResolved = true;
+                currentBlock->emit(std::move(advance));
+                bytePointer = Value{advancedName};
+                bytePointer.type = zplus::semantic::Type::pointer(
+                    zplus::semantic::Type::u8());
+            }
+            const zplus::semantic::Type fieldPointerType =
+                zplus::semantic::Type::pointer(field->type);
+            const std::string fieldPointerName = nextTemporary();
+            Instruction fieldCast{Opcode::PointerCast, fieldPointerName,
+                                  {bytePointer}};
+            fieldCast.resultType = fieldPointerType;
+            fieldCast.resultTypeIsResolved = true;
+            currentBlock->emit(std::move(fieldCast));
+            Value fieldPointer{fieldPointerName};
+            fieldPointer.type = fieldPointerType;
+            Value assignedValue = buildExpression(
+                *expression.value, module, function, currentBlock);
+            if (!currentBlock) {
+                throw std::runtime_error("native pointer field assignment lost its block");
+            }
+            if (expression.operatorType != zplus::TokenType::Equal) {
+                const std::string currentValue = nextTemporary();
+                Instruction load{Opcode::Load, currentValue, {fieldPointer}};
+                load.resultType = field->type;
+                load.resultTypeIsResolved = true;
+                currentBlock->emit(std::move(load));
+                Opcode opcode;
+                switch (expression.operatorType) {
+                    case zplus::TokenType::PlusEqual: opcode = Opcode::Add; break;
+                    case zplus::TokenType::MinusEqual: opcode = Opcode::Sub; break;
+                    case zplus::TokenType::StarEqual: opcode = Opcode::Mul; break;
+                    case zplus::TokenType::SlashEqual: opcode = Opcode::Div; break;
+                    case zplus::TokenType::PercentEqual: opcode = Opcode::Mod; break;
+                    case zplus::TokenType::AndEqual: opcode = Opcode::BitAnd; break;
+                    case zplus::TokenType::OrEqual: opcode = Opcode::BitOr; break;
+                    case zplus::TokenType::XorEqual: opcode = Opcode::BitXor; break;
+                    case zplus::TokenType::LeftShiftEqual: opcode = Opcode::ShiftLeft; break;
+                    case zplus::TokenType::RightShiftEqual: opcode = Opcode::ShiftRight; break;
+                    default:
+                        throw std::runtime_error(
+                            "unsupported native pointer field assignment operator");
+                }
+                const std::string resultName = nextTemporary();
+                Instruction operation{opcode, resultName,
+                                      {Value{currentValue}, assignedValue}};
+                operation.resultType = resolvedType(expression);
+                operation.resultTypeIsResolved = true;
+                currentBlock->emit(std::move(operation));
+                assignedValue = Value{resultName};
+                assignedValue.type = field->type;
+            }
+            currentBlock->emit(Instruction{
+                Opcode::StoreIndirect, {}, {fieldPointer, assignedValue}});
+            return assignedValue;
+        }
+        Value memberObject = object;
+        if (memberTarget->pointerAccess) {
+            if (object.type.kind != zplus::semantic::TypeKind::Pointer ||
+                !object.type.elementType) {
+                throw std::runtime_error(
+                    "pointer member assignment requires a typed pointer");
+            }
+            const std::string pointeeName = nextTemporary();
+            Instruction dereference{Opcode::Load, pointeeName, {object}};
+            dereference.resultType = *object.type.elementType;
+            dereference.resultTypeIsResolved = true;
+            currentBlock->emit(std::move(dereference));
+            memberObject = Value{pointeeName};
+            memberObject.type = *object.type.elementType;
+        }
         Value assignedValue = buildExpression(
             *expression.value, module, function, currentBlock);
         if (!currentBlock) {
@@ -3501,7 +4095,8 @@ Value IRBuilder::buildAssignment(
         if (expression.operatorType != zplus::TokenType::Equal) {
             const std::string currentValue = nextTemporary();
             Instruction load{
-                Opcode::Member, currentValue, {object, Value{memberTarget->member}}};
+                Opcode::Member, currentValue,
+                {memberObject, Value{memberTarget->member}}};
             load.resultType = memberTarget->resolvedType.value_or(
                 zplus::semantic::Type::unknown());
             currentBlock->emit(std::move(load));
@@ -3529,7 +4124,8 @@ Value IRBuilder::buildAssignment(
             assignedValue = Value{result};
         }
         currentBlock->emit(Instruction{
-            Opcode::MemberStore, {}, {object, Value{memberTarget->member}, assignedValue}
+            Opcode::MemberStore, {},
+            {memberObject, Value{memberTarget->member}, assignedValue}
         });
         return assignedValue;
     }
@@ -3708,13 +4304,117 @@ Value IRBuilder::buildCall(
         );
     }
 
+    if (const auto* identifier =
+            as<zplus::ast::Identifier>(expression.callee.get());
+        identifier && identifier->name == "ptrCast") {
+        if (expression.arguments.size() != 1 ||
+            !expression.arguments.front()) {
+            throw std::runtime_error(
+                "ptrCast<T>(value) requires exactly one argument");
+        }
+        Value source = buildExpression(
+            *expression.arguments.front(), module, function, currentBlock);
+        const std::string result = nextTemporary();
+        Instruction cast{Opcode::PointerCast, result, {source}};
+        cast.resultType = resolvedType(expression);
+        cast.resultTypeIsResolved = true;
+        cast.location = expression.location;
+        currentBlock->emit(std::move(cast));
+        Value converted{result};
+        converted.type = resolvedType(expression);
+        return converted;
+    }
+
+    if (const auto* identifier =
+            as<zplus::ast::Identifier>(expression.callee.get());
+        identifier && (identifier->name == "sizeof" ||
+                       identifier->name == "alignof" ||
+                       identifier->name == "offsetof")) {
+        if (expression.resolvedTypeArguments.size() != 1) {
+            throw std::runtime_error("layout query is missing its resolved type");
+        }
+        const MemoryLayoutCalculator calculator(module);
+        std::size_t result = 0;
+        if (identifier->name == "sizeof") {
+            result = calculator.sizeOf(expression.resolvedTypeArguments.front());
+        } else if (identifier->name == "alignof") {
+            result = calculator.alignOf(expression.resolvedTypeArguments.front());
+        } else {
+            if (expression.arguments.size() != 1 || !expression.arguments.front()) {
+                throw std::runtime_error("offsetof<T> requires a field name");
+            }
+            const auto* field = as<zplus::ast::Literal>(
+                expression.arguments.front().get());
+            if (!field || field->kind != zplus::ast::Literal::Kind::String) {
+                throw std::runtime_error("offsetof<T> field name must be a string literal");
+            }
+            result = calculator.offsetOf(expression.resolvedTypeArguments.front(),
+                                         field->value);
+        }
+        Value constant{std::to_string(result), Value::Kind::Number};
+        constant.numericValue = static_cast<double>(result);
+        constant.hasNumericValue = true;
+        constant.type = zplus::semantic::Type::usize();
+        return constant;
+    }
+
+    if (const auto* identifier =
+            as<zplus::ast::Identifier>(expression.callee.get());
+        identifier &&
+        (identifier->name == "number" || identifier->name == "int" ||
+         identifier->name == "i8" || identifier->name == "i16" ||
+         identifier->name == "i32" || identifier->name == "i64" ||
+         identifier->name == "u8" || identifier->name == "u16" ||
+         identifier->name == "u32" || identifier->name == "u64" ||
+         identifier->name == "isize" || identifier->name == "usize")) {
+        if (expression.arguments.size() != 1 || !expression.arguments.front()) {
+            throw std::runtime_error(
+                identifier->name + "(value) expects exactly one argument");
+        }
+        Value source = buildExpression(
+            *expression.arguments.front(), module, function, currentBlock);
+        const std::string result = nextTemporary();
+        Instruction conversion{Opcode::ConvertInt, result, {source}};
+        conversion.resultType = resolvedType(expression);
+        conversion.resultTypeIsResolved = true;
+        conversion.location = expression.location;
+        currentBlock->emit(std::move(conversion));
+        Value converted{result};
+        converted.type = resolvedType(expression);
+        return converted;
+    }
+
     const auto* memberCallee =
         as<zplus::ast::MemberExpression>(expression.callee.get());
     const bool instanceMethod =
         memberCallee && memberCallee->requiresReceiver;
     Value callee;
+    bool directCall = false;
     if (memberCallee && !memberCallee->resolvedName.empty()) {
         callee = Value{memberCallee->resolvedName, Value::Kind::Identifier};
+        directCall = true;
+    } else if (memberCallee && memberCallee->object) {
+        if (const auto* qualifier =
+                as<zplus::ast::Identifier>(memberCallee->object.get())) {
+            const std::string qualifiedName =
+                qualifier->name + "." + memberCallee->member;
+            const std::string resolvedName =
+                module.resolveFunction(qualifiedName);
+            if (module.findFunction(resolvedName)) {
+                callee = Value{resolvedName, Value::Kind::Identifier};
+                directCall = true;
+            } else {
+                callee = buildExpression(
+                    *expression.callee, module, function, currentBlock);
+            }
+        } else {
+            callee = buildExpression(
+                *expression.callee, module, function, currentBlock);
+        }
+    } else if (instanceMethod) {
+        callee = buildExpression(
+            *expression.callee, module, function, currentBlock);
+        directCall = true;
     } else if (const auto* identifier =
                    as<zplus::ast::Identifier>(expression.callee.get())) {
         const std::string resolved =
@@ -3723,10 +4423,36 @@ Value IRBuilder::buildCall(
                 : identifier->bindingName;
         const std::string functionName =
             module.resolveFunction(resolved);
-        if (module.findFunction(functionName)) {
-            callee = Value{functionName, Value::Kind::Identifier};
+        const std::string resolvedByName =
+            module.resolveFunction(identifier->name);
+        const std::string resolvedByBinding =
+            identifier->bindingName.empty()
+                ? resolvedByName
+                : module.resolveFunction(identifier->bindingName);
+        const std::string directName =
+            module.findFunction(functionName)
+                ? functionName
+                : module.findFunction(resolvedByName)
+                    ? resolvedByName
+                    : module.findFunction(resolvedByBinding)
+                        ? resolvedByBinding
+                        : std::string();
+        const bool directIdentifier =
+            !directName.empty() &&
+            (identifier->bindingName.empty() ||
+             identifier->bindingName == identifier->name ||
+             !directName.starts_with("__zplus_binding$"));
+        if (directIdentifier) {
+            callee = Value{directName, Value::Kind::Identifier};
+            directCall = true;
         } else {
             callee = buildExpression(*expression.callee, module, function, currentBlock);
+        }
+        callee.type = resolvedType(*expression.callee);
+        if (callee.type.kind ==
+                zplus::semantic::TypeKind::Function &&
+            callee.type.isClosureFunction) {
+            directCall = true;
         }
     } else {
         callee = buildExpression(*expression.callee, module, function, currentBlock);
@@ -3771,8 +4497,35 @@ Value IRBuilder::buildCall(
         }
     }
 
+    const auto* calleeIdentifier =
+        as<zplus::ast::Identifier>(expression.callee.get());
+    const bool directBuiltin =
+        (calleeIdentifier && calleeIdentifier->bindingName.empty()) ||
+        callee.name == "string" || callee.name == "character" ||
+        callee.name == "bool" ||
+        callee.name.find("::") != std::string::npos ||
+        callee.name == "say" || callee.name == "printz" ||
+        callee.name == "pop" || callee.name == "push" ||
+        callee.name == "insert" || callee.name == "remove" ||
+        callee.name == "clear" || callee.name == "contains" ||
+        callee.name == "length" || callee.name == "toString" ||
+        callee.name == "to_string" || callee.name == "toNumber" ||
+        callee.name == "to_number" || callee.name == "format" ||
+        callee.name == "range" || callee.name == "min" ||
+        callee.name == "max" || callee.name == "abs" ||
+        callee.name == "sqrt" || callee.name == "floor" ||
+        callee.name == "ceil" || callee.name == "round" ||
+        callee.name == "read" || callee.name == "read_integer" ||
+        callee.name == "read_number" || callee.name == "read_boolean" ||
+        callee.name == "print" || callee.name == "println" ||
+        callee.name == "normalize" || callee.name == "text::normalize" ||
+        callee.name == "time" ||
+        callee.name == "printm" || callee.name.starts_with("__zp_") ||
+        callee.name.starts_with("__z");
+    if (directBuiltin) directCall = true;
+    const bool indirectCall = !directCall;
     Instruction instruction{
-        Opcode::Call,
+        indirectCall ? Opcode::CallIndirect : Opcode::Call,
         result
     };
     instruction.location = expression.location;
@@ -3904,16 +4657,59 @@ Value IRBuilder::buildIndex(
     const std::string result =
         nextTemporary();
 
-    currentBlock->emit(
-        Instruction{
-            Opcode::Index,
-            result,
-            {
-                object,
-                index
-            }
+    if (object.type.kind == zplus::semantic::TypeKind::Pointer &&
+        object.type.elementType) {
+        Value pointerIndex = index;
+        if (pointerIndex.kind == Value::Kind::Number &&
+            !zplus::semantic::isIntegerType(pointerIndex.type.kind) &&
+            pointerIndex.hasNumericValue &&
+            std::isfinite(pointerIndex.numericValue) &&
+            std::floor(pointerIndex.numericValue) == pointerIndex.numericValue) {
+            pointerIndex.type = zplus::semantic::Type::isize();
         }
-    );
+        const std::string addressName = nextTemporary();
+        Instruction advance{
+            Opcode::Add, addressName, {object, pointerIndex}};
+        advance.resultType = object.type;
+        advance.resultTypeIsResolved = true;
+        currentBlock->emit(std::move(advance));
+        Value address{addressName};
+        address.type = object.type;
+        if (object.type.elementType->kind ==
+                zplus::semantic::TypeKind::Array &&
+            object.type.elementType->fixedArrayLength &&
+            object.type.elementType->elementType) {
+            const std::string elementPointerName = nextTemporary();
+            const zplus::semantic::Type elementPointerType =
+                zplus::semantic::Type::pointer(
+                    *object.type.elementType->elementType);
+            Instruction cast{Opcode::PointerCast, elementPointerName, {address}};
+            cast.resultType = elementPointerType;
+            cast.resultTypeIsResolved = true;
+            currentBlock->emit(std::move(cast));
+            Value elementPointer{elementPointerName};
+            elementPointer.type = elementPointerType;
+            return elementPointer;
+        }
+        const auto* structure =
+            object.type.elementType->kind == zplus::semantic::TypeKind::Custom
+                ? module.findStructType(object.type.elementType->name)
+                : nullptr;
+        if (structure && structure->nativeLayout) {
+            return address;
+        }
+        Instruction load{Opcode::Load, result, {address}};
+        load.resultType = *object.type.elementType;
+        load.resultTypeIsResolved = true;
+        currentBlock->emit(std::move(load));
+        Value value{result};
+        value.type = *object.type.elementType;
+        return value;
+    }
+
+    Instruction instruction{Opcode::Index, result, {object, index}};
+    instruction.location = expression.location;
+    currentBlock->emit(std::move(instruction));
 
     return Value{
         result
@@ -3992,15 +4788,108 @@ Value IRBuilder::buildMember(
             "member expression lost its basic block"
         );
     }
+    const bool objectIsNativeAggregatePointer =
+        object.type.kind == zplus::semantic::TypeKind::Pointer &&
+        object.type.elementType &&
+        object.type.elementType->kind == zplus::semantic::TypeKind::Custom &&
+        module.findStructType(object.type.elementType->name) &&
+        module.findStructType(object.type.elementType->name)->nativeLayout;
+    if ((expression.pointerAccess || objectIsNativeAggregatePointer) &&
+        object.type.kind == zplus::semantic::TypeKind::Pointer &&
+        object.type.elementType &&
+        object.type.elementType->kind == zplus::semantic::TypeKind::Custom) {
+        const auto* structure = module.findStructType(object.type.elementType->name);
+        if (structure && structure->nativeLayout) {
+            const auto field = std::find_if(
+                structure->fields.begin(), structure->fields.end(),
+                [&](const StructField& candidate) {
+                    return candidate.name == expression.member;
+                });
+            if (field == structure->fields.end()) {
+                throw std::runtime_error("native struct '" + structure->name +
+                    "' has no field '" + expression.member + "'");
+            }
+            const MemoryLayoutCalculator layout(module);
+            const std::size_t offset = layout.offsetOf(
+                *object.type.elementType, expression.member);
+            Value bytePointer{nextTemporary()};
+            bytePointer.type = zplus::semantic::Type::pointer(
+                zplus::semantic::Type::u8());
+            Instruction byteCast{Opcode::PointerCast, bytePointer.name, {object}};
+            byteCast.resultType = bytePointer.type;
+            byteCast.resultTypeIsResolved = true;
+            currentBlock->emit(std::move(byteCast));
+            if (offset != 0) {
+                Value offsetValue{std::to_string(offset), Value::Kind::Number};
+                offsetValue.numericValue = static_cast<double>(offset);
+                offsetValue.hasNumericValue = true;
+                offsetValue.type = zplus::semantic::Type::usize();
+                const std::string advancedName = nextTemporary();
+                Instruction advance{Opcode::Add, advancedName,
+                                    {bytePointer, offsetValue}};
+                advance.resultType = bytePointer.type;
+                advance.resultTypeIsResolved = true;
+                currentBlock->emit(std::move(advance));
+                bytePointer = Value{advancedName};
+                bytePointer.type = zplus::semantic::Type::pointer(
+                    zplus::semantic::Type::u8());
+            }
+            const zplus::semantic::Type fieldType = field->type;
+            const zplus::semantic::Type storageType =
+                fieldType.kind == zplus::semantic::TypeKind::Array &&
+                fieldType.fixedArrayLength && fieldType.elementType
+                    ? *fieldType.elementType : fieldType;
+            const std::string fieldPointerName = nextTemporary();
+            const zplus::semantic::Type fieldPointerType =
+                zplus::semantic::Type::pointer(storageType);
+            Instruction fieldCast{Opcode::PointerCast, fieldPointerName,
+                                  {bytePointer}};
+            fieldCast.resultType = fieldPointerType;
+            fieldCast.resultTypeIsResolved = true;
+            currentBlock->emit(std::move(fieldCast));
+            Value fieldPointer{fieldPointerName};
+            fieldPointer.type = fieldPointerType;
+            if (fieldType.kind == zplus::semantic::TypeKind::Array &&
+                fieldType.fixedArrayLength) {
+                return fieldPointer;
+            }
+            if (fieldType.kind == zplus::semantic::TypeKind::Custom) {
+                Value aggregate{fieldPointerName};
+                aggregate.type = fieldPointerType;
+                return aggregate;
+            }
+            const std::string loadedName = nextTemporary();
+            Instruction load{Opcode::Load, loadedName, {fieldPointer}};
+            load.resultType = fieldType;
+            load.resultTypeIsResolved = true;
+            currentBlock->emit(std::move(load));
+            Value loaded{loadedName};
+            loaded.type = fieldType;
+            return loaded;
+        }
+    }
+    if (expression.pointerAccess) {
+        if (object.type.kind != zplus::semantic::TypeKind::Pointer ||
+            !object.type.elementType) {
+            throw std::runtime_error(
+                "pointer member access requires a typed pointer");
+        }
+        const zplus::semantic::Type pointeeType = *object.type.elementType;
+        const std::string pointeeName = nextTemporary();
+        Instruction dereference{Opcode::Load, pointeeName, {object}};
+        dereference.resultType = pointeeType;
+        dereference.resultTypeIsResolved = true;
+        currentBlock->emit(std::move(dereference));
+        object = Value{pointeeName};
+        object.type = pointeeType;
+    }
 
     const std::string result =
         nextTemporary();
 
     currentBlock->emit(
         Instruction{
-            expression.pointerAccess
-                ? Opcode::MemberPointer
-                : Opcode::Member,
+            Opcode::Member,
             result,
             {
                 object,

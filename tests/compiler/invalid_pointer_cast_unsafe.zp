@@ -1,0 +1,4 @@
+start {
+    let pointer: i32* = null
+    let converted: u8* = ptrCast<u8*>(pointer)
+} stop

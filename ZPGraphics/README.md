@@ -10,6 +10,58 @@ ZGraphics is a graphics module for Z+. The current implementation opens real nat
 
 The public C++ facade is in `ZPGraphics/ZGraphics.hpp`; native implementations are separated under `ZPGraphics/Platform/`. Z+ calls use the `zp.graphics` wrapper in `stdlib/zp/graphics/graphics.zh`. `zp run` dispatches through the interpreter; Windows x64 native programs call the same C++ graphics implementation through the packaged `zgraphics_runtime.dll`.
 
+## Software framebuffer
+
+`zplus::graphics::Framebuffer` provides an RGBA software surface without a
+window, Vulkan, or a GPU driver. It stores pixels in row-major order and owns
+its buffer. The public mutable pixel span supports direct writes; `pixel`
+checks coordinates and `setPixel` returns `false` for an out-of-bounds write.
+Drawing methods clip to the surface. Dimensions are limited to 16384 per side
+and 16777216 total pixels.
+
+```cpp
+#include "ZGraphics.hpp"
+
+zplus::graphics::Framebuffer frame(320, 200, {0, 0, 0, 255});
+frame.setPixel(4, 8, {255, 0, 0, 255});
+frame.drawLine(-10, 10, 100, 40, {0, 255, 0, 255});
+frame.drawRectangle(20, 20, 60, 30, {0, 0, 255, 255}, true);
+const zplus::graphics::Color sample = frame.pixel(4, 8);
+```
+
+The surface is also exposed to Z+ through `zp.graphics`:
+
+```zp
+use zp.graphics
+
+fn main(): void {
+    let frame = graphics.framebufferCreate(320, 200, "#000000")
+    graphics.framebufferSetPixel(frame, 4, 8, "#FF0000")
+    graphics.framebufferDrawLine(frame, 0, 0, 100, 40, "#00FF00", 1)
+    let sample: string = graphics.framebufferGetPixel(frame, 4, 8)
+    let firstByte: number = graphics.framebufferReadByte(frame, 0)
+    graphics.framebufferDestroy(frame)
+}
+```
+
+Z+ framebuffer operations run in the interpreter on Windows and Linux without
+initializing a display. The Windows x64 native runtime provides the same API.
+`framebufferReadByte` and `framebufferWriteByte` expose row-major RGBA bytes;
+all indices and values are checked. Pixel writes return `false` outside the
+surface, while pixel reads outside it raise a runtime diagnostic. Shape
+operations clip at the surface edge. `framebufferPresent(window, frame)` copies
+the CPU pixels into a window's draw buffer; call `update(window)`, `show`, or
+`run` to publish that frame. Presentation requires a platform window, while
+creating, drawing, and testing the framebuffer does not. Native Z+ graphics
+calls remain Windows x64 only; the Linux interpreter supports the software
+framebuffer API.
+
+`zgraphics_core` checks C++ framebuffer writes, reads, shape rasterization,
+clipping, color preservation, invalid dimensions, and buffer access without
+opening a window. `zgraphics_framebuffer_api` checks the same functionality
+through Z+ in the interpreter. The Windows native graphics integration also
+creates, draws, reads, presents, and destroys a framebuffer.
+
 ## Build and run
 
 Configure and build with the repository's normal CMake commands:
@@ -41,19 +93,19 @@ The compiler copies `zgraphics_runtime.dll` beside the requested executable. Kee
 
 ## Z+ API
 
-Import the module with `use zp.graphics`. Its default namespace alias is `graphics`; an explicit alias can be supplied with `as`. Window handles are numeric IDs owned by the runtime's single graphics application. The `start { ... } stop` example below is complete:
+Import the module with `use zp.graphics`. Its default namespace alias is `graphics`; an explicit alias can be supplied with `as`. Window handles are numeric IDs owned by the runtime's single graphics application. The following `fn main(): void` example is complete:
 
 ```zp
 use zp.graphics
 
-start {
+fn main(): void {
     let app = graphics.createWindow("Z+ demo", 720, 420)
     graphics.background(app, "#18202B")
     graphics.text(app, "Hello from Z+", 32, 36, "#FFFFFF", 28)
     graphics.rectangle(app, 32, 100, 220, 70, "#2563EB", true, 1)
     graphics.show(app)
     graphics.run(app)
-} stop
+}
 ```
 
 ### Window and drawing functions
@@ -70,6 +122,7 @@ start {
 | `close(window)`, `isOpen(window) -> boolean` | Closes a window or checks whether it remains open. |
 | `run(window) -> number` | Runs the native event loop until that window closes. |
 | `text(window, value, x, y, color, size)` | Draws a text string at the specified position. |
+| `image(window, path, x, y, width, height)` | Draws a file image; supported by the Windows backend only. |
 | `line(window, x1, y1, x2, y2, color, thickness)` | Draws a line. |
 | `rectangle(window, x, y, width, height, color, filled, thickness)` | Draws a filled or outlined rectangle. |
 | `circle(window, x, y, radius, color, filled, thickness)` | Draws a filled or outlined circle. |
@@ -90,16 +143,16 @@ Example continuous loop:
 ```zp
 use zp.graphics
 
-start {
+fn main(): void {
     let app = graphics.createWindow("Frame loop", 640, 360)
     graphics.show(app)
     while graphics.isOpen(app) {
         graphics.update(app)
         if graphics.keyDown(app, 27) {
             graphics.close(app)
-        } end if
-    } end while
-} stop
+        }
+    }
+}
 ```
 
 ### Events
@@ -150,8 +203,8 @@ These are interactive desktop programs. `zp check` validates their source and `z
 - The native backend currently supports integer numeric values; decimal literals and general floating-point operations are not supported.
 - The language runtime has no object values or function references. Handles are numbers, APIs are module functions, and callbacks are unavailable.
 - There are no native buttons, labels, text-input widgets, checkboxes, sliders, panels, layout managers, or callback registration.
-- Minimum/maximum dimensions, fullscreen, VSync, polygons, rounded rectangles, sprite transforms, clipping, rich text styles, alignment, and text measurement are not exposed. Translucent colors are supported by the Windows renderer; X11 currently renders RGB and ignores alpha.
-- Images/textures, sprites, reusable GUI controls, callbacks, and audio are not implemented.
+- Minimum/maximum dimensions, fullscreen, VSync, polygons, rounded rectangles, sprite transforms, window draw-command clipping, rich text styles, alignment, and text measurement are not exposed through the Z+ window API. The headless C++ `Framebuffer` clips its pixel drawing methods. Translucent colors are supported by the Windows renderer; X11 currently renders RGB and ignores alpha.
+- Textures, sprites, reusable GUI controls, callbacks, and audio are not implemented. File-image drawing is exposed by `image` on Windows; the Linux X11 backend reports it as unsupported.
 - `update` supplies a basic frame limiter, elapsed time, and input state, but there is no separate presentation/batch API or high-resolution delta-time value exposed to Z+.
 - Drawing commands persist until `clear`; callers should clear each frame to avoid retaining old draw operations.
 - Windows text conversion handles basic UTF-8 input but does not combine all UTF-16 surrogate sequences. X11 rendering falls back to a legacy font when an UTF-8 font set is unavailable.
@@ -160,4 +213,4 @@ These are interactive desktop programs. `zp check` validates their source and `z
 
 ## Tests
 
-`zgraphics_core` tests color parsing and, on Windows, hidden-window drawing and lifecycle. `zgraphics_module_check` checks that the public module resolves and type-checks. `zgraphics_interpreter` runs a hidden-window smoke test on Windows. Native integration tests execute the generated PE against the DLL, exercise drawing calls and error reporting, and check runtime packaging and missing-runtime diagnostics. The six visible example windows were also launched in a Windows desktop session and closed through native window messages; button, text, and calculator examples received synthetic input events.
+`zgraphics_core` tests color parsing and the headless framebuffer on every platform; on Windows it also tests hidden-window drawing and lifecycle. `zgraphics_module_check` checks that the public module resolves and type-checks. `zgraphics_interpreter` runs a hidden-window smoke test on Windows. Native integration tests execute the generated PE against the DLL, exercise drawing calls and error reporting, and check runtime packaging and missing-runtime diagnostics. The six visible example windows were also launched in a Windows desktop session and closed through native window messages; button, text-input, and calculator examples received synthetic input events.

@@ -1,0 +1,6 @@
+interrupt fn invalidReturn(): int {
+    return 1
+} end fn
+
+start {
+} stop

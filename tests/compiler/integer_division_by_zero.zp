@@ -1,0 +1,6 @@
+fn main(): int {
+    let value: int = 1
+    let zero: int = 0
+    say(value / zero)
+    return 0
+} end fn

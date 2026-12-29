@@ -1,0 +1,5 @@
+start {
+    pub fn packageName(): string {
+        return "skill-consumer"
+    } end fn
+} stop

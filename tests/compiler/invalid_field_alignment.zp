@@ -1,0 +1,6 @@
+start {
+    struct InvalidField native {
+        value: u8 align(3)
+    } end struct
+    say(sizeof<InvalidField>())
+} stop

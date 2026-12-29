@@ -1,0 +1,6 @@
+start {
+    struct Recursive native {
+        value: Recursive
+    } end struct
+    say(sizeof<Recursive>())
+} stop

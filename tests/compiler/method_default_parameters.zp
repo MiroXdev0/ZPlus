@@ -1,0 +1,11 @@
+start {
+    class Greeter {
+        fn greet(message: string = "method"): string {
+            return message
+        } end fn
+    } end class
+
+    let greeter = Greeter()
+    say(greeter.greet())
+    say(greeter.greet("overridden"))
+} stop

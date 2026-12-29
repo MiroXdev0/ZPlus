@@ -33,7 +33,7 @@ file(WRITE "${custom_template}/README.md"
 "# {{PROJECT_NAME}}\n"
 "Created in {{YEAR}} by {{AUTHOR}}.\n")
 file(WRITE "${custom_template}/src/main.zp"
-"start:\n    printz(\"Hello custom template\\n\")\nstop\n")
+"start {\n    printz(\"Hello custom template\\n\")\n} stop\n")
 
 set(shadowed_game "${custom_root}/Game")
 file(MAKE_DIRECTORY "${shadowed_game}/src")
@@ -41,7 +41,7 @@ file(WRITE "${shadowed_game}/template.toml"
 "name = \"Game\"\ndescription = \"Shadowed custom Game template.\"\n"
 "version = \"1.0.0\"\nrequired_zplus_version = \"0.5.0\"\n"
 "default_target_type = \"executable\"\nfiles = [\"src/main.zp\"]\n")
-file(WRITE "${shadowed_game}/src/main.zp" "start:\nstop\n")
+file(WRITE "${shadowed_game}/src/main.zp" "start {\n} stop\n")
 
 function(run_zbuild expected_result working_directory)
     execute_process(
@@ -179,7 +179,7 @@ file(WRITE "${duplicate_template}/template.toml"
 "name = \"HelloCustom\"\ndescription = \"Duplicate custom template.\"\n"
 "version = \"1.0.0\"\nrequired_zplus_version = \"0.5.0\"\n"
 "default_target_type = \"executable\"\nfiles = [\"src/main.zp\"]\n")
-file(WRITE "${duplicate_template}/src/main.zp" "start:\nstop\n")
+file(WRITE "${duplicate_template}/src/main.zp" "start {\n} stop\n")
 run_zbuild(1 "${WORK_DIR}" templates)
 if(NOT last_output MATCHES "duplicate custom template")
     message(FATAL_ERROR "duplicate custom templates were not diagnosed\n${last_output}")
@@ -217,7 +217,7 @@ file(WRITE "${unresolved_template}/template.toml"
 "version = \"1.0.0\"\nrequired_zplus_version = \"0.5.0\"\n"
 "default_target_type = \"executable\"\nfiles = [\"src/main.zp\"]\n")
 file(WRITE "${unresolved_template}/src/main.zp"
-"start:\n    printz(\"{{MISSING}}\")\nstop\n")
+"start {\n    printz(\"{{MISSING}}\")\n} stop\n")
 run_zbuild(1 "${WORK_DIR}" init UnresolvedProject --template Unresolved)
 if(NOT last_output MATCHES "unresolved or invalid variable")
     message(FATAL_ERROR "unresolved template variables were not diagnosed\n${last_output}")

@@ -47,13 +47,14 @@ placed in aligned caller stack space, and generated functions load incoming
 stack arguments from the ABI-defined locations. This applies to generated
 calls, deferred calls, and supported runtime imports.
 
-Native Linux imports are currently limited to the audio, physics, and input
-runtime libraries. Managed arrays and structs, garbage-collected memory,
-graphics and string runtime operations, and the JSON, HTTP, web, SQLite, and
-other Windows-only standard-library runtimes require the Windows x64 runtime
-and are rejected by Linux native code generation. Linux native numeric
-`say`/`print` formatting is also unsupported; string and boolean output are
-available. These limits are intentional until compatible Linux runtimes exist.
+Linux native imports use the audio, physics, and input runtime libraries. The
+input runtime includes implementation paths for strings, arrays, structs,
+memory collection, JSON, SQLite, and numeric collection operations; the
+corresponding Linux integration commands are in the native CTest scripts.
+HTTP/web and graphics runtime imports do not have equivalent Linux native
+support. Linux numeric, string, and boolean output paths are present. This
+Windows session has not executed the Linux tests, so these implementation and
+test paths are not a claim of verified Linux runtime support.
 
 ## IR optimization and native temporary allocation
 
@@ -87,6 +88,9 @@ use zp.web as web
 use zp.http as http
 use zp.json as json
 use zp.sqlite as sqlite
+
+fn main(): void {
+}
 ```
 
 These modules are in Z+'s standard library and do not need to be copied into a
@@ -102,34 +106,38 @@ configuration, and security limitations.
 ## HTTP server
 
 ```zp
-let server = http.serverCreate("127.0.0.1", 8080)
-http.serverConfigure(server, 1048576, 30000)
-http.configureCors(server, "*", "GET, POST, OPTIONS", "Content-Type")
-http.serverStart(server)
+use zp.web as web
+use zp.http as http
+use zp.json as json
 
-let serving = true
-while serving {
-    let request = http.serverNext(server, 250)
-    if request != "" {
-        let method = json.getString(request, "/method")
-        let path = json.getString(request, "/path")
-        let id = json.getNumber(request, "/id")
-        if method == "GET" and path == "/health" {
-            http.serverRespond(server, id, 200, "{\"content-type\":\"application/json\"}", "{\"status\":\"ok\"}")
-        } else {
-            if method == "POST" and path == "/__stop" {
+fn main(): void {
+    let server = http.serverCreate("127.0.0.1", 8080)
+    http.serverConfigure(server, 1048576, 30000)
+    http.configureCors(server, "*", "GET, POST, OPTIONS", "Content-Type")
+    http.serverStart(server)
+
+    let serving = true
+    while serving {
+        let request = http.serverNext(server, 250)
+        if request != "" {
+            let method = json.getString(request, "/method")
+            let path = json.getString(request, "/path")
+            let id = json.getNumber(request, "/id")
+            if method == "GET" and path == "/health" {
+                http.serverRespond(server, id, 200, "{\"content-type\":\"application/json\"}", "{\"status\":\"ok\"}")
+            } else if method == "POST" and path == "/__stop" {
                 http.serverRespond(server, id, 200, "{}", "stopping")
                 serving = false
             } else {
                 http.serverRespond(server, id, 404, "{}", "not found")
-            } end if
-        } end if
-    } else {
-        printz("")
-    } end if
-} end while
+            }
+        } else {
+            printz("")
+        }
+    }
 
-http.serverStop(server)
+    http.serverStop(server)
+}
 ```
 
 The API signatures are:
@@ -193,9 +201,13 @@ as a space. A missing query key or header returns `""`.
 The unified `zp.web` module also has an immutable JSON route table:
 
 ```zp
-let routes = web.routeAdd("[]", "GET", "/users/{id}", "showUser")
-let versionedRoutes = web.routeGroup("/v1", routes)
-let result = web.routeMatch(versionedRoutes, "GET", "/v1/users/42")
+use zp.web as web
+
+fn main(): void {
+    let routes = web.routeAdd("[]", "GET", "/users/{id}", "showUser")
+    let versionedRoutes = web.routeGroup("/v1", routes)
+    let result = web.routeMatch(versionedRoutes, "GET", "/v1/users/42")
+}
 ```
 
 `routeMatch` returns JSON with `status`, and on a match, `handler`, `method`,
@@ -398,15 +410,16 @@ Automated tests cover JSON parsing/serialization, local HTTP clients, request
 parsing, persistent connections, supported methods, concurrent clients,
 timeouts, request limits, routing/query helpers, CORS, SQLite parameter
 binding and transactions, and interpreter/native Windows execution. Linux
-interpreter support is implemented in the POSIX socket and dynamic SQLite
-paths but was not validated in this Windows environment. Linux native runtime
-imports are limited to audio, physics, and input; the backend runtime features
-described above remain Windows x64 only.
+interpreter support is implemented in POSIX socket and dynamic SQLite paths
+but was not validated in this Windows environment. Linux native test scripts
+exercise selected scalar, string, array, struct, JSON, input, audio, and
+physics paths; the scripts were not run on Linux in this session. HTTP server,
+ZWeb, and graphics native runtime support remain Windows x64 only.
 
 The framework feature smoke test runs through both the interpreter and
 Windows x64 native backend. Runtime tests additionally cover binary multipart
 and HTTP bodies, upload path confinement, sessions, template rendering,
 middleware order, and static index responses. HTTPS/TLS, HTTP/2/3, chunked
 request decoding, callback-based route/middleware dispatch, concurrent Z+
-handler execution, and native Linux imports for these HTTP, web, SQLite, and
-managed-memory features remain unsupported.
+handler execution, and Linux-native HTTP server, web, and graphics imports
+remain unsupported.

@@ -56,6 +56,14 @@ std::vector<RuntimeAbiSignature> runtimeAbiSignatures() {
          "zpg_invalidFunctionCall", "zpi_invalid_function_call"},
         {RuntimeAbiKind::Memory,
          "zpg_memory_", "zpi_memory_"},
+        {RuntimeAbiKind::RawAllocate,
+         "zpg_raw_alloc", "zpi_raw_alloc"},
+        {RuntimeAbiKind::RawReallocate,
+         "zpg_raw_realloc", "zpi_raw_realloc"},
+        {RuntimeAbiKind::RawFree,
+         "zpg_raw_free", "zpi_raw_free"},
+        {RuntimeAbiKind::RawAlignedAllocate,
+         "zpg_raw_aligned_alloc", "zpi_raw_aligned_alloc"},
     };
 }
 

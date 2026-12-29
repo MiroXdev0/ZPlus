@@ -30,11 +30,12 @@ void addUse(const Value& value, LiveValueSet& uses) {
 
 bool isCallLike(const Instruction& instruction) {
     const Opcode opcode = instruction.opcode();
-    return opcode == Opcode::Call || opcode == Opcode::ScopePop ||
+    return opcode == Opcode::Call || opcode == Opcode::CallIndirect || opcode == Opcode::ScopePop ||
         opcode == Opcode::Mod || opcode == Opcode::ModAssign ||
         opcode == Opcode::Array || opcode == Opcode::Index ||
         opcode == Opcode::IndexStore || opcode == Opcode::Member ||
-        opcode == Opcode::MemberStore || opcode == Opcode::MemberPointer ||
+        opcode == Opcode::MemberStore || opcode == Opcode::StoreIndirect ||
+        opcode == Opcode::MemberPointer ||
         opcode == Opcode::StructNew || opcode == Opcode::Is ||
         opcode == Opcode::Throw;
 }
@@ -43,6 +44,7 @@ bool mayThrow(const Instruction& instruction) {
     const Opcode opcode = instruction.opcode();
     return isCallLike(instruction) || opcode == Opcode::Div ||
         opcode == Opcode::DivAssign || opcode == Opcode::Load ||
+        opcode == Opcode::StoreIndirect ||
         opcode == Opcode::Add || isComparisonOpcode(opcode);
 }
 
@@ -74,6 +76,8 @@ InstructionLiveness instructionLiveness(const Instruction& instruction) {
             result.definitions.insert(instruction.operands.front().name);
         }
         use(1);
+    } else if (opcode == Opcode::StoreIndirect) {
+        useAll();
     } else if (isCompoundAssignmentOpcode(opcode)) {
         use(0);
         use(1);
@@ -105,6 +109,8 @@ InstructionLiveness instructionLiveness(const Instruction& instruction) {
         }
     } else if (opcode == Opcode::Call || opcode == Opcode::DeferPush) {
         useAll(1);
+    } else if (opcode == Opcode::CallIndirect) {
+        useAll();
     } else if (opcode == Opcode::StructNew) {
         useAll(1);
     } else if (opcode == Opcode::Member || opcode == Opcode::MemberPointer ||

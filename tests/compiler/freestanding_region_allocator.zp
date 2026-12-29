@@ -1,0 +1,32 @@
+use zp.memory.region as region
+
+start {
+    unsafe {
+        let capacity: usize = 256
+        let base: u8* = __zp_raw_alloc(capacity)
+        let cursor: usize = 0
+        let cursorPointer: usize* = &cursor
+
+        let first: u8* = region.regionAllocate(
+            base, capacity, cursorPointer, 16, 16)
+        let firstWords: u32* = ptrCast<u32*>(first)
+        firstWords[0] = 77
+        say(first != null)
+        say(__zp_ptr_to_usize(first) % usize(16) == usize(0))
+        say(firstWords[0])
+
+        let second: u8* = region.regionAllocate(
+            base, capacity, cursorPointer, 8, 8)
+        say(second != null)
+        say(cursor)
+        say(region.regionDeallocate(base, capacity, cursorPointer, second))
+        say(region.regionDeallocate(base, capacity, cursorPointer, second))
+        say(region.regionDeallocate(base, capacity, cursorPointer, first))
+        say(region.regionDeallocate(base, capacity, cursorPointer, null))
+
+        let exhausted: u8* = region.regionAllocate(
+            base, capacity, cursorPointer, 300, 8)
+        say(exhausted == null)
+        __zp_raw_free(base)
+    }
+} stop

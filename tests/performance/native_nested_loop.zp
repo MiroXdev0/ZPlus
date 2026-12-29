@@ -1,0 +1,16 @@
+fn main(): int {
+    let total: u64 = 0
+    let i: u64 = 0
+    while i < u64(3000) {
+        let j: u64 = 0
+        while j < u64(3000) {
+            total = total + u64(1)
+            j = j + u64(1)
+        } end while
+        i = i + u64(1)
+    } end while
+    if total == u64(9000000) {
+        return 0
+    } end if
+    return 1
+} end fn

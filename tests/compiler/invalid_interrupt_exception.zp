@@ -1,0 +1,6 @@
+interrupt fn handler(): void {
+    throw "not allowed"
+} end fn
+
+start {
+} stop

@@ -1,0 +1,22 @@
+fn calculate(left: number, right: number, operation: number): number {
+    if operation == 1 {
+        return left + right
+    } end if
+    if operation == 2 {
+        return left - right
+    } end if
+    if operation == 3 {
+        return left * right
+    } end if
+    if operation == 4 and right != 0 {
+        return left / right
+    } end if
+    return 0
+} end fn
+
+start {
+    say(calculate(12, 4, 1))
+    say(calculate(12, 4, 2))
+    say(calculate(12, 4, 3))
+    say(calculate(12, 4, 4))
+} stop

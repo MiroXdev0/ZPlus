@@ -1,0 +1,65 @@
+use zp.memory.management as memory
+
+start {
+    unsafe {
+        let empty: u8* = __zp_raw_alloc(0)
+        say(empty == null)
+
+        let bytes: u8* = __zp_raw_alloc(32)
+        let words: u32* = ptrCast<u32*>(bytes)
+        words[0] = 305419896
+        words[1] = 287454020
+        say(words[0])
+        say(words[1])
+
+        let filled: u8* = __zp_raw_alloc(8)
+        __zp_memset(__zp_ptr_to_usize(filled), 90, 8)
+        say(__zp_memcmp(__zp_ptr_to_usize(filled),
+                        __zp_ptr_to_usize(filled), 8))
+
+        let copied: u8* = __zp_raw_alloc(8)
+        __zp_memcpy(__zp_ptr_to_usize(copied),
+                    __zp_ptr_to_usize(filled), 8)
+        say(__zp_memcmp(__zp_ptr_to_usize(copied),
+                        __zp_ptr_to_usize(filled), 8))
+        __zp_memmove(__zp_ptr_to_usize(copied + 1),
+                     __zp_ptr_to_usize(copied), 7)
+        say(copied[1])
+
+        let grown: u8* = __zp_raw_realloc(bytes, 64)
+        let grownWords: u32* = ptrCast<u32*>(grown)
+        say(grownWords[0])
+        say(grownWords[1])
+
+        let fromNull: u8* = __zp_raw_realloc(null, 4)
+        say(fromNull != null)
+        __zp_raw_free(fromNull)
+
+        let aligned: u8* = __zp_raw_aligned_alloc(64, 13)
+        say(__zp_ptr_to_usize(aligned) % usize(64) == usize(0))
+        let grownAligned: u8* = __zp_raw_realloc(aligned, 32)
+        say(__zp_ptr_to_usize(grownAligned) % usize(64) == usize(0))
+
+        let atomicStorage: u8* = __zp_raw_alloc(8)
+        let atomicValue: u64* = ptrCast<u64*>(atomicStorage)
+        *atomicValue = 10
+        say(__zp_atomic_fetch_add_u64(
+            __zp_ptr_to_usize(atomicValue), 5, 0))
+        say(*atomicValue)
+
+        let typed: u32* = memory.rawAllocateAs<u32>(4)
+        typed[0] = 42
+        say(typed[0])
+        memory.rawDeallocateAs(typed)
+
+        let allocationFailure: u8* = __zp_raw_alloc(18446744073709551615)
+        say(allocationFailure == null)
+
+        __zp_raw_free(grown)
+        __zp_raw_free(filled)
+        __zp_raw_free(copied)
+        __zp_raw_free(grownAligned)
+        __zp_raw_free(atomicStorage)
+        __zp_raw_free(null)
+    }
+} stop

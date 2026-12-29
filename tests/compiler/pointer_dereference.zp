@@ -1,0 +1,16 @@
+start {
+    let value: i32 = 7
+    let narrow: u8 = 1
+    let decimal: number = 1.5
+    unsafe {
+        let pointer: i32* = &value
+        let narrowPointer: u8* = &narrow
+        let decimalPointer: number* = &decimal
+        *pointer = 42
+        *narrowPointer = 255
+        *decimalPointer = 2.5
+        say(*pointer)
+        say(*narrowPointer)
+        say(*decimalPointer)
+    }
+} stop

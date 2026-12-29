@@ -1,0 +1,5 @@
+start {
+    unsafe {
+        say(__zp_atomic_compare_exchange_u64(0, 0, 1, 2, 1))
+    }
+} stop

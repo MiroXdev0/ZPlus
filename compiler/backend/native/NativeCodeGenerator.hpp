@@ -28,6 +28,11 @@ struct NativeImage {
         std::string name;
     };
 
+    struct AddressFixup {
+        std::size_t displacementOffset = 0;
+        std::string name;
+    };
+
     struct FunctionSymbol {
         std::string name;
         std::size_t offset = 0;
@@ -49,6 +54,7 @@ struct NativeImage {
     std::vector<RelativeFixup> dataFixups;
     std::vector<ImportFixup> importFixups;
     std::vector<CallFixup> callFixups;
+    std::vector<AddressFixup> addressFixups;
     std::vector<FunctionSymbol> functionSymbols;
     std::vector<UnwindFunction> unwindFunctions;
 };

@@ -6,20 +6,20 @@ ZGraphics and can run in interpreter or native programs.
 ```zp
 use zp.physics
 
-start {
+fn main(): void {
     let world = physics.createWorld(0, 980)
     let floor = physics.createBody(world, "static", 320, 420)
     physics.createBox(world, floor, 600, 20)
     let ball = physics.createBody(world, "dynamic", 320, 80)
     physics.createCircle(world, ball, 18)
 
-    for (let frame: number = 0; frame < 180; frame++) {
+    for (let frame: int = 0; frame < 180; frame++) {
         physics.update(world, 1 / 60)
-    } end for
+    }
 
     say(physics.getPositionY(ball))
     physics.destroyWorld(world)
-} stop
+}
 ```
 
 ## World lifecycle and stepping

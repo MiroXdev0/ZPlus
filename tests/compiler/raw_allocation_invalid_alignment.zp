@@ -1,0 +1,6 @@
+start {
+    unsafe {
+        let pointer: u8* = __zp_raw_aligned_alloc(3, 32)
+        say(pointer == null)
+    }
+} stop

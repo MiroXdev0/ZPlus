@@ -1,5 +1,8 @@
 # Z+ 1.4.0 Linux Platform Support Report
 
+Historical verification report for the named 1.4.0 baseline. It does not
+certify Linux behavior in the current checkout; see [BACKEND.md](./BACKEND.md).
+
 Target: Kali Linux x86-64  
 Branch/baseline: `v1.4.0`, `e4add8a7ea37c8c31b7fd0d2036bfd7b9ab2e64c`  
 Result: the Linux build and registered Linux test suite pass; Linux is **not yet feature-identical to Windows**.

@@ -350,9 +350,35 @@ bool sendAll(NativeSocket socket, std::string_view bytes) {
     return true;
 }
 
-bool receiveMore(NativeSocket socket, std::string& buffer) {
+bool receiveMore(
+    NativeSocket socket,
+    std::string& buffer,
+    const std::atomic<bool>* keepRunning = nullptr
+) {
     char chunk[8192];
     for (;;) {
+        if (keepRunning && !keepRunning->load()) return false;
+        if (keepRunning) {
+            fd_set readable;
+            FD_ZERO(&readable);
+            FD_SET(socket, &readable);
+            timeval waitTime{0, 100000};
+#ifdef _WIN32
+            const int readiness = select(0, &readable, nullptr, nullptr, &waitTime);
+#else
+            const int readiness = select(socket + 1, &readable, nullptr,
+                nullptr, &waitTime);
+#endif
+            if (readiness == 0) continue;
+            if (readiness < 0) {
+#ifdef _WIN32
+                if (WSAGetLastError() == WSAEINTR) continue;
+#else
+                if (errno == EINTR) continue;
+#endif
+                return false;
+            }
+        }
 #ifdef _WIN32
         const int received = recv(socket, chunk, static_cast<int>(sizeof(chunk)), 0);
         if (received == SOCKET_ERROR && WSAGetLastError() == WSAEINTR) continue;
@@ -372,7 +398,8 @@ bool readRequest(
     Request& request,
     std::int64_t requestId,
     std::size_t bodyLimit,
-    std::int64_t& errorStatus
+    std::int64_t& errorStatus,
+    const std::atomic<bool>& keepRunning
 ) {
     std::size_t headerEnd = std::string::npos;
     while ((headerEnd = buffer.find("\r\n\r\n")) == std::string::npos) {
@@ -380,7 +407,7 @@ bool readRequest(
             errorStatus = 431;
             return false;
         }
-        if (!receiveMore(socket, buffer)) return false;
+        if (!receiveMore(socket, buffer, &keepRunning)) return false;
     }
     if (headerEnd > maximumHeaderBytes) {
         errorStatus = 431;
@@ -495,7 +522,7 @@ bool readRequest(
     }
     const std::size_t consumed = headerEnd + 4;
     while (buffer.size() - consumed < bodyLength) {
-        if (!receiveMore(socket, buffer)) {
+        if (!receiveMore(socket, buffer, &keepRunning)) {
             errorStatus = 400;
             return false;
         }
@@ -1370,6 +1397,26 @@ private:
         while (running_) {
             const NativeSocket listener = listener_.load();
             if (listener == invalidSocket) break;
+            fd_set readable;
+            FD_ZERO(&readable);
+            FD_SET(listener, &readable);
+            timeval waitTime{0, 100000};
+#ifdef _WIN32
+            const int readiness = select(0, &readable, nullptr, nullptr, &waitTime);
+#else
+            const int readiness = select(listener + 1, &readable, nullptr,
+                nullptr, &waitTime);
+#endif
+            if (readiness == 0) continue;
+            if (readiness < 0) {
+                if (!running_) break;
+#ifdef _WIN32
+                if (WSAGetLastError() == WSAEINTR) continue;
+#else
+                if (errno == EINTR) continue;
+#endif
+                break;
+            }
             NativeSocket client = accept(listener, nullptr, nullptr);
             if (client == invalidSocket) {
                 if (!running_) break;
@@ -1433,7 +1480,7 @@ private:
             std::int64_t errorStatus = 400;
             const std::int64_t id = nextRequestId_.fetch_add(1);
             if (!readRequest(client, buffer, request, id,
-                    maximumBodyBytes_.load(), errorStatus)) {
+                    maximumBodyBytes_.load(), errorStatus, running_)) {
                 if (!buffer.empty()) sendResponse(client, errorResponse(errorStatus), false);
                 break;
             }

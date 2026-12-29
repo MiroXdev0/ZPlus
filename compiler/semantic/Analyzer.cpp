@@ -1,9 +1,12 @@
 #include "Analyzer.hpp"
 
+#include "../ir/MemoryLayout.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <sstream>
 #include <string_view>
 #include <utility>
@@ -286,6 +289,7 @@ bool Analyzer::isNumeric(
 ) const {
 
     return type.kind == TypeKind::Number ||
+        isIntegerType(type.kind) ||
         (type.kind == TypeKind::TypeParameter &&
          std::find(type.constraints.begin(), type.constraints.end(),
                    TypeConstraint::Numeric) != type.constraints.end());
@@ -342,6 +346,17 @@ Type Analyzer::resolveType(
             return Type::voidType();
 
         case zplus::ast::Type::Kind::Custom: {
+            if (type.name == "int") return Type::intType();
+            if (type.name == "i8") return Type::i8();
+            if (type.name == "i16") return Type::i16();
+            if (type.name == "i32") return Type::i32();
+            if (type.name == "i64") return Type::i64();
+            if (type.name == "u8") return Type::u8();
+            if (type.name == "u16") return Type::u16();
+            if (type.name == "u32") return Type::u32();
+            if (type.name == "u64") return Type::u64();
+            if (type.name == "isize") return Type::isize();
+            if (type.name == "usize") return Type::usize();
             if (const Type* parameter = findGenericTypeParameter(type.name)) {
                 if (!type.arguments.empty()) {
                     error(type, "type parameter '" + type.name +
@@ -419,7 +434,10 @@ Type Analyzer::resolveType(
             if (!type.elementType) {
                 return Type(TypeKind::Array);
             }
-            return Type::array(resolveType(*type.elementType));
+            return type.fixedArrayLength
+                ? Type::fixedArray(resolveType(*type.elementType),
+                                   *type.fixedArrayLength)
+                : Type::array(resolveType(*type.elementType));
 
         case zplus::ast::Type::Kind::Optional:
             if (!type.elementType) {
@@ -428,10 +446,12 @@ Type Analyzer::resolveType(
             return Type::optional(resolveType(*type.elementType));
 
         case zplus::ast::Type::Kind::Pointer:
-            error(type, "pointer and reference types are not implemented",
-                  zplus::DiagnosticCategory::Type);
-            if (!type.elementType) return Type(TypeKind::Pointer);
-            return Type(TypeKind::Pointer);
+            if (!type.elementType) {
+                error(type, "pointer type requires an element type",
+                      zplus::DiagnosticCategory::Type);
+                return Type(TypeKind::Pointer);
+            }
+            return Type::pointer(resolveType(*type.elementType));
 
         case zplus::ast::Type::Kind::Function: {
             std::vector<Type> parameters;
@@ -532,6 +552,7 @@ bool Analyzer::analyze(
     structDeclarations_.clear();
     classDeclarations_.clear();
     enumDeclarations_.clear();
+    interruptVectors_.clear();
     currentClassName_.clear();
     moduleNamesByFile_.clear();
     privateTypeOwners_.clear();
@@ -555,12 +576,14 @@ bool Analyzer::analyze(
         std::vector<Type> parameters,
         Type result,
         std::size_t requiredParameterCount,
-        bool variadic
+        bool variadic,
+        std::vector<GenericTypeParameter> genericParameters
     ) {
         Symbol symbol;
         symbol.name = name;
         symbol.originalName = name;
-        symbol.type = Type::function(std::move(parameters), result);
+        symbol.type = Type::function(
+            std::move(parameters), result, std::move(genericParameters));
         symbol.type.requiredParameterCount = requiredParameterCount;
         builtinRegistry_.add(name, symbol.type, variadic);
         symbol.isFunction = true;
@@ -576,13 +599,26 @@ bool Analyzer::analyze(
     ) {
         const std::size_t requiredParameterCount = parameters.size();
         registerBuiltin(name, std::move(parameters), std::move(result),
-                        requiredParameterCount, false);
+                        requiredParameterCount, false, {});
     };
     auto declareOptionalPromptBuiltin = [&registerBuiltin](
         const std::string& name,
         Type result
     ) {
-        registerBuiltin(name, {Type::string()}, std::move(result), 0, false);
+        registerBuiltin(name, {Type::string()}, std::move(result), 0, false, {});
+    };
+    auto declareGenericOptionalPromptBuiltin = [&registerBuiltin](
+        const std::string& name,
+        const std::string& typeParameterId,
+        const std::string& typeParameterName
+    ) {
+        registerBuiltin(
+            name,
+            {Type::string()},
+            Type::typeParameter(typeParameterId, typeParameterName),
+            0,
+            false,
+            {{typeParameterId, typeParameterName, {}}});
     };
     auto declareVariadicBuiltin = [&registerBuiltin](
         const std::string& name,
@@ -591,25 +627,102 @@ bool Analyzer::analyze(
         std::size_t minimumArgumentCount
     ) {
         registerBuiltin(name, std::move(parameters), std::move(result),
-                        minimumArgumentCount, true);
+                        minimumArgumentCount, true, {});
     };
     const Type number = Type::number();
     const Type string = Type::string();
     const Type boolean = Type::boolean();
     const Type voidType = Type::voidType();
+    const Type i32 = Type::i32();
+    const Type usize = Type::usize();
+    const Type u64 = Type::u64();
+    const Type u32 = Type::u32();
+    const Type u16 = Type::u16();
+    const Type u8 = Type::u8();
+    declareVariadicBuiltin("__zp_asm", {Type::unknown()}, voidType, 1);
+    declareBuiltin("__zp_volatile_load_u8", {usize}, u8);
+    declareBuiltin("__zp_volatile_load_u16", {usize}, u16);
+    declareBuiltin("__zp_volatile_load_u32", {usize}, u32);
+    declareBuiltin("__zp_volatile_load_u64", {usize}, u64);
+    declareBuiltin("__zp_volatile_store_u8", {usize, u8}, voidType);
+    declareBuiltin("__zp_volatile_store_u16", {usize, u16}, voidType);
+    declareBuiltin("__zp_volatile_store_u32", {usize, u32}, voidType);
+    declareBuiltin("__zp_volatile_store_u64", {usize, u64}, voidType);
+    declareBuiltin("__zp_port_in_u8", {u16}, u8);
+    declareBuiltin("__zp_port_in_u16", {u16}, u16);
+    declareBuiltin("__zp_port_in_u32", {u16}, u32);
+    declareBuiltin("__zp_port_out_u8", {u16, u8}, voidType);
+    declareBuiltin("__zp_port_out_u16", {u16, u16}, voidType);
+    declareBuiltin("__zp_port_out_u32", {u16, u32}, voidType);
+    declareBuiltin("__zp_halt", {}, voidType);
+    declareBuiltin("__zp_cli", {}, voidType);
+    declareBuiltin("__zp_sti", {}, voidType);
+    declareBuiltin("__zp_mfence", {}, voidType);
+    declareBuiltin("__zp_lfence", {}, voidType);
+    declareBuiltin("__zp_sfence", {}, voidType);
+    declareBuiltin("__zp_invlpg", {usize}, voidType);
+    declareBuiltin("__zp_rdtsc", {}, u64);
+    declareBuiltin("__zp_cpuid", {u32, u32, usize}, voidType);
+    declareBuiltin("__zp_atomic_load_u64", {usize, u32}, u64);
+    declareBuiltin("__zp_atomic_store_u64", {usize, u64, u32}, voidType);
+    declareBuiltin("__zp_atomic_exchange_u64", {usize, u64, u32}, u64);
+    declareBuiltin("__zp_atomic_compare_exchange_u64",
+                   {usize, usize, u64, u32, u32}, u8);
+    declareBuiltin("__zp_atomic_fetch_add_u64", {usize, u64, u32}, u64);
+    declareBuiltin("__zp_atomic_fetch_sub_u64", {usize, u64, u32}, u64);
+    declareBuiltin("__zp_atomic_fetch_and_u64", {usize, u64, u32}, u64);
+    declareBuiltin("__zp_atomic_fetch_or_u64", {usize, u64, u32}, u64);
+    declareBuiltin("__zp_atomic_fetch_xor_u64", {usize, u64, u32}, u64);
+    declareBuiltin("__zp_memcpy", {usize, usize, usize}, usize);
+    declareBuiltin("__zp_memmove", {usize, usize, usize}, usize);
+    declareBuiltin("__zp_memset", {usize, u8, usize}, usize);
+    declareBuiltin("__zp_memcmp", {usize, usize, usize}, i32);
+    declareBuiltin("__zp_raw_alloc", {usize}, Type::pointer(u8));
+    declareBuiltin("__zp_raw_free", {Type::pointer(u8)}, voidType);
+    declareBuiltin("__zp_raw_realloc", {Type::pointer(u8), usize}, Type::pointer(u8));
+    declareBuiltin("__zp_raw_aligned_alloc",
+                   {usize, usize}, Type::pointer(u8));
+    declareBuiltin("__zp_ptr_to_usize", {Type::pointer(u8)}, usize);
+    declareBuiltin("__zp_ptr_from_usize", {usize}, Type::pointer(u8));
     declareVariadicBuiltin("say", {Type::unknown()}, voidType, 1);
     declareVariadicBuiltin("printz", {Type::unknown()}, voidType, 1);
     declareVariadicBuiltin("printm", {Type::unknown()}, voidType, 1);
     declareVariadicBuiltin("println", {Type::unknown()}, voidType, 0);
     declareVariadicBuiltin("print", {Type::unknown()}, voidType, 0);
     declareBuiltin("time", {}, number);
-    declareOptionalPromptBuiltin("read", string);
+    declareGenericOptionalPromptBuiltin("read", "builtin.read.T", "T");
     declareOptionalPromptBuiltin("read_number", number);
     declareOptionalPromptBuiltin("read_integer", number);
     declareOptionalPromptBuiltin("read_boolean", boolean);
     declareBuiltin("string", {string}, string);
     declareBuiltin("to_string", {number}, string);
     declareBuiltin("__zgraphics_createWindow", {string, number, number}, number);
+    declareBuiltin("__zgraphics_framebufferCreate",
+        {number, number, string}, number);
+    declareBuiltin("__zgraphics_framebufferDestroy", {number}, boolean);
+    declareBuiltin("__zgraphics_framebufferWidth", {number}, number);
+    declareBuiltin("__zgraphics_framebufferHeight", {number}, number);
+    declareBuiltin("__zgraphics_framebufferByteLength", {number}, number);
+    declareBuiltin("__zgraphics_framebufferSetPixel",
+        {number, number, number, string}, boolean);
+    declareBuiltin("__zgraphics_framebufferGetPixel",
+        {number, number, number}, string);
+    declareBuiltin("__zgraphics_framebufferClear", {number, string}, voidType);
+    declareBuiltin("__zgraphics_framebufferDrawLine",
+        {number, number, number, number, number, string, number}, voidType);
+    declareBuiltin("__zgraphics_framebufferDrawRectangle",
+        {number, number, number, number, number, string, boolean, number},
+        voidType);
+    declareBuiltin("__zgraphics_framebufferDrawCircle",
+        {number, number, number, number, string, boolean, number}, voidType);
+    declareBuiltin("__zgraphics_framebufferDrawEllipse",
+        {number, number, number, number, number, string, boolean, number},
+        voidType);
+    declareBuiltin("__zgraphics_framebufferReadByte", {number, number}, number);
+    declareBuiltin("__zgraphics_framebufferWriteByte",
+        {number, number, number}, voidType);
+    declareBuiltin("__zgraphics_framebufferPresent",
+        {number, number}, voidType);
     const Type element = Type::typeParameter("T");
     const Type elements = Type::array(element);
     declareBuiltin("length", {elements}, number);
@@ -1596,11 +1709,9 @@ void Analyzer::analyzeStatement(
                 zplus::ast::BlockStatement
             >(&statement)
     ) {
-
-        analyzeBlock(
-            node->statements
-        );
-
+        if (node->isUnsafe) ++unsafeDepth_;
+        analyzeBlock(node->statements);
+        if (node->isUnsafe) --unsafeDepth_;
         return;
     }
 
@@ -1613,6 +1724,11 @@ void Analyzer::analyzeStatement(
 void Analyzer::analyzeThrow(
     const zplus::ast::ThrowStatement& statement
 ) {
+    if (currentInterruptFunction_) {
+        error(statement, "interrupt handlers cannot throw or use exception handling",
+              zplus::DiagnosticCategory::Semantic);
+        return;
+    }
     if (!statement.value) {
         error(statement, "throw requires an error value");
         return;
@@ -1623,6 +1739,11 @@ void Analyzer::analyzeThrow(
 void Analyzer::analyzeTry(
     const zplus::ast::TryStatement& statement
 ) {
+    if (currentInterruptFunction_) {
+        error(statement, "interrupt handlers cannot throw or use exception handling",
+              zplus::DiagnosticCategory::Semantic);
+        return;
+    }
     const DefiniteAssignmentState before =
         snapshotDefiniteAssignment();
     enterScope();
@@ -1905,6 +2026,11 @@ void Analyzer::analyzeVariable(
         statement.type
             ? declaredType
             : valueType;
+    if (finalType.kind == TypeKind::Function &&
+        valueType.kind == TypeKind::Function &&
+        valueType.isClosureFunction) {
+        finalType = valueType;
+    }
     statement.resolvedType = finalType;
 
     Symbol symbol;
@@ -2022,8 +2148,10 @@ void Analyzer::analyzeAssignmentStatement(
     const auto* arrayValue =
         as<zplus::ast::ArrayExpression>(statement.value.get());
     const std::optional<Type> previousExpectedType = expectedExpressionType_;
-    if (arrayValue && arrayValue->elements.empty() &&
-        target.kind == TypeKind::Array) {
+    if ((arrayValue && arrayValue->elements.empty() &&
+         target.kind == TypeKind::Array) ||
+        target.kind == TypeKind::Int ||
+        (target.kind >= TypeKind::I8 && target.kind <= TypeKind::USize)) {
         expectedExpressionType_ = target;
     }
     Type value =
@@ -2031,6 +2159,18 @@ void Analyzer::analyzeAssignmentStatement(
             *statement.value
         );
     expectedExpressionType_ = previousExpectedType;
+
+    if (statement.operatorType != zplus::TokenType::Equal &&
+        isIntegerType(target.kind)) {
+        const Type promoted = commonIntegerType(target, value);
+        if (isUnknown(promoted) ||
+            integerWidthBits(value.kind) > integerWidthBits(target.kind)) {
+            error(statement,
+                  "compound assignment would narrow or mix signedness; convert "
+                  "the value explicitly",
+                  zplus::DiagnosticCategory::Type);
+        }
+    }
 
     if (!isAssignable(target, value)) {
 
@@ -2411,7 +2551,14 @@ void Analyzer::analyzeFunction(
         symbol.isPublic = statement.moduleName.empty() || statement.isPublic;
         symbol.type = Type::function(
             std::move(parameterTypes), returnType,
-            activeGenericTypeParameters());
+            activeGenericTypeParameters(), statement.isInterrupt);
+        if (statement.callingConvention == "systemv") {
+            symbol.type.callingConvention =
+                CallingConvention::SystemVAMD64;
+        } else if (statement.callingConvention == "microsoft") {
+            symbol.type.callingConvention =
+                CallingConvention::MicrosoftX64;
+        }
         symbol.type.requiredParameterCount = 0;
         for (const auto& parameter : statement.parameters) {
             if (parameter && parameter->defaultValue) {
@@ -2434,6 +2581,7 @@ void Analyzer::analyzeFunction(
     const std::string previousFunction =
         currentFunctionName_;
     const std::string previousClass = currentClassName_;
+    const bool previousInterruptFunction = currentInterruptFunction_;
     currentClassName_ = statement.ownerClass;
 
     currentReturnType_ =
@@ -2443,8 +2591,121 @@ void Analyzer::analyzeFunction(
             )
             : Type::voidType();
 
+    const auto isNativeAggregateValue = [this](const Type& type) {
+        if (type.kind != TypeKind::Custom) return false;
+        if (const auto found = structDeclarations_.find(type.name);
+            found != structDeclarations_.end()) {
+            return found->second && found->second->nativeLayout;
+        }
+        return false;
+    };
+    for (const auto& parameter : statement.parameters) {
+        if (parameter && parameter->type &&
+            isNativeAggregateValue(resolveType(*parameter->type))) {
+            error(*parameter,
+                  "native-layout structs cannot be passed by value; use a pointer",
+                  zplus::DiagnosticCategory::Type);
+        }
+    }
+    if (isNativeAggregateValue(currentReturnType_)) {
+        error(statement,
+              "native-layout structs cannot be returned by value; use a pointer",
+              zplus::DiagnosticCategory::Type);
+    }
+
+    if (statement.isInterrupt) {
+        const auto hasHardwareErrorCode = [](std::uint16_t vector) {
+            switch (vector) {
+                case 8:
+                case 10:
+                case 11:
+                case 12:
+                case 13:
+                case 14:
+                case 17:
+                case 21:
+                case 29:
+                case 30:
+                    return true;
+                default:
+                    return false;
+            }
+        };
+        if (functionDepth_ != 0) {
+            error(statement,
+                  "interrupt handlers must be declared at module scope",
+                  zplus::DiagnosticCategory::Semantic);
+        }
+        if (!statement.ownerClass.empty()) {
+            error(statement, "interrupt handlers cannot be class methods");
+        }
+        if (!statement.genericParameters.empty()) {
+            error(statement, "interrupt handlers cannot be generic");
+        }
+        if (currentReturnType_.kind != TypeKind::Void) {
+            error(statement, "interrupt handlers must return 'void'",
+                  zplus::DiagnosticCategory::Type);
+        }
+        if (statement.parameters.size() > 1) {
+            error(statement,
+                  "interrupt handlers accept either no parameters or one u64 error code",
+                  zplus::DiagnosticCategory::Type);
+        }
+        if (statement.interruptVector) {
+            const bool inserted = interruptVectors_.emplace(
+                *statement.interruptVector, statement.location).second;
+            if (!inserted) {
+                error(statement, "interrupt vector " +
+                    std::to_string(*statement.interruptVector) +
+                    " is already assigned to another handler");
+            }
+            const bool vectorHasErrorCode =
+                hasHardwareErrorCode(*statement.interruptVector);
+            const bool handlerTakesErrorCode = statement.parameters.size() == 1;
+            if (vectorHasErrorCode != handlerTakesErrorCode) {
+                error(statement,
+                      vectorHasErrorCode
+                          ? "interrupt vector requires one u64 hardware error-code parameter"
+                          : "interrupt vector does not push a hardware error code; handler must take no parameters",
+                      zplus::DiagnosticCategory::Type);
+            }
+        } else if (statement.parameters.size() == 1) {
+            error(statement,
+                  "an interrupt handler with an error-code parameter must declare its vector as 'interrupt(N) fn'",
+                  zplus::DiagnosticCategory::Type);
+        }
+        for (const auto& parameter : statement.parameters) {
+            if (!parameter) continue;
+            const Type parameterType = parameter->type
+                ? resolveType(*parameter->type) : Type::unknown();
+            if (parameter->defaultValue || parameterType.kind != TypeKind::U64) {
+                error(*parameter,
+                      "interrupt handler's optional hardware error-code parameter must be u64 and have no default",
+                      zplus::DiagnosticCategory::Type);
+            }
+        }
+    }
+
+    if (statement.name == "main" && statement.ownerClass.empty() &&
+        statement.moduleName.empty()) {
+        if (!statement.parameters.empty()) {
+            error(statement, "entry function 'main' must not have parameters");
+        }
+        if (!statement.genericParameters.empty()) {
+            error(statement, "entry function 'main' cannot be generic");
+        }
+        if (currentReturnType_.kind != zplus::semantic::TypeKind::Void &&
+            currentReturnType_.kind != zplus::semantic::TypeKind::Number &&
+            currentReturnType_.kind != zplus::semantic::TypeKind::Int) {
+            error(statement,
+                  "entry function 'main' must return 'void', 'number', or 'int'",
+                  zplus::DiagnosticCategory::Type);
+        }
+    }
+
     currentFunctionName_ =
         statement.name;
+    currentInterruptFunction_ = statement.isInterrupt;
 
     ++functionDepth_;
 
@@ -2521,11 +2782,14 @@ void Analyzer::analyzeFunction(
         }
 
         if (parameter->defaultValue) {
-
+            const std::optional<Type> previousExpectedType =
+                expectedExpressionType_;
+            expectedExpressionType_ = parameterType;
             Type defaultType =
                 expressionType(
                     *parameter->defaultValue
                 );
+            expectedExpressionType_ = previousExpectedType;
 
             if (
                 !isAssignable(
@@ -2575,6 +2839,7 @@ void Analyzer::analyzeFunction(
 
     currentFunctionName_ =
         previousFunction;
+    currentInterruptFunction_ = previousInterruptFunction;
     currentClassName_ = previousClass;
     popGenericTypeParameters();
 }
@@ -2728,7 +2993,11 @@ void Analyzer::analyzeStruct(
                       zplus::DiagnosticCategory::Type);
             }
             if (field->defaultValue) {
+                const std::optional<Type> previousExpectedType =
+                    expectedExpressionType_;
+                expectedExpressionType_ = fieldType;
                 const Type defaultType = expressionType(*field->defaultValue);
+                expectedExpressionType_ = previousExpectedType;
                 if (!isAssignable(fieldType, defaultType)) {
                     error(*field, "default value for field '" + field->name +
                                       "' has type '" + typeName(defaultType) +
@@ -3047,9 +3316,57 @@ Type Analyzer::typeOfLiteral(
     switch (expression.kind) {
 
         case zplus::ast::Literal::Kind::Number:
+            if (expectedExpressionType_ &&
+                isIntegerType(expectedExpressionType_->kind)) {
+                std::uint64_t magnitude = 0;
+                const std::string& text = expression.value;
+                int base = 10;
+                const char* begin = text.data();
+                if (text.size() > 2 && text[0] == '0' &&
+                    (text[1] == 'x' || text[1] == 'X' ||
+                     text[1] == 'b' || text[1] == 'B')) {
+                    base = (text[1] == 'b' || text[1] == 'B') ? 2 : 16;
+                    begin += 2;
+                }
+                const auto parsed = std::from_chars(
+                    begin, text.data() + text.size(), magnitude, base);
+                if (parsed.ec != std::errc{} ||
+                    parsed.ptr != text.data() + text.size()) {
+                    error(expression,
+                          parsed.ec == std::errc::result_out_of_range
+                              ? "integer literal is outside the supported 64-bit range"
+                              : "non-integer numeric literal cannot be implicitly "
+                                "converted to an integer type; use an explicit conversion",
+                          zplus::DiagnosticCategory::Type);
+                    return Type::unknown();
+                }
+                const TypeKind kind = expectedExpressionType_->kind;
+                const unsigned width = integerWidthBits(kind);
+                const bool signedType = isSignedIntegerType(kind);
+                const std::uint64_t maximum =
+                    signedType
+                        ? (std::uint64_t{1} << (width - 1)) - 1
+                        : (width == 64
+                               ? std::numeric_limits<std::uint64_t>::max()
+                               : (std::uint64_t{1} << width) - 1);
+                if (magnitude > maximum) {
+                    error(expression,
+                          "integer literal is outside the range of '" +
+                              typeName(*expectedExpressionType_) + "'",
+                          zplus::DiagnosticCategory::Type);
+                    return Type::unknown();
+                }
+                return *expectedExpressionType_;
+            }
             return Type::number();
 
         case zplus::ast::Literal::Kind::String:
+            if (currentInterruptFunction_) {
+                error(expression,
+                      "interrupt handlers cannot use managed strings",
+                      zplus::DiagnosticCategory::Semantic);
+                return Type::unknown();
+            }
             return Type::string();
 
         case zplus::ast::Literal::Kind::Character:
@@ -3159,6 +3476,34 @@ Type Analyzer::typeOfUnary(
         return Type::unknown();
     }
 
+    if (expression.operatorType == zplus::TokenType::Minus &&
+        expectedExpressionType_ &&
+        isSignedIntegerType(expectedExpressionType_->kind)) {
+        if (const auto* literal =
+                as<zplus::ast::Literal>(expression.operand.get());
+            literal &&
+            literal->kind == zplus::ast::Literal::Kind::Number) {
+            std::string_view digits = literal->value;
+            int base = 10;
+            if (digits.size() > 2 && digits[0] == '0' &&
+                (digits[1] == 'x' || digits[1] == 'X' ||
+                 digits[1] == 'b' || digits[1] == 'B')) {
+                base = (digits[1] == 'b' || digits[1] == 'B') ? 2 : 16;
+                digits.remove_prefix(2);
+            }
+            std::uint64_t magnitude = 0;
+            const auto parsed = std::from_chars(
+                digits.data(), digits.data() + digits.size(), magnitude, base);
+            const unsigned width =
+                integerWidthBits(expectedExpressionType_->kind);
+            if (parsed.ec == std::errc{} &&
+                parsed.ptr == digits.data() + digits.size() &&
+                magnitude == (std::uint64_t{1} << (width - 1))) {
+                return *expectedExpressionType_;
+            }
+        }
+    }
+
     Type operand =
         expressionType(
             *expression.operand
@@ -3174,7 +3519,6 @@ Type Analyzer::typeOfUnary(
 
         case zplus::TokenType::Plus:
         case zplus::TokenType::Minus:
-
             if (
                 !isNumeric(operand) &&
                 !isUnknown(operand)
@@ -3188,7 +3532,16 @@ Type Analyzer::typeOfUnary(
                 return Type::unknown();
             }
 
-            return operand.kind == TypeKind::TypeParameter
+            if (expression.operatorType == zplus::TokenType::Minus &&
+                isIntegerType(operand.kind) &&
+                !isSignedIntegerType(operand.kind)) {
+                error(expression, "unary negation is not defined for unsigned integers",
+                      zplus::DiagnosticCategory::Type);
+                return Type::unknown();
+            }
+
+            return operand.kind == TypeKind::TypeParameter ||
+                    isIntegerType(operand.kind)
                 ? operand
                 : Type::number();
 
@@ -3225,12 +3578,39 @@ Type Analyzer::typeOfUnary(
                 return Type::unknown();
             }
 
-            return operand.kind == TypeKind::TypeParameter
+            return operand.kind == TypeKind::TypeParameter ||
+                    isIntegerType(operand.kind)
                 ? operand
                 : Type::number();
 
         case zplus::TokenType::PlusPlus:
         case zplus::TokenType::MinusMinus:
+
+            if (!expression.operand ||
+                !isValidAssignmentTarget(*expression.operand)) {
+                error(expression,
+                      "increment/decrement requires a mutable variable, field, "
+                      "or array element",
+                      zplus::DiagnosticCategory::Type);
+                return Type::unknown();
+            }
+
+            if (const auto* identifier =
+                    as<zplus::ast::Identifier>(expression.operand.get())) {
+                if (const Symbol* symbol = findSymbol(identifier->name)) {
+                    if (symbol->isConst) {
+                        error(*identifier,
+                              "cannot increment or decrement constant '" +
+                                  identifier->name + "'",
+                              zplus::DiagnosticCategory::Type);
+                    } else if (!isDefinitelyAssigned(*symbol)) {
+                        error(*identifier,
+                              "variable '" + identifier->name +
+                                  "' is used before it has been initialized",
+                              zplus::DiagnosticCategory::Type);
+                    }
+                }
+            }
 
             if (
                 !isNumeric(operand) &&
@@ -3248,16 +3628,50 @@ Type Analyzer::typeOfUnary(
             return operand;
 
         case zplus::TokenType::BitAnd:
-            error(expression,
-                  "address-of and pointer operations are not implemented",
-                  zplus::DiagnosticCategory::Type);
-            return Type::unknown();
+            if (unsafeDepth_ == 0) {
+                error(expression,
+                      "raw address-of operation requires an 'unsafe' block",
+                      zplus::DiagnosticCategory::Semantic);
+                return Type::unknown();
+            }
+            if (!expression.operand) {
+                error(expression, "address-of requires an operand");
+                return Type::unknown();
+            }
+            if (expression.operand->kind != zplus::ast::NodeKind::Identifier &&
+                expression.operand->kind != zplus::ast::NodeKind::MemberExpression &&
+                expression.operand->kind != zplus::ast::NodeKind::IndexExpression) {
+                error(expression, "address-of requires an addressable l-value",
+                      zplus::DiagnosticCategory::Type);
+                return Type::unknown();
+            }
+            return Type::pointer(expressionType(*expression.operand));
 
         case zplus::TokenType::Star:
-            error(expression,
-                  "dereference and pointer operations are not implemented",
-                  zplus::DiagnosticCategory::Type);
-            return Type::unknown();
+            if (unsafeDepth_ == 0) {
+                error(expression,
+                      "raw pointer dereference requires an 'unsafe' block",
+                      zplus::DiagnosticCategory::Semantic);
+                return Type::unknown();
+            }
+            if (!expression.operand) {
+                error(expression, "pointer dereference requires an operand");
+                return Type::unknown();
+            }
+            {
+                const Type operandType = expressionType(*expression.operand);
+                if (operandType.kind != TypeKind::Pointer) {
+                    error(expression, "dereference operand must be a raw pointer",
+                          zplus::DiagnosticCategory::Type);
+                    return Type::unknown();
+                }
+                if (!operandType.elementType) {
+                    error(expression, "pointer element type is missing",
+                          zplus::DiagnosticCategory::Type);
+                    return Type::unknown();
+                }
+                return *operandType.elementType;
+            }
 
         default:
 
@@ -3270,6 +3684,48 @@ Type Analyzer::typeOfUnary(
     }
 }
 
+
+std::optional<std::size_t> Analyzer::nativeSizeOf(const Type& type) {
+    zplus::ir::Module module;
+    std::unordered_set<const zplus::ast::StructDeclaration*> added;
+    for (const auto& [key, declaration] : structDeclarations_) {
+        (void)key;
+        if (!declaration || !added.insert(declaration).second) continue;
+        zplus::ir::StructType structure;
+        structure.name = declaration->moduleName.empty()
+            ? declaration->name
+            : declaration->moduleName + "::" + declaration->name;
+        structure.packed = declaration->packed;
+        structure.nativeLayout = declaration->nativeLayout;
+        structure.explicitAlignment = declaration->explicitAlignment;
+        if (declaration->resolvedType) {
+            for (const Type& argument : declaration->resolvedType->arguments) {
+                if (argument.kind == TypeKind::TypeParameter) {
+                    structure.genericParameters.push_back({
+                        argument.name, argument.displayName, argument.constraints});
+                }
+            }
+        }
+        for (const auto& field : declaration->fields) {
+            if (!field) continue;
+            zplus::ir::StructField value;
+            value.name = field->name;
+            value.type = field->resolvedType.value_or(
+                field->type ? resolveType(*field->type) : Type::unknown());
+            value.explicitAlignment = field->explicitAlignment;
+            structure.fields.push_back(std::move(value));
+        }
+        module.structTypes.push_back(std::move(structure));
+    }
+    for (const auto& [name, declaration] : classDeclarations_) {
+        if (declaration) module.types.push_back("class:" + name);
+    }
+    try {
+        return zplus::ir::MemoryLayoutCalculator(module).sizeOf(type);
+    } catch (...) {
+        return std::nullopt;
+    }
+}
 
 Type Analyzer::typeOfBinary(
     const zplus::ast::BinaryExpression& expression
@@ -3317,10 +3773,17 @@ Type Analyzer::typeOfBinary(
             *expression.left
         );
 
+    const std::optional<Type> previousExpectedType = expectedExpressionType_;
+    if (left.kind == TypeKind::Pointer &&
+        (expression.operatorType == zplus::TokenType::Plus ||
+         expression.operatorType == zplus::TokenType::Minus)) {
+        expectedExpressionType_ = Type::isize();
+    }
     Type right =
         expressionType(
             *expression.right
         );
+    expectedExpressionType_ = previousExpectedType;
 
     if (isUnknown(left) || isUnknown(right)) {
         error(expression,
@@ -3333,11 +3796,48 @@ Type Analyzer::typeOfBinary(
 
 
         case zplus::TokenType::Plus:
-
+            if (left.kind == TypeKind::Pointer && isIntegerType(right.kind)) {
+                if (unsafeDepth_ == 0) {
+                    error(expression,
+                          "pointer arithmetic requires an 'unsafe' block",
+                          zplus::DiagnosticCategory::Semantic);
+                    return Type::unknown();
+                }
+                if (!left.elementType || !nativeSizeOf(*left.elementType) ||
+                    *nativeSizeOf(*left.elementType) == 0) {
+                    error(expression,
+                          "pointer arithmetic requires a sized primitive pointee",
+                          zplus::DiagnosticCategory::Type);
+                    return Type::unknown();
+                }
+                return left;
+            }
+            if (right.kind == TypeKind::Pointer && isIntegerType(left.kind)) {
+                if (unsafeDepth_ == 0) {
+                    error(expression,
+                          "pointer arithmetic requires an 'unsafe' block",
+                          zplus::DiagnosticCategory::Semantic);
+                    return Type::unknown();
+                }
+                if (!right.elementType || !nativeSizeOf(*right.elementType) ||
+                    *nativeSizeOf(*right.elementType) == 0) {
+                    error(expression,
+                          "pointer arithmetic requires a sized primitive pointee",
+                          zplus::DiagnosticCategory::Type);
+                    return Type::unknown();
+                }
+                return right;
+            }
             if (
                 left.kind == TypeKind::String &&
                 right.kind == TypeKind::String
             ) {
+                if (currentInterruptFunction_) {
+                    error(expression,
+                          "interrupt handlers cannot allocate managed strings",
+                          zplus::DiagnosticCategory::Semantic);
+                    return Type::unknown();
+                }
                 return Type::string();
             }
 
@@ -3348,6 +3848,42 @@ Type Analyzer::typeOfBinary(
             [[fallthrough]];
 
         case zplus::TokenType::Minus:
+            if (left.kind == TypeKind::Pointer &&
+                isIntegerType(right.kind)) {
+                if (unsafeDepth_ == 0) {
+                    error(expression,
+                          "pointer arithmetic requires an 'unsafe' block",
+                          zplus::DiagnosticCategory::Semantic);
+                    return Type::unknown();
+                }
+                if (!left.elementType || !nativeSizeOf(*left.elementType) ||
+                    *nativeSizeOf(*left.elementType) == 0) {
+                    error(expression,
+                          "pointer arithmetic requires a sized primitive pointee",
+                          zplus::DiagnosticCategory::Type);
+                    return Type::unknown();
+                }
+                return left;
+            }
+            if (left.kind == TypeKind::Pointer &&
+                right.kind == TypeKind::Pointer) {
+                if (unsafeDepth_ == 0) {
+                    error(expression,
+                          "pointer subtraction requires an 'unsafe' block",
+                          zplus::DiagnosticCategory::Semantic);
+                }
+                if (!left.elementType || !right.elementType ||
+                    !typesEqual(*left.elementType, *right.elementType) ||
+                    !nativeSizeOf(*left.elementType) ||
+                    *nativeSizeOf(*left.elementType) == 0) {
+                    error(expression,
+                          "pointer subtraction requires matching sized pointee types",
+                          zplus::DiagnosticCategory::Type);
+                    return Type::unknown();
+                }
+                return Type::isize();
+            }
+            [[fallthrough]];
         case zplus::TokenType::Star:
         case zplus::TokenType::Slash:
         case zplus::TokenType::Percent:
@@ -3379,6 +3915,16 @@ Type Analyzer::typeOfBinary(
                 typesEqual(left, right)) {
                 return left;
             }
+            if (isIntegerType(left.kind) && isIntegerType(right.kind)) {
+                Type promoted = commonIntegerType(left, right);
+                if (isUnknown(promoted)) {
+                    error(expression,
+                          "mixed signed and unsigned arithmetic requires an "
+                          "explicit conversion",
+                          zplus::DiagnosticCategory::Type);
+                }
+                return promoted;
+            }
             return Type::number();
 
 
@@ -3403,6 +3949,13 @@ Type Analyzer::typeOfBinary(
                     "comparison requires numbers"
                 );
             }
+            if (isIntegerType(left.kind) && isIntegerType(right.kind) &&
+                isUnknown(commonIntegerType(left, right))) {
+                error(expression,
+                      "mixed signed and unsigned comparison requires an "
+                      "explicit conversion",
+                      zplus::DiagnosticCategory::Type);
+            }
 
             return Type::boolean();
 
@@ -3413,7 +3966,29 @@ Type Analyzer::typeOfBinary(
             if ((left.kind == TypeKind::Optional &&
                  right.kind == TypeKind::Null) ||
                 (right.kind == TypeKind::Optional &&
-                 left.kind == TypeKind::Null)) {
+                 left.kind == TypeKind::Null) ||
+                (left.kind == TypeKind::Pointer &&
+                 right.kind == TypeKind::Null) ||
+                (right.kind == TypeKind::Pointer &&
+                 left.kind == TypeKind::Null) ||
+                (left.kind == TypeKind::Function &&
+                 right.kind == TypeKind::Null) ||
+                (right.kind == TypeKind::Function &&
+                 left.kind == TypeKind::Null) ||
+                (left.kind == TypeKind::Function &&
+                 right.kind == TypeKind::Function &&
+                 typesEqual(left, right))) {
+                return Type::boolean();
+            }
+
+            if (isNumeric(left) && isNumeric(right)) {
+                if (isIntegerType(left.kind) && isIntegerType(right.kind) &&
+                    isUnknown(commonIntegerType(left, right))) {
+                    error(expression,
+                          "mixed signed and unsigned comparison requires an "
+                          "explicit conversion",
+                          zplus::DiagnosticCategory::Type);
+                }
                 return Type::boolean();
             }
 
@@ -3467,6 +4042,7 @@ Type Analyzer::typeOfBinary(
         case zplus::TokenType::BitXor:
         case zplus::TokenType::LeftShift:
         case zplus::TokenType::RightShift:
+        {
 
             if (
                 (
@@ -3485,7 +4061,35 @@ Type Analyzer::typeOfBinary(
                 );
             }
 
+            const bool shift =
+                expression.operatorType == zplus::TokenType::LeftShift ||
+                expression.operatorType == zplus::TokenType::RightShift;
+            if (isIntegerType(left.kind) &&
+                (!isIntegerType(right.kind) ||
+                 (!shift && isUnknown(commonIntegerType(left, right))))) {
+                error(expression,
+                      "fixed-width bitwise operations require compatible integer "
+                      "types; convert operands explicitly",
+                      zplus::DiagnosticCategory::Type);
+                return Type::unknown();
+            }
+
+            if (shift && isIntegerType(left.kind) &&
+                isIntegerType(right.kind)) {
+                return left;
+            }
+            if (isIntegerType(left.kind) && isIntegerType(right.kind)) {
+                Type promoted = commonIntegerType(left, right);
+                if (isUnknown(promoted)) {
+                    error(expression,
+                          "mixed signed and unsigned bitwise operations require "
+                          "an explicit conversion",
+                          zplus::DiagnosticCategory::Type);
+                }
+                return promoted;
+            }
             return Type::number();
+        }
 
 
         default:
@@ -3539,8 +4143,10 @@ Type Analyzer::typeOfAssignment(
     const auto* arrayValue =
         as<zplus::ast::ArrayExpression>(expression.value.get());
     const std::optional<Type> previousExpectedType = expectedExpressionType_;
-    if (arrayValue && arrayValue->elements.empty() &&
-        target.kind == TypeKind::Array) {
+    if ((arrayValue && arrayValue->elements.empty() &&
+         target.kind == TypeKind::Array) ||
+        target.kind == TypeKind::Int ||
+        (target.kind >= TypeKind::I8 && target.kind <= TypeKind::USize)) {
         expectedExpressionType_ = target;
     }
     Type value =
@@ -3548,6 +4154,18 @@ Type Analyzer::typeOfAssignment(
             *expression.value
         );
     expectedExpressionType_ = previousExpectedType;
+
+    if (expression.operatorType != zplus::TokenType::Equal &&
+        isIntegerType(target.kind)) {
+        const Type promoted = commonIntegerType(target, value);
+        if (isUnknown(promoted) ||
+            integerWidthBits(value.kind) > integerWidthBits(target.kind)) {
+            error(expression,
+                  "compound assignment would narrow or mix signedness; convert "
+                  "the value explicitly",
+                  zplus::DiagnosticCategory::Type);
+        }
+    }
 
     if (!isValidAssignmentTarget(
             *expression.target
@@ -3914,7 +4532,10 @@ Type Analyzer::typeOfLambda(
     currentReturnType_ = previousReturnType;
     currentFunctionName_ = previousFunction;
 
-    return Type::function(std::move(parameterTypes), returnType);
+    Type lambdaType =
+        Type::function(std::move(parameterTypes), returnType);
+    lambdaType.isClosureFunction = true;
+    return lambdaType;
 }
 
 
@@ -3941,6 +4562,171 @@ Type Analyzer::typeOfCall(
 
     const auto* calleeIdentifier =
         as<zplus::ast::Identifier>(expression.callee.get());
+    if (calleeIdentifier && calleeIdentifier->name == "ptrCast") {
+        if (expression.explicitTypeArguments.size() != 1 ||
+            expression.arguments.size() != 1 ||
+            !expression.arguments.front()) {
+            error(expression,
+                  "ptrCast<T>(value) requires one pointer or integer type "
+                  "argument and one value",
+                  zplus::DiagnosticCategory::Type);
+            return Type::unknown();
+        }
+        if (unsafeDepth_ == 0) {
+            error(expression,
+                  "raw pointer casts require an 'unsafe' block",
+                  zplus::DiagnosticCategory::Semantic);
+            return Type::unknown();
+        }
+        const Type target =
+            resolveType(*expression.explicitTypeArguments.front());
+        const Type source = expressionType(*expression.arguments.front());
+        if ((target.kind != TypeKind::Pointer &&
+             !isIntegerType(target.kind)) ||
+            (target.kind == TypeKind::Pointer && !target.elementType)) {
+            error(*expression.explicitTypeArguments.front(),
+                  "ptrCast target must be a pointer or integer type",
+                  zplus::DiagnosticCategory::Type);
+            return Type::unknown();
+        }
+        if (source.kind != TypeKind::Pointer &&
+            !isIntegerType(source.kind)) {
+            error(*expression.arguments.front(),
+                  "ptrCast source must be a pointer or integer address",
+                  zplus::DiagnosticCategory::Type);
+            return Type::unknown();
+        }
+        return target;
+    }
+
+    if (calleeIdentifier &&
+        (calleeIdentifier->name == "sizeof" ||
+         calleeIdentifier->name == "alignof" ||
+         calleeIdentifier->name == "offsetof")) {
+        const bool offsetQuery = calleeIdentifier->name == "offsetof";
+        const std::size_t expectedArguments = offsetQuery ? 1 : 0;
+        if (expression.explicitTypeArguments.size() != 1 ||
+            expression.arguments.size() != expectedArguments) {
+            error(expression, calleeIdentifier->name +
+                "<T>() requires one explicit type argument" +
+                (offsetQuery ? " and one field-name string" : " and no value arguments"),
+                zplus::DiagnosticCategory::Type);
+            return Type::unknown();
+        }
+        const Type queriedType = resolveType(*expression.explicitTypeArguments.front());
+        expression.resolvedTypeArguments = {queriedType};
+        std::string fieldName;
+        if (offsetQuery) {
+            const auto* literal = expression.arguments.front()
+                ? as<zplus::ast::Literal>(expression.arguments.front().get())
+                : nullptr;
+            if (!literal || literal->kind != zplus::ast::Literal::Kind::String) {
+                error(*expression.arguments.front(),
+                      "offsetof<T> field name must be a string literal",
+                      zplus::DiagnosticCategory::Type);
+                return Type::unknown();
+            }
+            fieldName = literal->value;
+        }
+
+        zplus::ir::Module layoutModule;
+        std::unordered_set<const zplus::ast::StructDeclaration*> added;
+        for (const auto& [key, declaration] : structDeclarations_) {
+            (void)key;
+            if (!declaration || !added.insert(declaration).second) continue;
+            zplus::ir::StructType structure;
+            structure.name = declaration->moduleName.empty()
+                ? declaration->name
+                : declaration->moduleName + "::" + declaration->name;
+            structure.packed = declaration->packed;
+            structure.nativeLayout = declaration->nativeLayout;
+            structure.explicitAlignment = declaration->explicitAlignment;
+            if (declaration->resolvedType) {
+                for (const Type& argument : declaration->resolvedType->arguments) {
+                    if (argument.kind == TypeKind::TypeParameter) {
+                        structure.genericParameters.push_back({
+                            argument.name, argument.displayName, argument.constraints});
+                    }
+                }
+            }
+            for (const auto& field : declaration->fields) {
+                if (!field) continue;
+                zplus::ir::StructField value;
+                value.name = field->name;
+                value.type = field->resolvedType.value_or(
+                    field->type ? resolveType(*field->type) : Type::unknown());
+                value.explicitAlignment = field->explicitAlignment;
+                structure.fields.push_back(std::move(value));
+            }
+            layoutModule.structTypes.push_back(std::move(structure));
+        }
+        try {
+            const zplus::ir::MemoryLayoutCalculator calculator(layoutModule);
+            if (offsetQuery) (void)calculator.offsetOf(queriedType, fieldName);
+            else if (calleeIdentifier->name == "sizeof") {
+                (void)calculator.sizeOf(queriedType);
+            } else {
+                (void)calculator.alignOf(queriedType);
+            }
+        } catch (const std::exception& exception) {
+            error(expression, exception.what(), zplus::DiagnosticCategory::Type);
+            return Type::unknown();
+        }
+        return Type::usize();
+    }
+
+    if (currentInterruptFunction_ && calleeIdentifier) {
+        const std::string& name = calleeIdentifier->name;
+        const bool interruptSafe = name == "__zp_halt" ||
+            name == "__zp_cli" || name == "__zp_sti" ||
+            name == "__zp_mfence" || name == "__zp_lfence" ||
+            name == "__zp_sfence" || name == "__zp_rdtsc" ||
+            name == "__zp_invlpg" || name.rfind("__zp_atomic_", 0) == 0 ||
+            name.rfind("__zp_volatile_", 0) == 0 ||
+            name.rfind("__zp_mem", 0) == 0 ||
+            name.rfind("__zp_port_", 0) == 0 ||
+            name == "__zp_ptr_to_usize" ||
+            name == "__zp_ptr_from_usize";
+        if (!interruptSafe) {
+            error(expression,
+                  "interrupt handlers cannot call hosted, managed, or ordinary Z+ functions",
+                  zplus::DiagnosticCategory::Semantic);
+            return Type::unknown();
+        }
+    }
+
+    Type castType = Type::unknown();
+    if (calleeIdentifier) {
+        const std::string& name = calleeIdentifier->name;
+        if (name == "number") castType = Type::number();
+        else if (name == "int") castType = Type::intType();
+        else if (name == "i8") castType = Type::i8();
+        else if (name == "i16") castType = Type::i16();
+        else if (name == "i32") castType = Type::i32();
+        else if (name == "i64") castType = Type::i64();
+        else if (name == "u8") castType = Type::u8();
+        else if (name == "u16") castType = Type::u16();
+        else if (name == "u32") castType = Type::u32();
+        else if (name == "u64") castType = Type::u64();
+        else if (name == "isize") castType = Type::isize();
+        else if (name == "usize") castType = Type::usize();
+    }
+    if (calleeIdentifier && castType.kind != TypeKind::Unknown) {
+        if (expression.arguments.size() != 1 || !expression.arguments[0]) {
+            error(expression, calleeIdentifier->name +
+                                  "(value) expects exactly one argument",
+                  zplus::DiagnosticCategory::Type);
+            return Type::unknown();
+        }
+        const Type source = expressionType(*expression.arguments[0]);
+        if (!isNumeric(source)) {
+            error(expression, calleeIdentifier->name +
+                                  "(value) requires a numeric argument",
+                  zplus::DiagnosticCategory::Type);
+            return Type::unknown();
+        }
+        return castType;
+    }
     const auto* qualifiedRecordMember =
         as<zplus::ast::MemberExpression>(expression.callee.get());
     const auto* moduleQualifier = qualifiedRecordMember
@@ -4030,8 +4816,9 @@ Type Analyzer::typeOfCall(
                         as<zplus::ast::ArrayExpression>(argument.get());
                     const std::optional<Type> previousExpectedType =
                         expectedExpressionType_;
-                    if (array && array->elements.empty() &&
-                        expected.kind == TypeKind::Array) {
+                    if (isIntegerType(expected.kind) ||
+                        (array && array->elements.empty() &&
+                         expected.kind == TypeKind::Array)) {
                         expectedExpressionType_ = expected;
                     }
                     argumentTypes.push_back(expressionType(*argument));
@@ -4082,6 +4869,13 @@ Type Analyzer::typeOfCall(
                 error(expression,
                       "struct '" + declaration.name + "' is private to module '" +
                           declaration.moduleName + "'",
+                      zplus::DiagnosticCategory::Type);
+                return Type::unknown();
+            }
+            if (declaration.nativeLayout) {
+                error(expression,
+                      "native-layout structs cannot be constructed by value; "
+                      "allocate storage and use a pointer",
                       zplus::DiagnosticCategory::Type);
                 return Type::unknown();
             }
@@ -4174,6 +4968,15 @@ Type Analyzer::typeOfCall(
             *expression.callee
         );
 
+    if (calleeIdentifier &&
+        calleeIdentifier->name.rfind("__zp_", 0) == 0 &&
+        unsafeDepth_ == 0) {
+        error(expression,
+              "hardware, volatile, atomic, and memory intrinsics require an 'unsafe' block",
+              zplus::DiagnosticCategory::Semantic);
+        return Type::unknown();
+    }
+
     if (calleeIdentifier && calleeIdentifier->name == "printm") {
         warning(
             *calleeIdentifier,
@@ -4237,18 +5040,127 @@ Type Analyzer::typeOfCall(
             as<zplus::ast::ArrayExpression>(argument.get());
         const std::optional<Type> previousExpectedType =
             expectedExpressionType_;
-        if (array && array->elements.empty() &&
-            expectedType && expectedType->kind == TypeKind::Array &&
-            !hasTypeParameter(*expectedType)) {
+        if (expectedType && isIntegerType(expectedType->kind)) {
+            expectedExpressionType_ = *expectedType;
+        } else if (array && array->elements.empty() &&
+                   expectedType && expectedType->kind == TypeKind::Array &&
+                   !hasTypeParameter(*expectedType)) {
             expectedExpressionType_ = *expectedType;
         }
         argumentTypes.push_back(expressionType(*argument));
         expectedExpressionType_ = previousExpectedType;
     }
 
+    if (calleeIdentifier && calleeIdentifier->name == "__zp_asm") {
+        if (unsafeDepth_ == 0) {
+            error(expression,
+                  "__zp_asm is unsafe and must be used inside an unsafe block",
+                  zplus::DiagnosticCategory::Semantic);
+        }
+        if (argumentTypes.size() < 1) {
+            error(expression,
+                  "__zp_asm requires an assembly template",
+                  zplus::DiagnosticCategory::Type);
+        } else {
+            const auto* templateLiteral =
+                as<zplus::ast::Literal>(expression.arguments[0].get());
+            if (!templateLiteral ||
+                templateLiteral->kind != zplus::ast::Literal::Kind::String ||
+                templateLiteral->value.empty()) {
+                error(expression,
+                      "__zp_asm template must be a non-empty string literal",
+                      zplus::DiagnosticCategory::Type);
+            } else {
+                static const std::unordered_set<std::string> supportedInstructions{
+                    "nop", "mov", "lea", "add", "sub", "and", "or", "xor",
+                    "inc", "dec", "not", "neg", "imul", "cmp", "test"
+                };
+                std::istringstream templateStream(templateLiteral->value);
+                std::string instruction;
+                templateStream >> instruction;
+                std::transform(instruction.begin(), instruction.end(),
+                               instruction.begin(), [](unsigned char c) {
+                                   return static_cast<char>(std::tolower(c));
+                               });
+                if (!supportedInstructions.contains(instruction)) {
+                    error(expression,
+                          "unsupported inline assembly instruction '" +
+                          instruction + "'",
+                          zplus::DiagnosticCategory::Semantic);
+                }
+            }
+        }
+
+        std::size_t index = 1;
+        while (index < expression.arguments.size()) {
+            const auto* constraintLiteral =
+                as<zplus::ast::Literal>(expression.arguments[index].get());
+            if (!constraintLiteral ||
+                constraintLiteral->kind != zplus::ast::Literal::Kind::String) {
+                error(*expression.arguments[index],
+                      "__zp_asm constraint must be a string literal",
+                      zplus::DiagnosticCategory::Type);
+                ++index;
+                continue;
+            }
+            const std::string& constraint = constraintLiteral->value;
+            if (constraint.rfind("clobber:", 0) == 0) {
+                const std::string clobber = constraint.substr(8);
+                if (clobber != "memory" && clobber != "rax" &&
+                    clobber != "rcx" && clobber != "rdx" &&
+                    clobber != "rbx" && clobber != "rbp" &&
+                    clobber != "rsi" && clobber != "rdi" &&
+                    clobber != "r8" && clobber != "r9" &&
+                    clobber != "r10" && clobber != "r11" &&
+                    clobber != "r12" && clobber != "r13" &&
+                    clobber != "r14" && clobber != "r15") {
+                    error(*expression.arguments[index],
+                          "unsupported inline assembly clobber '" + clobber +
+                          "'",
+                          zplus::DiagnosticCategory::Semantic);
+                }
+                ++index;
+                continue;
+            }
+            if (constraint != "=r" && constraint != "=m" &&
+                constraint != "r" && constraint != "m" &&
+                constraint != "i") {
+                error(*expression.arguments[index],
+                      "unsupported inline assembly constraint '" +
+                      constraint + "'",
+                      zplus::DiagnosticCategory::Semantic);
+                ++index;
+                continue;
+            }
+            if (index + 1 >= expression.arguments.size()) {
+                error(*expression.arguments[index],
+                      "__zp_asm constraint '" + constraint +
+                      "' requires an operand",
+                      zplus::DiagnosticCategory::Type);
+                break;
+            }
+            const Type operandType =
+                expressionType(*expression.arguments[index + 1]);
+            if (constraint == "=r" || constraint == "=m") {
+                if (operandType.kind != TypeKind::Pointer) {
+                    error(*expression.arguments[index + 1],
+                          "inline assembly output constraint requires a pointer operand",
+                          zplus::DiagnosticCategory::Type);
+                }
+            } else if (constraint == "m" &&
+                       operandType.kind != TypeKind::Pointer) {
+                error(*expression.arguments[index + 1],
+                      "inline assembly memory input requires a pointer operand",
+                      zplus::DiagnosticCategory::Type);
+            }
+            index += 2;
+        }
+    }
+
     if (calleeIdentifier) {
         if (const BuiltinMetadata* builtin =
-                builtinRegistry_.find(calleeIdentifier->name)) {
+                builtinRegistry_.find(calleeIdentifier->name);
+            builtin && builtin->signature.genericParameters.empty()) {
             const std::size_t parameterCount =
                 builtin->signature.parameters.size();
             if (argumentTypes.size() < builtin->minimumArgumentCount()) {
@@ -4271,6 +5183,19 @@ Type Analyzer::typeOfCall(
                 if (parameterCount == 0) break;
                 const Type& expected =
                     builtin->signature.parameters[std::min(i, parameterCount - 1)];
+                if (builtin->name == "__zp_raw_free" &&
+                    argumentTypes[i].kind == TypeKind::Null) {
+                    continue;
+                }
+                if (builtin->name == "__zp_raw_realloc" && i == 0 &&
+                    argumentTypes[i].kind == TypeKind::Null) {
+                    continue;
+                }
+                if (builtin->name == "__zp_ptr_to_usize" &&
+                    expected.kind == TypeKind::Pointer &&
+                    argumentTypes[i].kind == TypeKind::Pointer) {
+                    continue;
+                }
                 if (argumentTypes[i].kind == TypeKind::Unknown &&
                     expected.kind == TypeKind::Unknown) {
                     error(expression, builtin->name +
@@ -4319,9 +5244,86 @@ Type Analyzer::typeOfCall(
                 }
             }
             if (!validArguments) return Type::unknown();
+
+            if (builtin->name.rfind("__zp_atomic_", 0) == 0) {
+                const auto readOrder = [&](std::size_t argumentIndex)
+                    -> std::optional<std::int64_t> {
+                    if (argumentIndex >= expression.arguments.size() ||
+                        !expression.arguments[argumentIndex]) {
+                        return std::nullopt;
+                    }
+                    std::int64_t order = 0;
+                    if (!parseEnumInteger(
+                            *expression.arguments[argumentIndex], order)) {
+                        return std::nullopt;
+                    }
+                    return order;
+                };
+                const auto validateOrder = [&](std::size_t argumentIndex,
+                                               std::uint32_t allowedMask,
+                                               std::string_view role) {
+                    const auto order = readOrder(argumentIndex);
+                    if (!order) {
+                        error(expression, builtin->name + " " +
+                            std::string(role) +
+                            " memory order must be a literal integer from 0 to 4",
+                            zplus::DiagnosticCategory::Type);
+                        return std::optional<std::int64_t>{};
+                    }
+                    if (*order < 0 || *order > 4 ||
+                        (allowedMask & (1u << static_cast<unsigned>(*order))) == 0) {
+                        error(expression, builtin->name + " has an invalid " +
+                            std::string(role) + " memory order " +
+                            std::to_string(*order),
+                            zplus::DiagnosticCategory::Type);
+                        return std::optional<std::int64_t>{};
+                    }
+                    return order;
+                };
+
+                constexpr std::uint32_t relaxedAcquireSequential =
+                    (1u << 0) | (1u << 1) | (1u << 4);
+                constexpr std::uint32_t relaxedReleaseSequential =
+                    (1u << 0) | (1u << 2) | (1u << 4);
+                constexpr std::uint32_t allMemoryOrders =
+                    (1u << 0) | (1u << 1) | (1u << 2) |
+                    (1u << 3) | (1u << 4);
+
+                if (builtin->name == "__zp_atomic_load_u64") {
+                    (void)validateOrder(1, relaxedAcquireSequential, "load");
+                } else if (builtin->name == "__zp_atomic_store_u64") {
+                    (void)validateOrder(2, relaxedReleaseSequential, "store");
+                } else if (builtin->name ==
+                           "__zp_atomic_compare_exchange_u64") {
+                    const auto success =
+                        validateOrder(3, allMemoryOrders, "success");
+                    const auto failure =
+                        validateOrder(4, relaxedAcquireSequential, "failure");
+                    if (success && failure &&
+                        ((*failure == 1 && *success != 1 &&
+                          *success != 3 && *success != 4) ||
+                         (*failure == 4 && *success != 4))) {
+                        error(expression,
+                            "__zp_atomic_compare_exchange_u64 failure memory "
+                            "order cannot be stronger than its success order",
+                            zplus::DiagnosticCategory::Type);
+                    }
+                } else {
+                    (void)validateOrder(2, allMemoryOrders, "operation");
+                }
+            }
+
             if (!builtin->signature.returnType) return Type::voidType();
             return substitute(*builtin->signature.returnType, substitutions);
         }
+    }
+
+    if (calleeType.kind == TypeKind::Function &&
+        calleeType.isInterruptFunction) {
+        error(expression,
+              "interrupt handlers cannot be called as ordinary functions",
+              zplus::DiagnosticCategory::Semantic);
+        return Type::unknown();
     }
 
     if (calleeType.kind == TypeKind::Unknown) {
@@ -4369,7 +5371,26 @@ Type Analyzer::typeOfCall(
             return Type::unknown();
         }
 
+        const bool genericRead = calledBuiltin &&
+            calledBuiltin->name == "read";
+        if (genericRead && expression.explicitTypeArguments.size() == 1) {
+            const TypeKind resultKind =
+                resolvedExplicitTypeArguments.front().kind;
+            if (resultKind != TypeKind::String &&
+                resultKind != TypeKind::Int &&
+                resultKind != TypeKind::Number &&
+                resultKind != TypeKind::Boolean) {
+                error(*expression.explicitTypeArguments.front(),
+                      "read<T> supports only string, int, number, and bool",
+                      zplus::DiagnosticCategory::Type);
+                return Type::unknown();
+            }
+        }
+
         TypeSubstitution substitutions;
+        if (genericRead && expression.explicitTypeArguments.empty()) {
+            substitutions.emplace(genericParameters.front().id, Type::string());
+        }
         if (!expression.explicitTypeArguments.empty()) {
             for (std::size_t index = 0;
                  index < expression.explicitTypeArguments.size(); ++index) {
@@ -4385,7 +5406,8 @@ Type Analyzer::typeOfCall(
                                       constraint) != argument.constraints.end();
                     } else if (constraint == TypeConstraint::Numeric) {
                         satisfiesConstraints =
-                            argument.kind == TypeKind::Number;
+                            argument.kind == TypeKind::Number ||
+                            argument.kind == TypeKind::Int;
                     } else {
                         satisfiesConstraints =
                             argument.kind == TypeKind::Number ||
@@ -4416,12 +5438,19 @@ Type Analyzer::typeOfCall(
         for (std::size_t index = 0; index < count; ++index) {
             if (!unify(calleeType.parameters[index], argumentTypes[index],
                        substitutions)) {
-                error(*expression.arguments[index],
-                      "generic argument " + std::to_string(index + 1) +
-                          " has type '" + typeName(argumentTypes[index]) +
-                          "', which conflicts with parameter type '" +
-                          typeName(calleeType.parameters[index]) + "'",
-                      zplus::DiagnosticCategory::Type);
+                if (genericRead) {
+                    error(*expression.arguments[index],
+                          "read prompt expects a string, got '" +
+                              typeName(argumentTypes[index]) + "'",
+                          zplus::DiagnosticCategory::Type);
+                } else {
+                    error(*expression.arguments[index],
+                          "generic argument " + std::to_string(index + 1) +
+                              " has type '" + typeName(argumentTypes[index]) +
+                              "', which conflicts with parameter type '" +
+                              typeName(calleeType.parameters[index]) + "'",
+                          zplus::DiagnosticCategory::Type);
+                }
                 return Type::unknown();
             }
         }
@@ -4534,14 +5563,6 @@ Type Analyzer::typeOfCall(
 Type Analyzer::typeOfMember(
     const zplus::ast::MemberExpression& expression
 ) {
-
-    if (expression.pointerAccess) {
-        error(expression,
-              "pointer-member access with '->' is not implemented",
-              zplus::DiagnosticCategory::Type);
-        return Type::unknown();
-    }
-
     if (!expression.object) {
 
         error(
@@ -4640,6 +5661,14 @@ Type Analyzer::typeOfMember(
 
     Type objectType =
         expressionType(*expression.object);
+    if (expression.pointerAccess) {
+        if (objectType.kind != TypeKind::Pointer || !objectType.elementType) {
+            error(expression, "pointer-member access requires a raw pointer",
+                  zplus::DiagnosticCategory::Type);
+            return Type::unknown();
+        }
+        objectType = *objectType.elementType;
+    }
 
     if (objectType.kind == TypeKind::Custom &&
         objectType.name == "Error" &&
@@ -4829,19 +5858,30 @@ Type Analyzer::typeOfIndex(
             *expression.object
         );
 
-    Type indexType =
-        expressionType(
-            *expression.index
-        );
+    const std::optional<Type> previousExpectedType = expectedExpressionType_;
+    if (objectType.kind == TypeKind::Pointer) {
+        expectedExpressionType_ = Type::isize();
+    }
+    Type indexType = expressionType(*expression.index);
+    expectedExpressionType_ = previousExpectedType;
 
-    if (
-        !isNumeric(indexType) &&
-        !isUnknown(indexType)
-    ) {
+    if (objectType.kind == TypeKind::Pointer &&
+        unsafeDepth_ == 0) {
+        error(expression,
+              "raw pointer indexing requires an 'unsafe' block",
+              zplus::DiagnosticCategory::Semantic);
+    }
+
+    const bool validIndex = objectType.kind == TypeKind::Pointer
+        ? isIntegerType(indexType.kind)
+        : isNumeric(indexType);
+    if (!validIndex && !isUnknown(indexType)) {
 
         error(
             *expression.index,
-            "array index must be a number"
+            objectType.kind == TypeKind::Pointer
+                ? "pointer index must be an integer"
+                : "array index must be a number"
         );
     }
 
@@ -4861,6 +5901,14 @@ Type Analyzer::typeOfIndex(
     ) {
 
         if (objectType.elementType) {
+            if (!nativeSizeOf(*objectType.elementType) ||
+                *nativeSizeOf(*objectType.elementType) == 0) {
+                error(expression,
+                      "pointer indexing requires a pointee with a verified "
+                      "native size; aggregate layouts are not implemented",
+                      zplus::DiagnosticCategory::Type);
+                return Type::unknown();
+            }
             return *objectType.elementType;
         }
     }
@@ -4884,6 +5932,13 @@ Type Analyzer::typeOfArray(
     const zplus::ast::ArrayExpression& expression
 ) {
 
+    if (currentInterruptFunction_) {
+        error(expression,
+              "interrupt handlers cannot allocate managed arrays",
+              zplus::DiagnosticCategory::Semantic);
+        return Type::unknown();
+    }
+
     if (expression.elements.empty()) {
         if (expectedExpressionType_ &&
             expectedExpressionType_->kind == TypeKind::Array) {
@@ -4905,10 +5960,17 @@ Type Analyzer::typeOfArray(
             continue;
         }
 
-        Type currentType =
-            expressionType(
-                *element
-            );
+        const std::optional<Type> previousExpectedType =
+            expectedExpressionType_;
+        if (expectedExpressionType_ &&
+            expectedExpressionType_->kind == TypeKind::Array &&
+            expectedExpressionType_->elementType &&
+            isIntegerType(expectedExpressionType_->elementType->kind)) {
+            expectedExpressionType_ =
+                *expectedExpressionType_->elementType;
+        }
+        Type currentType = expressionType(*element);
+        expectedExpressionType_ = previousExpectedType;
 
         if (isUnknown(currentType)) {
             hasUnknownElement = true;
@@ -4969,6 +6031,11 @@ bool Analyzer::isValidAssignmentTarget(
         return true;
     }
 
+    if (const auto* unary =
+            as<zplus::ast::UnaryExpression>(&target)) {
+        return unary->operatorType == zplus::TokenType::Star;
+    }
+
     return false;
 }
 
@@ -5025,6 +6092,14 @@ Type Analyzer::targetType(
     ) {
         const Type result = typeOfMember(*member);
         member->resolvedType = result;
+        return result;
+    }
+
+    if (const auto* unary =
+            as<zplus::ast::UnaryExpression>(&target);
+        unary && unary->operatorType == zplus::TokenType::Star) {
+        const Type result = typeOfUnary(*unary);
+        unary->resolvedType = result;
         return result;
     }
 

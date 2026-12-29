@@ -1,0 +1,6 @@
+fn main(): int {
+    let signed: i32 = 1
+    let unsigned: u32 = 1
+    let result = signed + unsigned
+    return 0
+} end fn

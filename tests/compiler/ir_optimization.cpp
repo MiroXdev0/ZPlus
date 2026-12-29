@@ -21,6 +21,12 @@ Value number(const std::string& value) {
     return result;
 }
 
+Value integerLiteral(const std::string& value, const Type& type) {
+    Value result{value, Value::Kind::Number};
+    result.type = type;
+    return result;
+}
+
 Value variable(const std::string& name, const Type& type) {
     Value result{name, Value::Kind::Identifier};
     result.type = type;
@@ -58,6 +64,30 @@ bool constantPropagationAndFolding() {
         result->operands.size() == 1 &&
         result->operands.front().kind == Value::Kind::Number &&
         result->operands.front().numericValue == 20.0 &&
+        zplus::ir::verifyModule(module).empty();
+}
+
+bool fixedWidthArithmeticFoldsWithWrapping() {
+    Module module;
+    Function& function = module.createFunction("main");
+    function.returnType = Type::u8();
+    auto& entry = function.createBlock("entry");
+    entry.emit(resultInstruction(
+        Opcode::Add,
+        "%wrapped",
+        {integerLiteral("250", Type::u8()),
+         integerLiteral("10", Type::u8())},
+        Type::u8()));
+    entry.emit(Instruction{Opcode::Ret, {}, {Value{"%wrapped"}}});
+
+    const auto statistics = zplus::ir::optimizeModule(module);
+    const Instruction* result = module.functions.front().blocks.front()
+                                    .lastInstruction();
+    return statistics.foldedInstructions >= 1 &&
+        result && result->opcode() == Opcode::Ret &&
+        result->operands.size() == 1 &&
+        result->operands.front().name == "4" &&
+        result->operands.front().type.kind == Type::u8().kind &&
         zplus::ir::verifyModule(module).empty();
 }
 
@@ -248,11 +278,68 @@ bool smallFunctionInlining() {
     return zplus::ir::verifyModule(module).empty();
 }
 
+bool fixedWidthIntegerComparisonsFoldBySignedness() {
+    Module module;
+    Function& function = module.createFunction("main");
+    function.returnType = Type::voidType();
+    auto& entry = function.createBlock("entry");
+
+    entry.emit(resultInstruction(
+        Opcode::CmpNe,
+        "%u_ne",
+        {integerLiteral("0", Type::u64()),
+         integerLiteral("7", Type::u64())},
+        Type::boolean()));
+    entry.emit(resultInstruction(
+        Opcode::CmpLt,
+        "%i_lt",
+        {integerLiteral("-3", Type::i64()),
+         integerLiteral("-2", Type::i64())},
+        Type::boolean()));
+    entry.emit(resultInstruction(
+        Opcode::CmpGt,
+        "%u_gt",
+        {integerLiteral("4294967295", Type::u32()),
+         integerLiteral("4294967294", Type::u32())},
+        Type::boolean()));
+    entry.emit(resultInstruction(
+        Opcode::CmpLe,
+        "%i_le",
+        {integerLiteral("-32768", Type::i16()),
+         integerLiteral("-32768", Type::i16())},
+        Type::boolean()));
+    entry.emit(resultInstruction(
+        Opcode::CmpEq,
+        "%u8_eq",
+        {integerLiteral("255", Type::u8()),
+         integerLiteral("255", Type::u8())},
+        Type::boolean()));
+    entry.emit(Instruction{Opcode::Ret});
+
+    const auto statistics = zplus::ir::optimizeModule(module);
+    if (statistics.foldedInstructions != 5) return false;
+
+    for (const Instruction& instruction : entry.instructions) {
+        if (instruction.opcode() == Opcode::CmpNe ||
+            instruction.opcode() == Opcode::CmpLt ||
+            instruction.opcode() == Opcode::CmpGt ||
+            instruction.opcode() == Opcode::CmpLe ||
+            instruction.opcode() == Opcode::CmpEq) {
+            return false;
+        }
+    }
+    return zplus::ir::verifyModule(module).empty();
+}
+
 } // namespace
 
 int main() {
     if (!constantPropagationAndFolding()) {
         std::cerr << "constant propagation and folding failed\n";
+        return 1;
+    }
+    if (!fixedWidthArithmeticFoldsWithWrapping()) {
+        std::cerr << "fixed-width integer wrapping fold failed\n";
         return 1;
     }
     if (!cseUsesAreRewrittenLocally()) {
@@ -277,6 +364,10 @@ int main() {
     }
     if (!smallFunctionInlining()) {
         std::cerr << "small-function inlining failed\n";
+        return 1;
+    }
+    if (!fixedWidthIntegerComparisonsFoldBySignedness()) {
+        std::cerr << "fixed-width integer comparison folding failed\n";
         return 1;
     }
     return 0;

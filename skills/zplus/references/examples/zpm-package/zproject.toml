@@ -1,0 +1,20 @@
+[project]
+name = "skill-greeting"
+version = "0.1.0"
+entry = "src/main.zp"
+
+[build]
+backend = "native"
+default_profile = "debug"
+output = "build"
+
+[sources]
+directories = ["src"]
+exclude = ["build", "z+_packages"]
+
+[targets]
+default = "app"
+
+[target.app]
+type = "executable"
+entry = "src/main.zp"

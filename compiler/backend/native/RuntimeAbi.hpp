@@ -33,6 +33,10 @@ enum class RuntimeAbiKind {
     ManagedClosureCapture,
     InvalidFunctionCall,
     Memory,
+    RawAllocate,
+    RawReallocate,
+    RawFree,
+    RawAlignedAllocate,
 };
 
 struct RuntimeAbiSignature {

@@ -1,0 +1,11 @@
+fn main(): int {
+    let value: u64 = 10
+    unsafe {
+        let address: usize = __zp_ptr_to_usize(&value)
+        __zp_atomic_store_u64(address, 11, 2)
+        let previous: u64 = __zp_atomic_fetch_add_u64(address, 1, 0)
+        say(previous)
+        say(value)
+    }
+    return 0
+} end fn

@@ -1,0 +1,90 @@
+pub fn regionAllocate(base: u8*, capacity: usize, cursor: usize*,
+                      size: usize, alignment: usize): u8* {
+    unsafe {
+        let nullPointer: u8* = null
+        if (base == null || cursor == null || size == 0 || alignment == 0 || (alignment & (alignment - usize(1))) != usize(0)) {
+            return nullPointer
+        } end if
+
+        let regionAddress: usize = __zp_ptr_to_usize(base)
+        let regionEnd: usize = regionAddress + capacity
+        if (regionEnd < regionAddress) {
+            return nullPointer
+        } end if
+
+        let current: usize = *cursor
+        if (current > capacity) {
+            return nullPointer
+        } end if
+
+        let wordAlignment: usize = alignof<usize>()
+        let effectiveAlignment: usize = alignment
+        if (effectiveAlignment < wordAlignment) {
+            effectiveAlignment = wordAlignment
+        } end if
+        let headerSize: usize = sizeof<usize>() * 3
+        let currentAddress: usize = regionAddress + current
+        let minimumPayload: usize = currentAddress + headerSize
+        if (currentAddress < regionAddress || minimumPayload < currentAddress) {
+            return nullPointer
+        } end if
+        let alignmentMask: usize = effectiveAlignment - 1
+        let roundedInput: usize = minimumPayload + alignmentMask
+        if (roundedInput < minimumPayload) {
+            return nullPointer
+        } end if
+        let payloadAddress: usize = roundedInput & ~alignmentMask
+        let payloadOffset: usize = payloadAddress - regionAddress
+        if (payloadOffset > capacity || size > capacity - payloadOffset) {
+            return nullPointer
+        } end if
+        let endOffset: usize = payloadOffset + size
+        let endAddress: usize = regionAddress + endOffset
+        if (endAddress < payloadAddress || endAddress > regionEnd || payloadOffset < headerSize) {
+            return nullPointer
+        } end if
+
+        let headerAddress: usize = payloadAddress - headerSize
+        let header: usize* = ptrCast<usize*>(headerAddress)
+        header[0] = current
+        header[1] = endOffset
+        header[2] = 1515344455
+        *cursor = endOffset
+        return ptrCast<u8*>(payloadAddress)
+    }
+} end fn
+
+pub fn regionDeallocate(base: u8*, capacity: usize, cursor: usize*,
+                        pointer: u8*): bool {
+    unsafe {
+        if (pointer == null) {
+            return true
+        } end if
+        if (base == null || cursor == null) {
+            return false
+        } end if
+
+        let regionAddress: usize = __zp_ptr_to_usize(base)
+        let pointerAddress: usize = __zp_ptr_to_usize(pointer)
+        let regionEnd: usize = regionAddress + capacity
+        if (regionEnd < regionAddress || pointerAddress < regionAddress) {
+            return false
+        } end if
+        let pointerOffset: usize = pointerAddress - regionAddress
+        let headerSize: usize = sizeof<usize>() * 3
+        if (pointerOffset < headerSize || pointerOffset >= capacity) {
+            return false
+        } end if
+
+        let header: usize* = ptrCast<usize*>(pointerAddress - headerSize)
+        let previous: usize = header[0]
+        let endOffset: usize = header[1]
+        if (header[2] != usize(1515344455) || endOffset != *cursor || previous > endOffset || endOffset > capacity || pointerOffset > endOffset || regionAddress + endOffset > regionEnd) {
+            return false
+        } end if
+
+        *cursor = previous
+        header[2] = 0
+        return true
+    }
+} end fn

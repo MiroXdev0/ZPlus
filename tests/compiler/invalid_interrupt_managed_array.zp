@@ -1,0 +1,6 @@
+interrupt fn handler(): void {
+    let values: u64[] = [1]
+} end fn
+
+start {
+} stop

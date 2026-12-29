@@ -1,0 +1,25 @@
+fn evaluate(): string {
+    say("evaluated")
+    return "once"
+} end fn
+
+fn withPrevious(value: string, suffix: string = value): string {
+    return suffix
+} end fn
+
+fn main(): void {
+    say(label())
+    say(label("explicit"))
+    say(sum())
+    say(sum(5))
+    say(sum(5, 6))
+    say(withPrevious(evaluate()))
+} end fn
+
+fn label(value: string = "default"): string {
+    return value
+} end fn
+
+fn sum(first: number = 2, second: number = 3): number {
+    return first + second
+} end fn

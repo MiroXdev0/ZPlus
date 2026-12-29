@@ -361,6 +361,7 @@ private:
     std::size_t current_ = 0;
     std::size_t syntheticNameCounter_ = 0;
     std::vector<BlockSyntax> blockSyntaxStack_;
+    bool parsingExternDeclaration_ = false;
 
 
     std::vector<zplus::Diagnostic> errors_;

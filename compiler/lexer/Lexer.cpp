@@ -105,6 +105,7 @@ zplus::TokenType Lexer::keywordType(
         {"void", zplus::TokenType::VoidType},
 
         {"fn", zplus::TokenType::Fn},
+        {"extern", zplus::TokenType::Extern},
         {"return", zplus::TokenType::Return},
         {"try", zplus::TokenType::Try},
         {"catch", zplus::TokenType::Catch},
@@ -154,7 +155,8 @@ zplus::TokenType Lexer::keywordType(
         {"not", zplus::TokenType::Not},
 
         {"as", zplus::TokenType::As},
-        {"is", zplus::TokenType::Is}
+        {"is", zplus::TokenType::Is},
+        {"unsafe", zplus::TokenType::Unsafe}
     };
 
     const auto it = keywords.find(word);

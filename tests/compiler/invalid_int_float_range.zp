@@ -1,0 +1,6 @@
+fn main(): int {
+    let value: number = 9223372036854775808.0
+    let converted: int = int(value)
+    say(converted)
+    return 0
+} end fn

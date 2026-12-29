@@ -1,0 +1,7 @@
+fn addOne(value: i32): i32 {
+    return value + 1
+} end fn
+
+start {
+    let callback: fn(number): number = addOne
+} stop

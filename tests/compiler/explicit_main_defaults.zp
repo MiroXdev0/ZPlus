@@ -1,0 +1,13 @@
+fn main(): void {
+    say(hello())
+    say(hello("Hello, Z+!"))
+    say(greet())
+} end fn
+
+fn hello(message: string = "Hello, World!"): string {
+    return message
+} end fn
+
+fn greet(name: string = "User", count: number = 1): string {
+    return name
+} end fn

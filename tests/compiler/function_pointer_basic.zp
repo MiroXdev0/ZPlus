@@ -1,0 +1,22 @@
+fn addOne(value: i32): i32 {
+    return value + 1
+} end fn
+
+fn apply(callback: fn(i32): i32, value: i32): i32 {
+    return callback(value)
+} end fn
+
+fn choose(add: bool): fn(i32): i32 {
+    if add {
+        return addOne
+    } end if
+    return addOne
+} end fn
+
+start {
+    let callback: fn(i32): i32 = addOne
+    say(callback(41))
+    say(apply(callback, 42))
+    let selected: fn(i32): i32 = choose(true)
+    say(selected(44))
+} stop

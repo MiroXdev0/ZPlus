@@ -1,0 +1,9 @@
+fn divide(): int {
+    let numerator: int = 10
+    let denominator: int = 0
+    return numerator / denominator
+} end fn
+
+fn main(): int {
+    return divide()
+} end fn

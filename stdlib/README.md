@@ -7,10 +7,10 @@ independent of the current working directory. Import with an alias:
 use zp.math as math
 use zp.string as text
 
-start {
+fn main(): void {
     let total: number = math.sqrt(144) + math.pow(2, 3)
     say(text.upper("ready"))
-} stop
+}
 ```
 
 `use zp.math` resolves to `stdlib/zp/math/math.zh`; nested names such as
@@ -19,17 +19,12 @@ alias for a `zp.*` name is its first component after `zp` (`memory` in that
 example). Quoted relative `.zh` imports remain supported. Public functions are
 accessed through their imported namespace.
 
-Legacy standard-library names such as `zmath` and `zmemory.management` remain
-available during migration and emit a deprecation warning when resolved. They
-retain their former default aliases. The old bare name `math` continues to
-resolve the helper module as `zp.math.legacy`; prefer the explicit canonical
-name `use zp.math.legacy as legacyMath`.
-
-Terminal input is provided by compiler built-ins rather than a standard-module
-import. `read()`, `read_number()`, `read_integer()`, and `read_boolean()` accept
-an optional string prompt, which is flushed before input is read. Their
-behavior, EOF handling, and examples are documented in the
-[built-in function reference](../docs/syntax.md#10-built-in-functions).
+Use the canonical `zp.*` module names shown in this guide. Terminal input is
+provided by compiler built-ins rather than a standard-module import.
+`read<T>(prompt)` supports `string`, `int`, `number`, and `bool`;
+`read("Prompt")` is shorthand for `read<string>("Prompt")`. Prompts are
+flushed before input is read. See the [syntax reference](../docs/syntax.md#input-and-output)
+for the supported types and runtime behavior.
 
 ## Implemented modules
 
@@ -179,11 +174,11 @@ Example:
 
 ```zp
 use zp.math as math
-start {
+fn main(): void {
     let midpoint: number = math.lerp(10, 20, 0.5)
     let angle: number = math.radians(90)
     let percent: number = math.mapRange(5, 0, 10, 0, 100)
-} stop
+}
 ```
 
 The interpreter and Windows x64 native backend use double-precision numbers.
@@ -278,7 +273,7 @@ x64 native runtime where a native implementation is provided.
 
 ```zp
 use zp.string as text
-start {
+fn main(): void {
     let label: string = text.normalizeNFC("Café")
     let builder = StringBuilder([])
     builder.append(label)
@@ -286,7 +281,7 @@ start {
     builder.appendNumber(3)
     let encoded: string = text.base64Encode(builder.build())
     let captures: string = text.regexGroup("item-42", "item-([0-9]+)", 1)
-} stop
+}
 ```
 
 ### `zp.random as random`
@@ -379,11 +374,11 @@ Windows x64 native backend.
 
 ```zp
 use zp.result
-start {
+fn main(): void {
     let loaded: Result<number> = Result<number>([42], [])
     let missing: Result<number> = Result<number>([], ["not found"])
     let value: number = missing.unwrapOr(0)
-} stop
+}
 ```
 
 ### `zp.file as file`
@@ -447,11 +442,11 @@ integral millisecond count.
 
 ```zp
 use zp.time as time
-start {
+fn main(): void {
     let started: number = time.monotonic()
     time.sleep(10)
     let elapsed: number = time.elapsedSince(started)
-} stop
+}
 ```
 
 ### `zp.args as args`
@@ -502,10 +497,10 @@ Values cross the API as JSON strings; Z+ does not expose a dynamic JSON object.
 
 ```zp
 use zp.json as json
-start {
+fn main(): void {
     let name: string = json.getString("{\"name\":\"Mira\"}", "/name")
     say(name)
-} stop
+}
 ```
 
 ### `zp.filesystem as fs`
@@ -666,9 +661,10 @@ selection, message boxes, and shortcut operations are platform-dependent
 `zp.audio` and `zp.physics` provide the APIs documented in
 [AUDIO.md](../docs/AUDIO.md) and [PHYSICS.md](../docs/PHYSICS.md).
 `zp.graphics` is documented in [ZGraphics](../ZPGraphics/README.md), and
-`zp.memory.management` in [managed memory](../docs/memory-management.md).
-`stdlib/zp/math/legacy.zh` retains the source-level `abs`, `min`, `max`, and
-`clamp` helpers.
+`zp.memory.management` plus `zp.memory.region` in
+[managed and raw memory](../docs/memory-management.md). The former includes
+hosted raw allocation wrappers; the latter allocates from caller-owned memory
+with LIFO-only deallocation for freestanding use.
 
 ## User modules and runtime errors
 
@@ -682,9 +678,9 @@ resolution rules. For example:
 
 ```zp
 use "storage/tasks.zh" as tasks
-start {
+fn main(): void {
     say(tasks.count())
-} stop
+}
 ```
 
 `try`/`catch` catches runtime failures and exposes an `Error` value with a
@@ -693,20 +689,17 @@ the caught `Error` preserves its message. `defer` cleanup runs when leaving a
 scope and before a pending error reaches an outer handler. Error subtypes and
 stable error codes are not currently part of the language API.
 
-## Compatibility and backend support
+## Backend support
 
-All official standard-library modules live under `stdlib/zp/`. The former
-`z...` names are compatibility aliases resolved by the compiler and emit a
-deprecation warning. The bare `math` compatibility name refers to the
-source-level helper module; use `zp.math.legacy` for that API.
+Canonical standard-library modules live under `stdlib/zp/` and use `zp.*`
+module paths. Runtime coverage is module-specific: CTest includes
+interpreter/native integration for core modules and platform APIs. Merely
+importing a module validates its source and name resolution; it does not prove
+every API call is supported. Linux native availability varies by runtime and
+is not certified by the Windows test suite.
 
-The interpreter and Windows x64 native runtime are the primary tested
-execution targets. Runtime coverage is module-specific: CTest includes
-interpreter/native integration for core modules and platform APIs, and
-Windows-only tests exercise installer integrations. Merely importing a
-module validates its source and name resolution; it does not prove every API
-call is supported. Linux native availability varies by runtime and is not
-certified by the Windows test suite.
+Windows x86-64 interpreter and native execution are the primary tested
+targets. Windows-only tests also exercise installer integrations.
 
 ## Backend support summary
 

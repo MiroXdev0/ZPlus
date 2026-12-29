@@ -1,0 +1,4 @@
+start {
+    let callback: fn(i32): i32 = null
+    callback(42)
+} stop

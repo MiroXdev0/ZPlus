@@ -86,3 +86,13 @@ pnpm-debug.log*
 **/.env.*
 !.env.example
 !**/.env.example
+
+# test things
+*.iso
+
+# temp files and folders
+my_own_tests
+temp.*
+$tempReleaseBin
+test_program/
+/bin/

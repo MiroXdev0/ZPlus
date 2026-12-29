@@ -1,0 +1,5 @@
+start {
+    unsafe {
+        __zp_atomic_store_u64(0, 7, 1)
+    }
+} stop

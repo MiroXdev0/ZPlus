@@ -1,4 +1,4 @@
-# Managed memory
+# Managed and raw memory
 
 Z+ uses value ownership for scalars and ordinary interpreter strings, and
 tracing heaps for mutable objects and managed strings. Programs do not manually
@@ -7,7 +7,7 @@ free managed values.
 ```zp
 use zp.memory.management
 
-start {
+fn main(): void {
     let name = "Z+" + " language"
     let numbers: number[] = [10, 20, 30]
 
@@ -18,7 +18,7 @@ start {
 
     memory.collect()
     say(memory.collectionCount())
-} stop
+}
 ```
 
 `use zp.memory.management` resolves the standard module without a source-file
@@ -70,6 +70,39 @@ existing buffer is replaced.
 The collector does not provide deterministic finalization or manual freeing.
 All managed objects still live at program exit are released with the heap.
 
+## Raw allocation
+
+Raw memory is separate from the tracing heap and requires explicit ownership.
+The `zp.memory.management` module exposes these hosted APIs:
+
+| Function | Signature | Behavior |
+|---|---|---|
+| `rawAllocate` | `(size: usize) -> u8*` | Allocates `size` bytes. |
+| `rawAllocateAs<T>` | `(size: usize) -> T*` | Allocates bytes and converts the result to `T*`. |
+| `rawDeallocate` | `(pointer: u8*) -> void` | Releases a live raw allocation. |
+| `rawDeallocateAs<T>` | `(pointer: T*) -> void` | Typed wrapper for deallocation. |
+| `rawReallocate` | `(pointer: u8*, size: usize) -> u8*` | Resizes a live allocation. |
+| `rawAllocateAligned` | `(alignment: usize, size: usize) -> u8*` | Allocates with power-of-two alignment. |
+
+These APIs use `__zp_raw_alloc`, `__zp_raw_free`, `__zp_raw_realloc`, and
+`__zp_raw_aligned_alloc` inside `unsafe` wrappers. Zero-size allocation
+returns null. Allocation failure returns null. Freeing null is a no-op;
+reallocating null allocates, and reallocating to zero frees and returns null.
+Only free a live pointer returned by this allocator, and do not free it more
+than once. Reallocation preserves the original allocation's alignment.
+Check for null before dereferencing. Windows and Linux runtime implementations
+exist for hosted native allocation; only Windows was verified in this session.
+The interpreter uses bounds-checked owned byte storage. Hosted allocation is
+unavailable in freestanding builds.
+
+For freestanding code, `zp.memory.region` provides a caller-buffer allocator.
+`regionAllocate(base, capacity, cursor, size, alignment)` returns null on
+invalid alignment, arithmetic overflow, or exhaustion without changing the
+cursor. `regionDeallocate(base, capacity, cursor, pointer)` only releases the
+most recent allocation (LIFO). The caller owns the backing memory and cursor.
+This allocator needs no hosted runtime and is covered by interpreter and
+freestanding object tests.
+
 ## Native support and limitations
 
 Windows x64 native programs use a separate non-moving mark-and-sweep heap for
@@ -98,9 +131,12 @@ indexed reads/writes, `length`, `push`, `pop`, `clear`, `insert`, `remove`, and
 mutable object. `pop` and `remove` return the removed element. `contains`
 compares primitive values and strings by value and nested arrays by identity.
 Invalid indices, insertion positions, and empty-array pops produce runtime
-errors. Linux native execution does not implement the managed array, struct, or
-memory APIs and rejects those operations during code generation. Its input
-runtime has a separate managed-string API; the legacy `zpi_read` interface
-retains returned strings until runtime shutdown. Neither compiler backend
-exposes raw pointers, manual deallocation, custom allocators, or deterministic
-finalizers.
+errors. Linux native source and CTest paths also include managed arrays,
+structs, strings, JSON, and selected memory operations, but this Windows
+session has not executed them on Linux; consult [BACKEND.md](./BACKEND.md) for
+the verified platform boundary. The Linux input runtime retains strings
+returned through `zpi_read` until runtime shutdown. The compiler also exposes
+experimental typed raw pointers for scalar values, separate from managed
+objects. Those pointers do not provide manual allocation/deallocation,
+custom allocators, aggregate layout guarantees, or deterministic finalizers;
+see [FREESTANDING.md](./FREESTANDING.md).

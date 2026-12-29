@@ -1,0 +1,11 @@
+fn main(): void {
+    say("Typed input demonstration")
+    let name = read<string>("Name: ")
+    let age = read<int>("Age: ")
+    let height = read<number>("Height: ")
+    let active = read<bool>("Active (true or false): ")
+    say(name)
+    say(age)
+    say(height)
+    say(active)
+}

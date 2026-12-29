@@ -1,0 +1,3 @@
+start {
+    say(read<number>("Number: "))
+} stop

@@ -2,19 +2,28 @@
 
 ## Implemented
 
-The `zp link` command is implemented. It accepts one or more existing object
-paths and `-o <output>`.
+The `zp link` command links one or more existing object files and `-o
+<output>`. For `x86_64-freestanding`, it uses an installed GNU `ld` or LLVM
+`ld.lld`, links statically without the hosted Z+ runtime, and accepts a custom
+entry point, linker script, library files/search paths, and individual linker
+arguments.
 
 Examples:
 
 ```text
 zp link first.obj second.obj -o program.exe
 zp link first.o second.o -o program --target linux-x86-64
+zp link kernel.o startup.o --target x86_64-freestanding --entry _start \
+  --linker gnu --linker-script kernel.ld --linker-arg --build-id=none \
+  -o kernel.elf
 ```
 
-The linker driver invokes `lld-link.exe` or `link.exe` on Windows and `ld` on
-Linux. Missing linker or linker failure is reported through the compiler
-diagnostic path.
+`--linker` accepts `gnu`, `lld`, or a linker executable path. On Windows,
+freestanding linking searches `PATH` for LLVM `ld.lld` by default and does not
+rely on a fixed installation directory. GNU `ld` can be explicitly selected
+if it supports ELF64. Missing objects, libraries, library directories, and
+linker scripts are diagnosed before launch. The linker process exit status
+and diagnostics are returned by `zp`.
 
 ## Verified status
 
@@ -34,10 +43,13 @@ The Windows COFF workflow has permanent CTests that:
 
 The Linux CTest compiles two ELF objects, inspects headers/sections/symbols/
 relocations with `readelf` and `objdump`, links with `ld`, and runs the result.
-It has not been executed in this Windows session because WSL is unavailable.
-The repository's Ubuntu CI matrix is configured to run it; Linux support must
-remain unverified until that job succeeds.
+The freestanding CTest compiles multiple Z+ objects and, when Clang is
+available, C and startup assembly objects; it links through `zp link` with a
+custom script and entry symbol, inspects ELF metadata and undefined symbols,
+and executes the ELF on Linux. An optional Windows QEMU test boots a
+kernel-style ELF using the repository's Limine assets without modifying the
+checked-in ISO. Windows does not execute ELF natively.
 
-The direct PE/ELF executable writers remain the supported executable path.
 Cross-object named global data is not supported by the current language/native
-IR path and has no end-to-end link test.
+IR path. Aggregate-by-value C ABI arguments and results are also unsupported
+and are diagnosed rather than emitted using an incorrect layout.

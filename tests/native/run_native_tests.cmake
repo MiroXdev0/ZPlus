@@ -250,6 +250,13 @@ function(run_input_failure name input_text expected_message)
             "${name}: interpreter did not report [${expected_message}]\n"
             "${interpreter_output}${interpreter_error}")
     endif()
+    if(NOT "${interpreter_error}" MATCHES "error\\[E6001\\]:" OR
+       NOT "${interpreter_error}" MATCHES "--> .*\\.zp:[0-9]+:[0-9]+" OR
+       NOT "${interpreter_error}" MATCHES "\\^+")
+        message(FATAL_ERROR
+            "${name}: interpreter runtime diagnostic is missing its source excerpt\n"
+            "${interpreter_error}")
+    endif()
 
     execute_process(
         COMMAND "${ZP}" build "${source}" -o "${executable}"
@@ -275,6 +282,72 @@ function(run_input_failure name input_text expected_message)
        NOT "${native_output}${native_error}" MATCHES "${expected_message}")
         message(FATAL_ERROR
             "${name}: native did not report [${expected_message}]\n"
+            "${native_output}${native_error}")
+    endif()
+    set(native_diagnostic "${native_output}${native_error}")
+    if(NOT "${native_diagnostic}" MATCHES "error\\[E6001\\]:" OR
+       NOT "${native_diagnostic}" MATCHES "--> .*\\.zp:[0-9]+:[0-9]+" OR
+       NOT "${native_diagnostic}" MATCHES "\\^+")
+        message(FATAL_ERROR
+            "${name}: native runtime diagnostic is missing its source excerpt\n"
+            "${native_diagnostic}")
+    endif()
+endfunction()
+
+function(run_runtime_diagnostic_case
+    name input_text expected_message expected_location expected_frame)
+    set(source "${SOURCE_DIR}/tests/native/${name}.zp")
+    set(input_file "${WORK_DIR}/${name}.stdin")
+    set(executable "${WORK_DIR}/${name}.native")
+    file(WRITE "${input_file}" "${input_text}")
+
+    execute_process(
+        COMMAND "${ZP}" run "${source}"
+        INPUT_FILE "${input_file}"
+        RESULT_VARIABLE interpreter_result
+        OUTPUT_VARIABLE interpreter_output
+        ERROR_VARIABLE interpreter_error
+        TIMEOUT 15
+    )
+    if(interpreter_result EQUAL 0 OR
+       NOT "${interpreter_error}" MATCHES "error\\[E6001\\]: ${expected_message}" OR
+       NOT "${interpreter_error}" MATCHES "${expected_location}" OR
+       NOT "${interpreter_error}" MATCHES "\\^+" OR
+       NOT "${interpreter_error}" MATCHES "= in ${expected_frame}")
+        message(FATAL_ERROR
+            "${name}: interpreter diagnostic mismatch (${interpreter_result})\n"
+            "${interpreter_output}${interpreter_error}")
+    endif()
+
+    execute_process(
+        COMMAND "${ZP}" build "${source}" -o "${executable}"
+        RESULT_VARIABLE build_result
+        OUTPUT_VARIABLE build_stdout
+        ERROR_VARIABLE build_stderr
+        TIMEOUT 20
+    )
+    if(NOT build_result EQUAL 0)
+        message(FATAL_ERROR
+            "${name}: native build failed (${build_result})\n"
+            "${build_stdout}${build_stderr}")
+    endif()
+
+    execute_process(
+        COMMAND "${executable}"
+        INPUT_FILE "${input_file}"
+        RESULT_VARIABLE native_result
+        OUTPUT_VARIABLE native_output
+        ERROR_VARIABLE native_error
+        TIMEOUT 15
+    )
+    set(native_diagnostic "${native_output}${native_error}")
+    if(native_result EQUAL 0 OR
+       NOT "${native_diagnostic}" MATCHES "error\\[E6001\\]: ${expected_message}" OR
+       NOT "${native_diagnostic}" MATCHES "${expected_location}" OR
+       NOT "${native_diagnostic}" MATCHES "\\^+" OR
+       NOT "${native_diagnostic}" MATCHES "= in ${expected_frame}")
+        message(FATAL_ERROR
+            "${name}: native diagnostic mismatch (${native_result})\n"
             "${native_output}${native_error}")
     endif()
 endfunction()
@@ -329,6 +402,10 @@ run_input_case(
     terminal_input_prompt
     "Ada Lovelace\n42\n1.75\ntrue\n"
     "Name: Ada Lovelace\nAge: age input passed\nHeight: height input passed\nContinue? boolean input passed\n")
+run_input_case(
+    terminal_input_generic
+    "Ada\n9007199254740993\n1.75\ntrue\nshorthand\n"
+    "Name: Ada\nAge: int input passed\nHeight: number input passed\nActive? bool input passed\nMessage: string shorthand passed\n")
 if(HOST_WINDOWS)
     run_input_case(
         terminal_input_prompt_sample
@@ -397,6 +474,38 @@ run_input_failure(
     terminal_input_invalid_boolean
     ""
     "read_boolean: end of input")
+run_input_failure(
+    terminal_input_generic_invalid_int
+    "12x\n"
+    "read<int>: invalid integer input")
+run_input_failure(
+    terminal_input_generic_invalid_int
+    "9223372036854775808\n"
+    "read<int>: invalid integer input")
+run_input_failure(
+    terminal_input_generic_invalid_int
+    ""
+    "read<int>: end of input")
+run_input_failure(
+    terminal_input_generic_invalid_number
+    "1.2.3\n"
+    "read<number>: invalid numeric input")
+run_input_failure(
+    terminal_input_generic_invalid_bool
+    "yes\n"
+    "read<bool>: invalid boolean input")
+run_runtime_diagnostic_case(
+    runtime_error_division
+    ""
+    "integer division by zero"
+    "runtime_error_division\\.zp:4:[0-9]+"
+    "divide")
+run_runtime_diagnostic_case(
+    runtime_error_nested
+    "not-an-int\n"
+    "read<int>: invalid integer input"
+    "runtime_error_nested\\.zp:2:[0-9]+"
+    "readAge")
 run_input_arity_check()
 run_input_prompt_type_check()
 
@@ -447,6 +556,10 @@ run_case(
 run_case(member_bitwise_assignment 0 "4\n")
 run_case(unicode_characters 0 "é\n🙂\n")
 run_case(control_flow 0 "control flow passed\n")
+run_native_interpreter_parity(
+    integer_comparison_regression
+    "integer comparisons passed\n7\n"
+)
 run_case(loop_control 0 "loop control passed\n")
 run_case(functions 0 "function calls passed\n")
 run_case(switch 0 "switch passed\n")

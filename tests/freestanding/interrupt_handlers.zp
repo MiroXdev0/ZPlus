@@ -1,0 +1,24 @@
+interrupt(32) fn noErrorCode(): void {
+} end fn
+
+interrupt(14) fn withErrorCode(errorCode: u64): void {
+    let observed: u64 = errorCode
+} end fn
+
+interrupt(20) fn virtualizationException(): void {
+    let observed: u64 = 20
+} end fn
+
+interrupt(29) fn secureNestedPageFault(errorCode: u64): void {
+    let observed: u64 = errorCode
+} end fn
+
+interrupt(33) fn withSafeIntrinsics(): void {
+    unsafe {
+        __zp_cli()
+        __zp_sti()
+    }
+} end fn
+
+start {
+} stop

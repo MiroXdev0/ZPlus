@@ -1,0 +1,9 @@
+fn main(): void {
+    say("Closure demonstration (interpreter-supported example)")
+    let factor: number = 3
+    let transform: fn(number): number = fn(value: number): number {
+        return value * factor
+    }
+    factor = 4
+    say(transform(5))
+}

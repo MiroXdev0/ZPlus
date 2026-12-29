@@ -1,0 +1,5 @@
+interrupt(20) fn virtualizationException(errorCode: u64): void {
+} end fn
+
+start {
+} stop

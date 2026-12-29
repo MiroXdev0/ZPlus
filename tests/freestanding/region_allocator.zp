@@ -1,0 +1,9 @@
+use zp.memory.region as region
+
+fn kmain(base: u8*, capacity: usize, cursor: usize*,
+         size: usize, alignment: usize): u8* {
+    return region.regionAllocate(base, capacity, cursor, size, alignment)
+} end fn
+
+start {
+} stop

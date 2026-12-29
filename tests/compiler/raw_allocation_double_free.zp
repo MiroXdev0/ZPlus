@@ -1,0 +1,7 @@
+start {
+    unsafe {
+        let pointer: u8* = __zp_raw_alloc(8)
+        __zp_raw_free(pointer)
+        __zp_raw_free(pointer)
+    }
+} stop

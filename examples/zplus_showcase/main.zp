@@ -1,0 +1,169 @@
+use "models.zh" as models
+use "analytics.zh" as analytics
+use zp.collections as collections
+use zp.result as result
+use zp.string as text
+use zp.time as clock
+
+fn printSection(title: string): void {
+    say("")
+    say("== " + title + " ==")
+}
+
+fn formatTicketLabel(owner: string, prefix: string = "Owner: "): string {
+    return prefix + owner
+}
+
+fn main(): void {
+    say("Welcome to Z+ Showcase!")
+    say("A small support desk built from Z+ language features.")
+    let choice = read<int>("Enter 1 to run the showcase or 0 to exit: ")
+    if choice == 0 {
+        say("Goodbye.")
+        return
+    }
+    if choice != 1 {
+        say("Please choose 1 or 0.")
+        return
+    }
+
+    printSection("Values, types, and expressions")
+    let title: string = "Printer setup"
+    let ticketId: int = 101
+    let estimate: number = 2.5
+    let urgent: bool = estimate > 2 and ticketId >= 100
+    let marker: char = '!'
+    const taxRate: number = 0.1
+    let totalEstimate = estimate + estimate * taxRate
+    let convertedId: number = number(ticketId)
+    say(formatTicketLabel(title))
+    say(marker)
+    say(urgent)
+    say(totalEstimate)
+    say(convertedId)
+    let boxedEstimate = Box<number>(totalEstimate)
+    say(boxedEstimate.value)
+
+    printSection("Functions and nullable values")
+    let labels: string[] = ["printer", "network"]
+    let firstLabel = analytics.firstOr(labels, "general")
+    let echoed = analytics.identity<string>(firstLabel)
+    let absent: string? = null
+    if absent == null {
+        say("No matching ticket yet")
+    } else {
+        say("Found a ticket")
+    }
+    say(echoed)
+
+    printSection("Control flow and operators")
+    let score: number = 0
+    for value in 1..5 {
+        if value == 3 {
+            continue
+        }
+        score += value
+    }
+    for (let index: number = 0; index < 3; index++) {
+        score += index
+    }
+    let attempts: int = 0
+    while attempts < 4 {
+        if attempts == 2 {
+            break
+        }
+        ++attempts
+    }
+    attempts--
+    let mode: number = 1
+    switch mode {
+        case 0 {
+            say("Read only")
+        }
+        case 1 {
+            say("Standard service")
+        }
+        default {
+            say("Priority service")
+        }
+    }
+    repeat(2) {
+        say("repeat block")
+    }
+    say(score)
+    say(attempts)
+
+    printSection("Collections and text utilities")
+    let hours: number[] = [1.5, 2, 3.5]
+    push(hours, 4)
+    let removedHours = pop(hours)
+    hours[0] += 0.5
+    say(length(hours))
+    say(hours[0])
+    say(removedHours)
+    say(text.upper(text.trim("  z+ desk  ")))
+    say(text.join(text.split("new,active,closed", ","), " | "))
+    let queue = Queue<string>([])
+    queue.enqueue("ticket-101")
+    queue.enqueue("ticket-102")
+    say(queue.dequeue())
+    say(queue.size())
+    let completed = Set<string>([])
+    completed.add("ticket-101")
+    say(completed.contains("ticket-101"))
+    let hoursByOwner = Map<string, number>([], [])
+    hoursByOwner.set("Ada", 5.5)
+    say(hoursByOwner.get("Ada").unwrapOr(0))
+
+    printSection("Models, classes, and the integrated report")
+    let registry = Registry([])
+    let tickets: Ticket[] = [Ticket(int(101), "Ada", 2.5, TicketState.New), Ticket(int(102), "Lin", 1.5, TicketState.InProgress), Ticket(int(103), "Ada", 3, TicketState.New)]
+    for ticket in tickets {
+        registry.add(ticket)
+    }
+    say(registry.hasOwner("Ada"))
+    say(registry.count())
+    say(registry.totalHours())
+    say(analytics.averageHours(tickets))
+    let closed = analytics.closeTicket(tickets[1])
+    say(closed.state == TicketState.Closed)
+    say(tickets[1].owner == "Lin")
+
+    printSection("Results and error handling")
+    let success = Result<number>([42], [])
+    say(success.isSuccess())
+    say(success.unwrapOr(0))
+    try {
+        throw "simulated service failure"
+    } catch error {
+        say("Handled: " + error.message)
+    }
+
+    printSection("Safe low-level access")
+    let value: u32 = 7
+    unsafe {
+        let pointer: u32* = &value
+        *pointer = 9
+        say(*pointer)
+    }
+
+    printSection("Time")
+    let started = clock.monotonic()
+    let elapsed = clock.elapsedSince(started)
+    say(elapsed >= 0)
+
+    say("")
+    say("Showcase complete.")
+}
+
+
+
+
+
+
+
+
+
+
+
+

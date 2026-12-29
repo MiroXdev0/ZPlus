@@ -1,0 +1,9 @@
+start {
+    let factor: number = 3
+    let transform: fn(number): number =
+        fn(value: number): number {
+            return value * factor
+        } end fn
+    factor = 4
+    say(transform(5))
+} stop

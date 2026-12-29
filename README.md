@@ -1,60 +1,85 @@
 # Z+
 
-Z+ is a statically typed programming language implemented in C++20. The compiler includes a lexer, parser, semantic analyzer, shared intermediate representation, interpreter, and an x86-64 native backend. The compiler and first-party materials in this repository are licensed under Apache License 2.0; third-party components retain their own licenses. See [LICENSE](./LICENSE) and [NOTICE](./NOTICE).
+Z+ is a statically typed programming language and toolchain implemented in C++20. The compiler shares typed intermediate representation between interpretation and native x86-64 compilation and provides source-aware diagnostics.
 
-The compiler, ZPM, and ZPBuild versions are declared in `CMakeLists.txt`; the VS Code extension version is declared in its `package.json`. The latest stable compiler release may differ from this checkout; consult the official [release page](https://github.com/MiroXdev0/ZPluse-release/releases) before downloading binaries.
+## Language and tools
 
-## Capabilities
+Z+ supports typed variables, functions, control flow, arrays, structs, classes, enums, nullable types, and constrained generics. `int` is signed 64-bit; `number` is IEEE-754 binary64. Native backend coverage differs from interpreter coverage; see the [backend guide](./docs/BACKEND.md).
 
-- Typed variables, functions, control flow, arrays, classes, visibility modifiers, enums, structs, and constrained generics.
-- Interpreter execution and native x86-64 compilation. Supported features differ by operating system and backend; see [backend support](./docs/BACKEND.md) and the [language syntax reference](./docs/syntax.md).
-- File-based `.zh` modules and `use` imports.
-- Standard library modules for text, files, paths, math, time, JSON, HTTP, SQLite, graphics, audio, physics, and other integrations. Availability depends on platform and dependencies.
-- ZPBuild project build orchestration and ZPM package tooling.
+The compiler is `zp`. [ZPBuild](./docs/ZBUILD.md) (`zpbuild`) builds configured projects and runs their tests; [ZPM](./docs/ZPM.md) (`zpm`) manages packages and dependencies. `zbuild` is a compatibility executable for ZPBuild.
 
-## Build from source
+This checkout reports compiler version **1.4.1-lowlevel-beta**; ZPBuild and ZPM each report **1.0.0**. Z+ is under active development. Windows x86-64 is the primary tested host for interpreter and native PE execution. Linux x86-64 build and ELF paths are present, but this checkout has not been verified on Linux. macOS is unsupported, and `x86_64-freestanding` is experimental.
 
-Requirements: CMake 3.20 or newer, a C++20 compiler, Git, and platform development libraries. Linux builds require libcurl and X11 development files. CMake fetches pinned Box2D and miniaudio source versions during configuration, so the first configure requires network access. Windows builds use the Visual Studio C++ toolchain. Optional installer and distribution tools have their own requirements documented under `installer/`.
+## Install or build
+
+**Precompiled releases are temporarily paused.** To use the latest Z+ version, clone the repository and build the compiler from source. Existing precompiled downloads remain available from the [release repository](https://github.com/MiroXdev0/ZPluse-release/releases); no date is set for new releases.
+
+Prerequisites: Git, CMake 3.20 or newer, and a C++20 toolchain. Windows builds use Visual Studio with the C++ workload and Windows SDK. Linux builds require libcurl and X11 development files. Initial CMake configuration fetches pinned third-party sources and needs network access.
+
+Windows PowerShell, from a parent directory:
 
 ```powershell
+git clone https://github.com/MiroXdev0/ZPlus.git
+cd ZPlus
 cmake -S . -B build
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
+cmake --build build --config Release --parallel 8
 ```
 
-On single-configuration generators, omit `--config Release` from build and test commands. The compiler is `build\Release\zp.exe` on Windows Visual Studio builds and `build/zp` on Linux. ZPM and ZPBuild targets are `zpm` and `zpbuild`; `zbuild` is retained as a compatibility alias.
+The compiler is `build\Release\zp.exe`; the Release build also copies distribution tools and runtime files into `bin\`. Run it from the checkout with:
 
-## Run a program
+```powershell
+.\build\Release\zp.exe version
+.\build\Release\zp.exe check hello.zp
+.\build\Release\zp.exe run hello.zp
+```
 
-```zplus
-start {
+For Linux with Ninja, configure and build with:
+
+```sh
+git clone https://github.com/MiroXdev0/ZPlus.git
+cd ZPlus
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DZPLUS_RELEASE_BIN_DIR="$PWD/build/release-bin"
+cmake --build build --parallel
+```
+
+The compiler is `build/zp`. Use `./build/zp version`, `./build/zp check hello.zp`, or `./build/zp run hello.zp`. Linux commands are documented from the repository's build configuration; Linux execution was not verified in this Windows session. With another single-configuration CMake generator, omit `-G Ninja` and retain `-DCMAKE_BUILD_TYPE=Release`.
+
+## Quick start
+
+Save as `hello.zp`:
+
+```zp
+fn main(): void {
     say("Hello, Z+!")
-} stop
+}
 ```
 
-Save as `hello.zp`, then:
+Use the compiler:
 
 ```text
 zp check hello.zp
 zp run hello.zp
-zp build hello.zp -o hello
+zp build hello.zp
 ```
 
-`check` validates the module graph, `run` uses the interpreter, and `build` emits a native executable only for the selected platform’s supported subset. Native compilation does not fall back to interpretation.
+`check` validates source and imports, `run` interprets the program, and `build` generates a native executable for the selected target.
 
-## Modules and tools
+## Syntax overview
 
-Import relative `.zh` modules with `use`, for example `use "helpers.zh" as helpers`. Module paths resolve relative to the importing file. Public exports use `pub`. See [MODULES.md](./MODULES.md).
+Declare values with `let name: Type = value` or infer a type with `let name = value`. Declare functions with `fn name(arguments): ReturnType { ... }`. Conditions use `if condition { ... } else { ... }`; loops include `while condition { ... }`, C-style `for (...) { ... }`, and `for item in values { ... }`. Blocks close with `}`. Mutable numeric values support prefix and postfix `++` and `--`.
 
-- [Language syntax](./docs/syntax.md) and [standard library](./stdlib/README.md)
-- [ZPBuild](./docs/ZBUILD.md) and [ZPM](./docs/ZPM.md)
-- [ZGraphics](./ZPGraphics/README.md)
-- [Windows installer](./installer/inno/README.md)
+Import modules with `use "helpers.zh" as helpers` or `use zp.math as math`. The [syntax reference](./docs/syntax.md) documents supported forms and their limits.
 
-## Contributing
+## Documentation and contribution
 
-Read [CONTRIBUTING.md](./CONTRIBUTING.md) before opening a pull request. Bug reports and feature proposals should include a minimal source example, the exact command, operating system, backend, compiler version, and observed versus expected result. Security issues should follow [SECURITY.md](./SECURITY.md).
+- [Syntax reference](./docs/syntax.md), [module guide](./MODULES.md), and [standard library](./stdlib/README.md)
+- [Examples](./examples/) and [test fixtures](./tests/)
+- [Backend support](./docs/BACKEND.md), [freestanding target](./docs/FREESTANDING.md), [ZGraphics](./ZPGraphics/README.md), [audio](./docs/AUDIO.md), and [physics](./docs/PHYSICS.md)
+- [VS Code extension](./ZPlus_VS_code_extension/README.md) (separate from the compiler)
+- [Contributing guide](./CONTRIBUTING.md) and [security reporting](./SECURITY.md)
+
+Report bugs and feature proposals in the [issue tracker](https://github.com/MiroXdev0/ZPlus/issues). Include a small reproducer, command, compiler version, operating system, backend, and expected and actual results.
 
 ## License
 
-First-party Z+ source, documentation, tests, examples, and tools in this repository are offered under Apache License 2.0. Third-party dependencies, embedded resources, and historical release payloads may carry separate terms; consult [NOTICE](./NOTICE) and the applicable per-component notices. Z+ names and logos remain trademarks and are not licensed by Apache-2.0.
+First-party Z+ materials are offered under Apache License 2.0. Third-party components may have separate terms; see [LICENSE](./LICENSE) and [NOTICE](./NOTICE).

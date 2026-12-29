@@ -3,6 +3,72 @@ pub fn createWindow(title: string, width: number, height: number): number {
     return __zgraphics_createWindow(title, width, height)
 } end fn
 
+// CPU-backed RGBA framebuffers are available in the interpreter and native
+// Windows runtime. Coordinates outside the framebuffer are clipped by drawing
+// operations; direct pixel reads and byte access require in-range indices.
+pub fn framebufferCreate(width: number, height: number, clearColor: string): number {
+    return __zgraphics_framebufferCreate(width, height, clearColor)
+} end fn
+
+pub fn framebufferDestroy(framebuffer: number): boolean {
+    return __zgraphics_framebufferDestroy(framebuffer)
+} end fn
+
+pub fn framebufferWidth(framebuffer: number): number {
+    return __zgraphics_framebufferWidth(framebuffer)
+} end fn
+
+pub fn framebufferHeight(framebuffer: number): number {
+    return __zgraphics_framebufferHeight(framebuffer)
+} end fn
+
+pub fn framebufferByteLength(framebuffer: number): number {
+    return __zgraphics_framebufferByteLength(framebuffer)
+} end fn
+
+pub fn framebufferSetPixel(framebuffer: number, x: number, y: number, color: string): boolean {
+    return __zgraphics_framebufferSetPixel(framebuffer, x, y, color)
+} end fn
+
+pub fn framebufferGetPixel(framebuffer: number, x: number, y: number): string {
+    return __zgraphics_framebufferGetPixel(framebuffer, x, y)
+} end fn
+
+pub fn framebufferClear(framebuffer: number, color: string) {
+    __zgraphics_framebufferClear(framebuffer, color)
+} end fn
+
+pub fn framebufferDrawLine(framebuffer: number, x1: number, y1: number, x2: number, y2: number, color: string, thickness: number) {
+    __zgraphics_framebufferDrawLine(framebuffer, x1, y1, x2, y2, color, thickness)
+} end fn
+
+pub fn framebufferDrawRectangle(framebuffer: number, x: number, y: number, width: number, height: number, color: string, filled: boolean, thickness: number) {
+    __zgraphics_framebufferDrawRectangle(framebuffer, x, y, width, height, color, filled, thickness)
+} end fn
+
+pub fn framebufferDrawCircle(framebuffer: number, x: number, y: number, radius: number, color: string, filled: boolean, thickness: number) {
+    __zgraphics_framebufferDrawCircle(framebuffer, x, y, radius, color, filled, thickness)
+} end fn
+
+pub fn framebufferDrawEllipse(framebuffer: number, x: number, y: number, radiusX: number, radiusY: number, color: string, filled: boolean, thickness: number) {
+    __zgraphics_framebufferDrawEllipse(framebuffer, x, y, radiusX, radiusY, color, filled, thickness)
+} end fn
+
+// Raw bytes use row-major RGBA order and are bounds checked.
+pub fn framebufferReadByte(framebuffer: number, index: number): number {
+    return __zgraphics_framebufferReadByte(framebuffer, index)
+} end fn
+
+pub fn framebufferWriteByte(framebuffer: number, index: number, value: number) {
+    __zgraphics_framebufferWriteByte(framebuffer, index, value)
+} end fn
+
+// Present copies CPU pixels into an existing window's draw buffer. The window
+// must be updated by the caller after presentation.
+pub fn framebufferPresent(window: number, framebuffer: number) {
+    __zgraphics_framebufferPresent(window, framebuffer)
+} end fn
+
 pub fn numberText(value: number): string {
     return __zgraphics_numberText(value)
 } end fn

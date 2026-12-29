@@ -1,0 +1,8 @@
+extern fn zplus_test_external_add(left: i32, right: i32): i32;
+
+start {
+    let left: i32 = 20
+    let right: i32 = 22
+    let result: i32 = zplus_test_external_add(left, right)
+    say(result)
+} stop

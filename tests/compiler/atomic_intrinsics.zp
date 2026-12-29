@@ -1,0 +1,33 @@
+fn main(): int {
+    let value: u64 = 10
+    let expected: u64 = 9
+
+    unsafe {
+        let pointer: u64* = &value
+        let restored: u64* = ptrCast<u64*>(__zp_ptr_from_usize(__zp_ptr_to_usize(pointer)))
+        say(restored == pointer)
+        let address: usize = __zp_ptr_to_usize(&value)
+        let expectedAddress: usize = __zp_ptr_to_usize(&expected)
+
+        say(__zp_atomic_load_u64(address, 0))
+        __zp_atomic_store_u64(address, 11, 2)
+        say(__zp_atomic_exchange_u64(address, 12, 4))
+        say(__zp_atomic_fetch_add_u64(address, 2, 0))
+        say(__zp_atomic_fetch_sub_u64(address, 3, 1))
+        say(__zp_atomic_fetch_and_u64(address, 6, 2))
+        say(__zp_atomic_fetch_or_u64(address, 1, 3))
+        say(__zp_atomic_fetch_xor_u64(address, 3, 4))
+
+        let failed: u8 = __zp_atomic_compare_exchange_u64(address, expectedAddress, 11, 4, 0)
+        say(failed)
+        say(expected)
+
+        expected = 0
+        let expectedAddressAgain: usize = __zp_ptr_to_usize(&expected)
+        let succeeded: u8 = __zp_atomic_compare_exchange_u64(address, expectedAddressAgain, 7, 4, 0)
+        say(succeeded)
+        say(value)
+    }
+
+    return 0
+} end fn

@@ -1,0 +1,13 @@
+start {
+fn serialPut(byte: u8) {
+    unsafe {
+        __zp_port_out_u8(1016, byte)
+    }
+} end fn
+
+fn kmain(fb: usize) {
+    unsafe {
+        __zp_halt()
+    }
+} end fn
+} stop

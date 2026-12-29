@@ -1,0 +1,12 @@
+fn readAge(): int {
+    let age: int = read<int>("Age: ")
+    return age
+} end fn
+
+fn getAge(): int {
+    return readAge()
+} end fn
+
+fn main(): int {
+    return getAge()
+} end fn

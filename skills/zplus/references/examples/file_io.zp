@@ -1,0 +1,12 @@
+use zp.file as file
+
+start {
+    let path: string = "zplus-skill-example.txt"
+    file.write(path, "first line")
+    file.append(path, "\nsecond line")
+    let contents: string = file.read(path)
+    let lines: string[] = file.readLines(path)
+    say(contents)
+    say(length(lines))
+    file.delete(path)
+} stop

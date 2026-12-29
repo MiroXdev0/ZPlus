@@ -1,0 +1,48 @@
+pub enum TicketState {
+    New
+    InProgress
+    Closed
+}
+
+pub struct Ticket {
+    id: int
+    owner: string
+    hours: number
+    state: TicketState
+}
+
+pub class Registry {
+    private tickets: Ticket[]
+
+    pub fn add(ticket: Ticket): void {
+        push(this.tickets, ticket)
+    }
+
+    pub fn count(): number {
+        return length(this.tickets)
+    }
+
+    pub fn totalHours(): number {
+        let total: number = 0
+        for ticket in this.tickets {
+            total += ticket.hours
+        }
+        return total
+    }
+
+    pub fn hasOwner(owner: string): bool {
+        for ticket in this.tickets {
+            if ticket.owner == owner {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+
+pub struct Box<T> {
+    value: T
+}
+
+

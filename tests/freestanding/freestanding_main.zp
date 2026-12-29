@@ -1,0 +1,12 @@
+fn add(left: int, right: int): int {
+    return left + right
+} end fn
+
+fn multiply(value: int, factor: int = 2): int {
+    return value * factor
+} end fn
+
+fn main(): int {
+    let result: int = add(multiply(6), 0)
+    return result / 12 - 1
+} end fn

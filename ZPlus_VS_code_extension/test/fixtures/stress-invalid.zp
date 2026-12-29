@@ -1,4 +1,4 @@
-start {
+fn main(): void {
     say(missing_00)
     say(missing_01)
     say(missing_02)
@@ -35,4 +35,4 @@ start {
     say(missing_33)
     say(missing_34)
     say(missing_35)
-} stop
+}

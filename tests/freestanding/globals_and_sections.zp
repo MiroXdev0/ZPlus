@@ -1,0 +1,17 @@
+start {
+    global let mutableGlobal: u64 = 7
+    section(".rodata.custom") const readOnlyGlobal: u64 = 11
+    section(".bss.custom") let zeroGlobal: u64 = 0
+    align(16) let alignedGlobal: u64 = 13
+    if mutableGlobal != 7 {
+        say(0)
+    } else if readOnlyGlobal != 11 {
+        say(0)
+    } else if zeroGlobal != 0 {
+        say(0)
+    } else if alignedGlobal != 13 {
+        say(0)
+    } else {
+        say(1)
+    } end if
+} stop

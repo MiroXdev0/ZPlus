@@ -7,6 +7,7 @@
 #include "X64Encoder.hpp"
 #include "RuntimeAbi.hpp"
 #include "../../ir/IRAnalysis.hpp"
+#include "../../ir/MemoryLayout.hpp"
 #include "../../ir/IROptimizer.hpp"
 #include "../../ir/IRVerifier.hpp"
 #include "../../NumericLiteral.hpp"
@@ -16,8 +17,12 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <iterator>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -38,6 +43,102 @@ using zplus::semantic::Type;
 using zplus::semantic::TypeKind;
 using mpp::native::MachineCode;
 
+std::string nativeRuntimeContext(
+    const zplus::ast::Location& location,
+    const std::string& functionName,
+    const Module& module
+) {
+    std::ostringstream output;
+    const int spanLine = location.spanStartLine;
+    const int spanColumn = location.spanStartColumn;
+    if (!location.sourceFile.empty()) {
+        const std::filesystem::path sourcePath(location.sourceFile);
+        const std::string basename = sourcePath.filename().string();
+        std::unordered_set<std::string> pathsWithSameBasename;
+        const auto inspectLocation = [&](const zplus::ast::Location& candidate) {
+            if (!candidate.sourceFile.empty() &&
+                std::filesystem::path(candidate.sourceFile).filename().string() ==
+                    basename) {
+                pathsWithSameBasename.insert(candidate.sourceFile);
+            }
+        };
+        inspectLocation(location);
+        for (const Function& function : module.functions) {
+            inspectLocation(function.location);
+            for (const auto& block : function.blocks) {
+                for (const Instruction& instruction : block.instructions) {
+                    inspectLocation(instruction.location);
+                }
+            }
+        }
+        const std::string displayPath = pathsWithSameBasename.size() > 1
+            ? location.sourceFile
+            : basename;
+        output << "\n  --> " << displayPath;
+        if (spanLine > 0) {
+            output << ':' << spanLine;
+            if (spanColumn > 0) output << ':' << spanColumn;
+        }
+        output << '\n';
+
+        std::string sourceLine;
+        std::ifstream source(location.sourceFile);
+        for (int line = 1; source && line <= spanLine; ++line) {
+            if (!std::getline(source, sourceLine)) {
+                sourceLine.clear();
+                break;
+            }
+        }
+        if (!sourceLine.empty() && sourceLine.back() == '\r') {
+            sourceLine.pop_back();
+        }
+        if (!sourceLine.empty()) {
+            std::string expanded;
+            std::size_t caretColumn = 0;
+            const std::size_t prefixLength = spanColumn > 1
+                ? std::min(static_cast<std::size_t>(spanColumn - 1),
+                           sourceLine.size())
+                : 0;
+            for (std::size_t index = 0; index < sourceLine.size(); ++index) {
+                if (sourceLine[index] == '\t') {
+                    const std::size_t spaces = 4 - (expanded.size() % 4);
+                    expanded.append(spaces, ' ');
+                    if (index < prefixLength) caretColumn += spaces;
+                } else {
+                    expanded.push_back(sourceLine[index]);
+                    if (index < prefixLength) ++caretColumn;
+                }
+            }
+            std::size_t underlineWidth = 1;
+            if (location.endLine == spanLine &&
+                location.endColumn > spanColumn) {
+                underlineWidth = static_cast<std::size_t>(
+                    location.endColumn - spanColumn);
+            } else if (spanColumn > 0 &&
+                       static_cast<std::size_t>(spanColumn - 1) <
+                           sourceLine.size()) {
+                underlineWidth = sourceLine.size() -
+                    static_cast<std::size_t>(spanColumn - 1);
+            }
+            underlineWidth = std::max<std::size_t>(1, std::min(
+                underlineWidth,
+                expanded.size() > caretColumn
+                    ? expanded.size() - caretColumn
+                    : std::size_t{1}));
+            const std::size_t lineWidth =
+                std::to_string(spanLine).size();
+            output << std::string(lineWidth + 1, ' ') << "|\n"
+                   << std::setw(static_cast<int>(lineWidth)) << spanLine
+                   << " | " << expanded << '\n'
+                   << std::string(lineWidth + 1, ' ') << "| "
+                   << std::string(caretColumn, ' ')
+                   << std::string(underlineWidth, '^') << '\n';
+        }
+    }
+    if (!functionName.empty()) output << "  = in " << functionName << '\n';
+    return output.str();
+}
+
 bool isType(const Type& type, TypeKind kind) {
     if (type.kind == TypeKind::Optional && type.elementType) {
         return isType(*type.elementType, kind);
@@ -50,6 +151,8 @@ constexpr char kActiveHandlerSlot[] = "__zp_active_exception_handler";
 constexpr char kCleanupOriginalSlot[] = "__zp_cleanup_original_exception";
 constexpr char kCleanupFirstSlot[] = "__zp_cleanup_first_exception";
 constexpr char kManagedReturnValueSlot[] = "__zp_managed_return_value";
+constexpr char kInterruptSavedStackSlot[] = "__zp_interrupt_saved_stack";
+constexpr char kInterruptFxSaveSlot[] = "__zp_interrupt_fxsave";
 constexpr char kRemainderLeftSlot[] = "__zp_remainder_left";
 constexpr char kRemainderRightSlot[] = "__zp_remainder_right";
 constexpr char kFunctionValueSlot[] = "__zp_function_value";
@@ -60,7 +163,8 @@ constexpr char kClosureCaptureScratchPrefix[] =
 enum Reg : std::uint8_t {
     RAX = 0, RCX = 1, RDX = 2, RBX = 3,
     RSP = 4, RBP = 5, RSI = 6, RDI = 7,
-    R8 = 8, R9 = 9, R10 = 10, R11 = 11
+    R8 = 8, R9 = 9, R10 = 10, R11 = 11,
+    R12 = 12, R13 = 13, R14 = 14, R15 = 15
 };
 
 struct BranchFixup {
@@ -69,6 +173,11 @@ struct BranchFixup {
 };
 
 struct CallFixup {
+    std::size_t offset;
+    std::string target;
+};
+
+struct AddressFixup {
     std::size_t offset;
     std::string target;
 };
@@ -90,12 +199,14 @@ public:
         const Module& module,
         bool windowsAbi,
         bool allowExternalFunctions,
-        bool objectMode
+        bool objectMode,
+        bool freestanding
     )
         : module_(module),
           windowsAbi_(windowsAbi),
           allowExternalFunctions_(allowExternalFunctions),
-          objectMode_(objectMode) {}
+          objectMode_(objectMode),
+          freestanding_(freestanding) {}
 
     NativeImage generate() {
         if (module_.functions.empty()) {
@@ -135,8 +246,45 @@ public:
         data_.emit64(0);
 
         identifyManagedMemoryUse();
+        bool hasIndirectCall = false;
+        for (const Function& function : module_.functions) {
+            for (const BasicBlock& block : function.blocks) {
+                for (const Instruction& instruction : block.instructions) {
+                    if (instruction.opcode() == Opcode::CallIndirect) {
+                        hasIndirectCall = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (hasIndirectCall && windowsAbi_) {
+            allocateSlot(kFunctionValueSlot);
+            allocateSlot(kFunctionIndexSlot);
+            valueTypes_[kFunctionValueSlot] = "function";
+            valueTypes_[kFunctionIndexSlot] = "unknown";
+        }
+        if (windowsAbi_) {
+            allocateSlot(kFunctionValueSlot);
+            allocateSlot(kFunctionIndexSlot);
+            valueTypes_[kFunctionValueSlot] = "function";
+            valueTypes_[kFunctionIndexSlot] = "unknown";
+        }
 
         for (const auto& function : module_.functions) {
+            if (function.callingConvention ==
+                    zplus::semantic::CallingConvention::SystemVAMD64 &&
+                windowsAbi_) {
+                throw std::runtime_error(
+                    "native backend: System V AMD64 calling convention "
+                    "cannot be used with a Microsoft x64 target");
+            }
+            if (function.callingConvention ==
+                    zplus::semantic::CallingConvention::MicrosoftX64 &&
+                !windowsAbi_) {
+                throw std::runtime_error(
+                    "native backend: Microsoft x64 calling convention "
+                    "cannot be used with a System V AMD64 target");
+            }
             if (function.external) {
                 if (allowExternalFunctions_) {
                     continue;
@@ -336,6 +484,22 @@ private:
         modrm(3, destination, source);
     }
 
+    void convertUnsignedIntegerToXmm(
+        std::uint8_t destination,
+        std::uint8_t source
+    ) {
+        movReg(R10, source);
+        rex(true, 5, R10);
+        emit8(0xD1);
+        modrm(3, 5, R10);
+        movReg(R11, source);
+        movImm(RCX, 1);
+        binary(0x21, R11, RCX);
+        binary(0x09, R10, R11);
+        convertSignedIntegerToXmm(destination, R10);
+        xmmBinary(0x58, destination, destination);
+    }
+
     void movStoreZero(std::int32_t displacement) {
         emit8(0x48);
         emit8(0xC7);
@@ -405,6 +569,16 @@ private:
     }
 
     void loadXmmValue(const Value& value, std::uint8_t destination) {
+        const std::string valueType = inferredType(value);
+        if (isInteger(value)) {
+            loadValue(value, RAX);
+            if (isUnsignedInteger(value)) {
+                convertUnsignedIntegerToXmm(destination, RAX);
+            } else {
+                convertSignedIntegerToXmm(destination, RAX);
+            }
+            return;
+        }
         if (globalOffsets_.contains(value.name)) {
             loadGlobal(value.name, RAX);
             xmmMoveFromGpr(destination, RAX);
@@ -486,9 +660,8 @@ private:
         emitJump(0x84, zeroLabel);
         emitJump(0xFF, remainderLabel);
         localLabels_[zeroLabel] = code_.size();
-        leaRip(RAX, addString("modulo by zero"));
-        storeGlobal(kPendingExceptionGlobal, RAX);
-        emitExceptionDispatch(functionName);
+        emitRuntimeFailure("modulo by zero", instruction.location,
+                           functionName);
         localLabels_[remainderLabel] = code_.size();
 
         const std::string loopLabel =
@@ -581,8 +754,56 @@ private:
         return type == "number" || isEnumTypeName(type);
     }
 
+    TypeKind integerType(const Value& value) const {
+        if (zplus::semantic::isIntegerType(value.type.kind)) {
+            return value.type.kind;
+        }
+        const std::string type = inferredType(value);
+        if (type == "int") return TypeKind::Int;
+        if (type == "i8") return TypeKind::I8;
+        if (type == "i16") return TypeKind::I16;
+        if (type == "i32") return TypeKind::I32;
+        if (type == "i64") return TypeKind::I64;
+        if (type == "u8") return TypeKind::U8;
+        if (type == "u16") return TypeKind::U16;
+        if (type == "u32") return TypeKind::U32;
+        if (type == "u64") return TypeKind::U64;
+        if (type == "isize") return TypeKind::ISize;
+        if (type == "usize") return TypeKind::USize;
+        return TypeKind::Unknown;
+    }
+
+    bool isInteger(const Value& value) const {
+        return zplus::semantic::isIntegerType(integerType(value));
+    }
+
+    bool isUnsignedInteger(const Value& value) const {
+        const TypeKind type = integerType(value);
+        return zplus::semantic::isIntegerType(type) &&
+            !zplus::semantic::isSignedIntegerType(type);
+    }
+
+    bool isUnsignedCommonInteger(
+        const Value& left,
+        const Value& right
+    ) const {
+        const TypeKind leftType = integerType(left);
+        const TypeKind rightType = integerType(right);
+        if (!zplus::semantic::isIntegerType(leftType) ||
+            !zplus::semantic::isIntegerType(rightType)) {
+            return false;
+        }
+        const auto common = zplus::semantic::commonIntegerType(
+            zplus::semantic::Type(leftType),
+            zplus::semantic::Type(rightType));
+        return zplus::semantic::isIntegerType(common.kind) &&
+            !zplus::semantic::isSignedIntegerType(common.kind);
+    }
+
     bool isNumericArgument(const Value& value) const {
-        return isType(value.type, TypeKind::Number) || isNumeric(value);
+        return isType(value.type, TypeKind::Number) ||
+            isInteger(value) ||
+            isNumeric(value);
     }
 
     bool isNumericName(const std::string& value) const {
@@ -693,9 +914,25 @@ private:
         importFixups_.push_back({offset, name, library});
     }
 
+    void emitRuntimeFailure(
+        const std::string& message,
+        const zplus::ast::Location& location,
+        const std::string& functionName
+    ) {
+        if (freestanding_) {
+            emit8(0x0F);
+            emit8(0x0B);
+            return;
+        }
+        leaRip(RAX, addString(
+            "error[E6001]: " + message +
+                nativeRuntimeContext(location, functionName, module_)));
+        storeGlobal(kPendingExceptionGlobal, RAX);
+        emitExceptionDispatch(functionName);
+    }
+
     static bool parseInteger(const std::string& text, std::int64_t& value) {
         if (text.empty()) return false;
-
         int base = 10;
         const char* begin = text.data();
         const char* end = begin + text.size();
@@ -713,30 +950,9 @@ private:
             base = (begin[1] == 'b' || begin[1] == 'B') ? 2 : 16;
             begin += 2;
         }
-
         std::uint64_t unsignedValue = 0;
         const auto result = std::from_chars(begin, end, unsignedValue, base);
-        if (result.ec != std::errc{} || result.ptr != end) {
-            double floatingValue = 0.0;
-            const auto floatingResult = std::from_chars(
-                text.data(),
-                text.data() + text.size(),
-                floatingValue,
-                std::chars_format::general
-            );
-            constexpr double int64UpperBound = 9223372036854775808.0;
-            constexpr double int64LowerBound = -9223372036854775808.0;
-            if (floatingResult.ec != std::errc{} ||
-                floatingResult.ptr != text.data() + text.size() ||
-                !std::isfinite(floatingValue) ||
-                std::trunc(floatingValue) != floatingValue ||
-                floatingValue < int64LowerBound ||
-                floatingValue >= int64UpperBound) {
-                return false;
-            }
-            value = static_cast<std::int64_t>(floatingValue);
-            return true;
-        }
+        if (result.ec != std::errc{} || result.ptr != end) return false;
         if (negative) {
             if (unsignedValue > (std::uint64_t{1} << 63)) return false;
             value = unsignedValue == (std::uint64_t{1} << 63)
@@ -749,6 +965,24 @@ private:
             value = static_cast<std::int64_t>(unsignedValue);
         }
         return true;
+    }
+
+    static bool parseUnsignedInteger(
+        const std::string& text,
+        std::uint64_t& value
+    ) {
+        if (text.empty() || text.front() == '-') return false;
+        int base = 10;
+        const char* begin = text.data();
+        const char* end = begin + text.size();
+        if (end - begin > 2 && begin[0] == '0' &&
+            (begin[1] == 'x' || begin[1] == 'X' ||
+             begin[1] == 'b' || begin[1] == 'B')) {
+            base = (begin[1] == 'b' || begin[1] == 'B') ? 2 : 16;
+            begin += 2;
+        }
+        const auto parsed = std::from_chars(begin, end, value, base);
+        return parsed.ec == std::errc{} && parsed.ptr == end;
     }
 
     std::size_t addString(const std::string& value) {
@@ -773,6 +1007,36 @@ private:
     }
 
     void loadValue(const Value& value, std::uint8_t destination) {
+        const bool fixedIntegerValue =
+            value.kind == Value::Kind::Number && isInteger(value);
+        if (fixedIntegerValue) {
+            const TypeKind integerKind = integerType(value);
+            if (zplus::semantic::isSignedIntegerType(integerKind)) {
+                std::int64_t integer = 0;
+                if (parseInteger(value.name, integer)) {
+                    movImm(destination,
+                           static_cast<std::uint64_t>(integer));
+                    return;
+                }
+            } else {
+                std::uint64_t integer = 0;
+                if (parseUnsignedInteger(value.name, integer)) {
+                    movImm(destination, integer);
+                    return;
+                }
+            }
+            if (value.name.find_first_of(".eE") != std::string::npos) {
+                throw std::runtime_error(
+                    "native backend: invalid integer literal '" +
+                    value.name + "'");
+            }
+            if (integerKind != TypeKind::Int) {
+                throw std::runtime_error(
+                    "native backend: FIXED INTEGER LOAD rejected literal '" +
+                    value.name + "' for type '" +
+                    zplus::semantic::typeName(Type(integerKind)) + "'");
+            }
+        }
         if (globalOffsets_.contains(value.name)) {
             loadGlobal(value.name, destination);
             return;
@@ -834,6 +1098,31 @@ private:
         throw std::runtime_error("native backend: untyped IR value '" + value.name + "'");
     }
 
+    void loadValueAsInteger(
+        const Value& value,
+        std::uint8_t destination,
+        TypeKind integerKind
+    ) {
+        if (value.kind == Value::Kind::Number &&
+            zplus::semantic::isIntegerType(integerKind)) {
+            if (zplus::semantic::isSignedIntegerType(integerKind)) {
+                std::int64_t integer = 0;
+                if (parseInteger(value.name, integer)) {
+                    movImm(destination,
+                           static_cast<std::uint64_t>(integer));
+                    return;
+                }
+            } else {
+                std::uint64_t integer = 0;
+                if (parseUnsignedInteger(value.name, integer)) {
+                    movImm(destination, integer);
+                    return;
+                }
+            }
+        }
+        loadValue(value, destination);
+    }
+
     bool isStringValue(const Value& value) const {
         const std::string type = inferredType(value);
         return type == "string" || type == "char" || type == "character";
@@ -864,6 +1153,9 @@ private:
     }
 
     std::string inferredType(const Value& value) const {
+        if (zplus::semantic::isIntegerType(value.type.kind)) {
+            return zplus::semantic::typeName(value.type);
+        }
         if (value.kind == Value::Kind::String ||
             value.kind == Value::Kind::Character) {
             return "string";
@@ -898,8 +1190,50 @@ private:
         return true;
     }
 
+    void normalizeIntegerRegister(
+        zplus::semantic::TypeKind type,
+        std::uint8_t reg
+    ) {
+        const unsigned width = zplus::semantic::integerWidthBits(type);
+        if (width == 0 || width == 64) return;
+        if (zplus::semantic::isSignedIntegerType(type)) {
+            const std::uint8_t shift =
+                static_cast<std::uint8_t>(64 - width);
+            rex(true, 4, reg);
+            emit8(0xC1);
+            modrm(3, 4, reg);
+            emit8(shift);
+            rex(true, 7, reg);
+            emit8(0xC1);
+            modrm(3, 7, reg);
+            emit8(shift);
+        } else {
+            const std::uint64_t mask =
+                (std::uint64_t{1} << width) - 1;
+            const std::uint8_t scratch = reg == R10 ? R11 : R10;
+            movImm(scratch, mask);
+            binary(0x21, reg, scratch);
+        }
+    }
+
+    std::size_t pointerElementSize(const zplus::semantic::Type& pointer) const {
+        if (pointer.kind != TypeKind::Pointer || !pointer.elementType) {
+            throw std::runtime_error(
+                "native backend: pointer arithmetic requires a typed pointer");
+        }
+        try {
+            return zplus::ir::MemoryLayoutCalculator(module_).sizeOf(
+                *pointer.elementType);
+        } catch (const std::exception& exception) {
+            throw std::runtime_error(
+                "native backend: invalid pointer pointee layout: " +
+                std::string(exception.what()));
+        }
+    }
+
     void storeResult(const Instruction& instruction, std::uint8_t source = RAX) {
         if (!instruction.result.empty()) {
+            normalizeIntegerRegister(instruction.resultType.kind, source);
             movStore(slot(instruction.result), source);
         }
     }
@@ -1008,7 +1342,9 @@ private:
         }
         bool hasNumericArgument = false;
         for (std::size_t index = 1; index < instruction.operands.size(); ++index) {
-            if (isNumeric(instruction.operands[index])) hasNumericArgument = true;
+            if (isNumericArgument(instruction.operands[index])) {
+                hasNumericArgument = true;
+            }
         }
         if (hasNumericArgument) {
             usesManagedMemory_ = true;
@@ -1021,10 +1357,16 @@ private:
         for (std::size_t index = 1; index < instruction.operands.size(); ++index) {
             const Value& value = instruction.operands[index];
             const std::uint8_t argument = windowsAbi_ ? RCX : RDI;
-            if (isNumeric(value)) {
+            if (isNumeric(value) || isInteger(value)) {
                 if (windowsAbi_) {
                     loadValue(value, RCX);
-                    emitImportCall("zpg_numberText", "zgraphics_runtime.dll");
+                    emitImportCall(
+                        isInteger(value)
+                            ? (isUnsignedInteger(value)
+                                   ? "zpg_unsignedIntegerText"
+                                   : "zpg_integerText")
+                            : "zpg_numberText",
+                        "zgraphics_runtime.dll");
                     movReg(RCX, RAX);
                     emitImportCall("zpg_stringData", "zgraphics_runtime.dll");
                     movReg(argument, RAX);
@@ -1033,7 +1375,12 @@ private:
                 } else {
                     loadValue(value, RDI);
                     emitImportCall(
-                        "zpi_number_text", "libzplus_input_runtime.so");
+                        isInteger(value)
+                            ? (isUnsignedInteger(value)
+                                   ? "zpi_unsigned_integer_text"
+                                   : "zpi_integer_text")
+                            : "zpi_number_text",
+                        "libzplus_input_runtime.so");
                     movReg(RDI, RAX);
                     usesInputRuntime_ = true;
                 }
@@ -1094,12 +1441,775 @@ private:
         }
     }
 
+    bool emitFreestandingIntrinsic(
+        const Instruction& instruction,
+        const std::string& callee
+    ) {
+        if (freestanding_ &&
+            (callee == "__zp_raw_alloc" || callee == "__zp_raw_free" ||
+             callee == "__zp_raw_realloc" ||
+             callee == "__zp_raw_aligned_alloc")) {
+            throw std::runtime_error(
+                "native backend: hosted raw allocation is unavailable for "
+                "x86_64-freestanding; use a caller-provided memory region");
+        }
+        const bool privileged =
+            callee == "__zp_halt" ||
+            callee == "__zp_cli" ||
+            callee == "__zp_sti" ||
+            callee == "__zp_invlpg" ||
+            callee.rfind("__zp_port_", 0) == 0;
+        if (privileged && !freestanding_) {
+            throw std::runtime_error(
+                "native backend: privileged intrinsic '" + callee +
+                "' requires the x86-64 freestanding target");
+        }
+        if (callee == "__zp_halt") {
+            emit8(0xF4);
+            return true;
+        }
+        if (callee == "__zp_cli") {
+            emit8(0xFA);
+            return true;
+        }
+        if (callee == "__zp_sti") {
+            emit8(0xFB);
+            return true;
+        }
+        if (callee == "__zp_mfence") {
+            emit8(0x0F); emit8(0xAE); emit8(0xF0);
+            return true;
+        }
+        if (callee == "__zp_lfence") {
+            emit8(0x0F); emit8(0xAE); emit8(0xE8);
+            return true;
+        }
+        if (callee == "__zp_sfence") {
+            emit8(0x0F); emit8(0xAE); emit8(0xF8);
+            return true;
+        }
+        if (callee == "__zp_rdtsc") {
+            emit8(0x0F); emit8(0x31);
+            emit8(0x48); emit8(0xC1); modrm(3, RDX, RDX); emit8(32);
+            emit8(0x48); emit8(0x09); modrm(3, RDX, RAX);
+            storeResult(instruction);
+            return true;
+        }
+        if (callee == "__zp_ptr_to_usize" ||
+            callee == "__zp_ptr_from_usize") {
+            requireOperands(instruction, 2);
+            loadValue(instruction.operands[1], RAX);
+            storeResult(instruction);
+            return true;
+        }
+        if (callee == "__zp_invlpg") {
+            requireOperands(instruction, 2);
+            loadValue(instruction.operands[1], RAX);
+            emit8(0x0F); emit8(0x01); modrm(0, 7, RAX);
+            return true;
+        }
+        if (callee.rfind("__zp_port_", 0) == 0) {
+            requireOperands(instruction, instruction.operands.size());
+            if (callee == "__zp_port_in_u8" ||
+                callee == "__zp_port_in_u16" ||
+                callee == "__zp_port_in_u32") {
+                std::int64_t port = 0;
+                if (parseInteger(instruction.operands[1].name, port)) {
+                    movImm(RDX, static_cast<std::uint64_t>(port));
+                } else {
+                    loadValue(instruction.operands[1], RDX);
+                }
+                if (callee == "__zp_port_in_u8") emit8(0xEC);
+                if (callee == "__zp_port_in_u16") {
+                    emit8(0x66); emit8(0xED);
+                }
+                if (callee == "__zp_port_in_u32") emit8(0xED);
+                storeResult(instruction);
+                return true;
+            }
+            std::int64_t port = 0;
+            if (parseInteger(instruction.operands[1].name, port)) {
+                movImm(RDX, static_cast<std::uint64_t>(port));
+            } else {
+                loadValue(instruction.operands[1], RDX);
+            }
+            std::int64_t value = 0;
+            if (parseInteger(instruction.operands[2].name, value)) {
+                movImm(RAX, static_cast<std::uint64_t>(value));
+            } else {
+                loadValue(instruction.operands[2], RAX);
+            }
+            if (callee == "__zp_port_out_u8") emit8(0xEE);
+            if (callee == "__zp_port_out_u16") {
+                emit8(0x66); emit8(0xEF);
+            }
+            if (callee == "__zp_port_out_u32") emit8(0xEF);
+            return true;
+        }
+        if (callee.rfind("__zp_volatile_load_", 0) == 0) {
+            requireOperands(instruction, 2);
+            std::int64_t address = 0;
+            if (parseInteger(instruction.operands[1].name, address)) {
+                movImm(RAX, static_cast<std::uint64_t>(address));
+            } else {
+                loadValue(instruction.operands[1], RAX);
+            }
+            if (callee.ends_with("_u8")) {
+                emit8(0x8A); modrm(0, RAX, RAX);
+            } else if (callee.ends_with("_u16")) {
+                emit8(0x66); emit8(0x8B); modrm(0, RAX, RAX);
+            } else if (callee.ends_with("_u32")) {
+                emit8(0x8B); modrm(0, RAX, RAX);
+            } else {
+                emit8(0x48); emit8(0x8B); modrm(0, RAX, RAX);
+            }
+            storeResult(instruction);
+            return true;
+        }
+        if (callee.rfind("__zp_volatile_store_", 0) == 0) {
+            requireOperands(instruction, 3);
+            std::int64_t address = 0;
+            if (parseInteger(instruction.operands[1].name, address)) {
+                movImm(RAX, static_cast<std::uint64_t>(address));
+            } else {
+                loadValue(instruction.operands[1], RAX);
+            }
+            std::int64_t value = 0;
+            if (parseInteger(instruction.operands[2].name, value)) {
+                movImm(RDX, static_cast<std::uint64_t>(value));
+            } else {
+                loadValue(instruction.operands[2], RDX);
+            }
+            if (callee.ends_with("_u8")) {
+                emit8(0x88); modrm(0, RDX, RAX);
+            } else if (callee.ends_with("_u16")) {
+                emit8(0x66); emit8(0x89); modrm(0, RDX, RAX);
+            } else if (callee.ends_with("_u32")) {
+                emit8(0x89); modrm(0, RDX, RAX);
+            } else {
+                emit8(0x48); emit8(0x89); modrm(0, RDX, RAX);
+            }
+            return true;
+        }
+        if (callee == "__zp_atomic_exchange_u64") {
+            requireOperands(instruction, 4);
+            loadValue(instruction.operands[1], R11);
+            loadValue(instruction.operands[2], RAX);
+            emit8(0x49); emit8(0x87); modrm(0, RAX, R11);
+            storeResult(instruction);
+            return true;
+        }
+        if (callee == "__zp_atomic_load_u64") {
+            requireOperands(instruction, 3);
+            loadValue(instruction.operands[1], R11);
+            emit8(0x0F); emit8(0xAE); emit8(0xF0);
+            emit8(0x49); emit8(0x8B); modrm(0, RAX, R11);
+            emit8(0x0F); emit8(0xAE); emit8(0xF0);
+            storeResult(instruction);
+            return true;
+        }
+        if (callee == "__zp_atomic_store_u64") {
+            requireOperands(instruction, 4);
+            loadValue(instruction.operands[1], R11);
+            loadValue(instruction.operands[2], RAX);
+            emit8(0x49); emit8(0x87); modrm(0, RAX, R11);
+            return true;
+        }
+        if (callee == "__zp_atomic_compare_exchange_u64") {
+            requireOperands(instruction, 6);
+            loadValue(instruction.operands[1], R11);
+            loadValue(instruction.operands[2], R10);
+            emit8(0x49); emit8(0x8B); modrm(0, RAX, R10);
+            loadValue(instruction.operands[3], RDX);
+            emit8(0xF0); emit8(0x49); emit8(0x0F); emit8(0xB1);
+            modrm(0, RDX, R11);
+            emit8(0x49); emit8(0x89); modrm(0, RAX, R10);
+            emit8(0x0F); emit8(0x94); emit8(0xC0);
+            emit8(0x0F); emit8(0xB6); emit8(0xC0);
+            storeResult(instruction);
+            return true;
+        }
+        if (callee == "__zp_atomic_fetch_add_u64" ||
+            callee == "__zp_atomic_fetch_sub_u64") {
+            requireOperands(instruction, 4);
+            loadValue(instruction.operands[1], R11);
+            loadValue(instruction.operands[2], RDX);
+            if (callee == "__zp_atomic_fetch_sub_u64") {
+                emit8(0x48); emit8(0xF7); modrm(3, 3, RDX);
+            }
+            emit8(0xF0); emit8(0x49); emit8(0x0F); emit8(0xC1);
+            modrm(0, RDX, R11);
+            movReg(RAX, RDX);
+            storeResult(instruction);
+            return true;
+        }
+        if (callee == "__zp_atomic_fetch_and_u64" ||
+            callee == "__zp_atomic_fetch_or_u64" ||
+            callee == "__zp_atomic_fetch_xor_u64") {
+            requireOperands(instruction, 4);
+            const std::string retryLabel =
+                "__atomic_fetch_retry_" + std::to_string(uniqueLabel_++);
+            loadValue(instruction.operands[1], R11);
+            loadValue(instruction.operands[2], RDX);
+            emit8(0x49); emit8(0x8B); modrm(0, RAX, R11);
+            localLabels_[retryLabel] = code_.size();
+            movReg(R10, RAX);
+            const std::uint8_t opcode =
+                callee == "__zp_atomic_fetch_and_u64" ? 0x21 :
+                callee == "__zp_atomic_fetch_or_u64" ? 0x09 : 0x31;
+            binary(opcode, R10, RDX);
+            emit8(0xF0); rex(true, R10, R11); emit8(0x0F); emit8(0xB1);
+            modrm(0, R10, R11);
+            emitJump(0x85, retryLabel);
+            storeResult(instruction);
+            return true;
+        }
+        if (callee == "__zp_memcmp") {
+            requireOperands(instruction, 4);
+            const std::string loopLabel =
+                "__memcmp_loop_" + std::to_string(uniqueLabel_++);
+            const std::string equalLabel =
+                "__memcmp_equal_" + std::to_string(uniqueLabel_++);
+            const std::string mismatchLabel =
+                "__memcmp_mismatch_" + std::to_string(uniqueLabel_++);
+            const std::string doneLabel =
+                "__memcmp_done_" + std::to_string(uniqueLabel_++);
+            loadValue(instruction.operands[1], RDI);
+            loadValue(instruction.operands[2], RSI);
+            loadValue(instruction.operands[3], RCX);
+            testRegister(RCX);
+            emitJump(0x84, equalLabel);
+            localLabels_[loopLabel] = code_.size();
+            emit8(0x0F); emit8(0xB6); modrm(0, RAX, RDI);
+            emit8(0x0F); emit8(0xB6); modrm(0, RDX, RSI);
+            cmp(RAX, RDX);
+            emitJump(0x85, mismatchLabel);
+            emit8(0x48); emit8(0xFF); modrm(3, 0, RDI);
+            emit8(0x48); emit8(0xFF); modrm(3, 0, RSI);
+            emit8(0x48); emit8(0xFF); modrm(3, 1, RCX);
+            emitJump(0x85, loopLabel);
+            localLabels_[equalLabel] = code_.size();
+            movImm(RAX, 0);
+            emitJump(0xFF, doneLabel);
+            localLabels_[mismatchLabel] = code_.size();
+            binary(0x29, RAX, RDX);
+            localLabels_[doneLabel] = code_.size();
+            storeResult(instruction);
+            return true;
+        }
+        if (callee == "__zp_memcpy" || callee == "__zp_memmove") {
+            requireOperands(instruction, 4);
+            const std::string forwardLabel =
+                "__memory_forward_" + std::to_string(uniqueLabel_++);
+            const std::string doneLabel =
+                "__memory_copy_done_" + std::to_string(uniqueLabel_++);
+            loadValue(instruction.operands[1], RDI);
+            loadValue(instruction.operands[2], RSI);
+            loadValue(instruction.operands[3], RCX);
+            movReg(R10, RDI);
+            if (callee == "__zp_memmove") {
+                cmp(RDI, RSI);
+                emitJump(0x86, forwardLabel);
+                movReg(R8, RSI);
+                binary(0x01, R8, RCX);
+                cmp(RDI, R8);
+                emitJump(0x83, forwardLabel);
+                binary(0x01, RDI, RCX);
+                binary(0x01, RSI, RCX);
+                emit8(0x48); emit8(0xFF); modrm(3, 1, RDI);
+                emit8(0x48); emit8(0xFF); modrm(3, 1, RSI);
+                emit8(0xFD);
+                emit8(0xF3); emit8(0xA4);
+                emit8(0xFC);
+                emitJump(0xFF, doneLabel);
+                localLabels_[forwardLabel] = code_.size();
+            }
+            emit8(0xFC);
+            emit8(0xF3); emit8(0xA4);
+            localLabels_[doneLabel] = code_.size();
+            movReg(RAX, R10);
+            storeResult(instruction);
+            return true;
+        }
+        if (callee == "__zp_memset") {
+            requireOperands(instruction, 4);
+            loadValue(instruction.operands[1], RDI);
+            loadValue(instruction.operands[2], RAX);
+            loadValue(instruction.operands[3], RCX);
+            movReg(R10, RDI);
+            emit8(0xFC);
+            emit8(0xF3); emit8(0xAA);
+            movReg(RAX, R10);
+            storeResult(instruction);
+            return true;
+        }
+        return false;
+    }
+
+    static std::uint8_t inlineAsmRegisterForIndex(std::size_t index) {
+        static constexpr std::uint8_t registers[] = {R10, R11, R12, R13, R14, R15};
+        if (index >= sizeof(registers) / sizeof(registers[0])) {
+            throw std::runtime_error(
+                "native backend: inline assembly supports at most six input operands");
+        }
+        return registers[index];
+    }
+
+    static std::uint8_t inlineAsmNamedRegister(const std::string& name) {
+        if (name == "rax") return RAX;
+        if (name == "rcx") return RCX;
+        if (name == "rdx") return RDX;
+        if (name == "rbx") return RBX;
+        if (name == "rbp") return RBP;
+        if (name == "rsi") return RSI;
+        if (name == "rdi") return RDI;
+        if (name == "r8") return R8;
+        if (name == "r9") return R9;
+        if (name == "r10") return R10;
+        if (name == "r11") return R11;
+        if (name == "r12") return R12;
+        if (name == "r13") return R13;
+        if (name == "r14") return R14;
+        if (name == "r15") return R15;
+        throw std::runtime_error(
+            "native backend: unsupported inline assembly clobber '" + name + "'");
+    }
+
+    void pushInlineAsmRegister(std::uint8_t reg) {
+        if (reg >= R8) emit8(0x41);
+        emit8(static_cast<std::uint8_t>(0x50 + (reg & 7)));
+    }
+
+    void popInlineAsmRegister(std::uint8_t reg) {
+        if (reg >= R8) emit8(0x41);
+        emit8(static_cast<std::uint8_t>(0x58 + (reg & 7)));
+    }
+
+    void emitInlineAsm(const Instruction& instruction) {
+        if (instruction.operands.size() < 2) {
+            throw std::runtime_error(
+                "native backend: __zp_asm requires a template");
+        }
+        const Value& templateValue = instruction.operands[1];
+        if (templateValue.kind != Value::Kind::String ||
+            templateValue.name.empty()) {
+            throw std::runtime_error(
+                "native backend: __zp_asm template must be a string literal");
+        }
+
+        std::vector<const Value*> inputs;
+        std::vector<const Value*> outputs;
+        std::vector<std::uint8_t> clobbers;
+        bool memoryClobber = false;
+
+        std::size_t index = 2;
+        while (index < instruction.operands.size()) {
+            const Value& constraintValue = instruction.operands[index];
+            if (constraintValue.kind != Value::Kind::String) {
+                throw std::runtime_error(
+                    "native backend: malformed inline assembly constraint");
+            }
+            const std::string& constraint = constraintValue.name;
+            if (constraint.rfind("clobber:", 0) == 0) {
+                const std::string clobber = constraint.substr(8);
+                if (clobber == "memory") {
+                    memoryClobber = true;
+                } else {
+                    clobbers.push_back(inlineAsmNamedRegister(clobber));
+                }
+                ++index;
+                continue;
+            }
+            if (index + 1 >= instruction.operands.size()) {
+                throw std::runtime_error(
+                    "native backend: inline assembly constraint '" +
+                    constraint + "' requires an operand");
+            }
+            const Value* operand = &instruction.operands[index + 1];
+            if (constraint == "=r" || constraint == "=m") {
+                if (outputs.size() >= 2 && constraint == "=r") {
+                    throw std::runtime_error(
+                        "native backend: inline assembly supports at most two register outputs");
+                }
+                outputs.push_back(operand);
+            } else if (constraint == "r" || constraint == "m" ||
+                       constraint == "i") {
+                inputs.push_back(operand);
+            } else {
+                throw std::runtime_error(
+                    "native backend: unsupported inline assembly constraint '" +
+                    constraint + "'");
+            }
+            index += 2;
+        }
+
+        std::sort(clobbers.begin(), clobbers.end());
+        clobbers.erase(std::unique(clobbers.begin(), clobbers.end()),
+                       clobbers.end());
+        for (const std::uint8_t clobber : clobbers) {
+            pushInlineAsmRegister(clobber);
+        }
+        pushInlineAsmRegister(R11);
+        pushInlineAsmRegister(R12);
+
+        for (std::size_t i = 0; i < outputs.size(); ++i) {
+            loadValue(*outputs[i], R11);
+            const std::uint8_t resultRegister = i == 0 ? RAX : RDX;
+            rex(true, resultRegister, R11);
+            emit8(0x8B);
+            modrm(0, resultRegister, R11);
+        }
+
+        for (std::size_t i = 0; i < inputs.size(); ++i) {
+            loadValue(*inputs[i], inlineAsmRegisterForIndex(i));
+        }
+
+        std::string templateText = templateValue.name;
+        std::transform(templateText.begin(), templateText.end(),
+                       templateText.begin(), [](unsigned char c) {
+                           return static_cast<char>(std::tolower(c));
+                       });
+        std::istringstream stream(templateText);
+        std::string instructionName;
+        stream >> instructionName;
+        std::string operandsText;
+        std::getline(stream, operandsText);
+        operandsText.erase(0, operandsText.find_first_not_of(" \t"));
+
+        auto placeholder = [](const std::string& operand) {
+            if (operand.size() == 2 &&
+                operand[0] == '%' &&
+                operand[1] >= '0' && operand[1] <= '9') {
+                return operand[1] - '0';
+            }
+            return -1;
+        };
+        std::vector<std::string> operandStrings;
+        std::size_t comma = operandsText.find(',');
+        if (comma == std::string::npos) {
+            if (!operandsText.empty()) operandStrings.push_back(operandsText);
+        } else {
+            operandStrings.push_back(operandsText.substr(0, comma));
+            operandStrings.push_back(operandsText.substr(comma + 1));
+        }
+        for (auto& operand : operandStrings) {
+            operand.erase(0, operand.find_first_not_of(" \t"));
+            operand.erase(operand.find_last_not_of(" \t") + 1);
+        }
+
+        const auto outputRegister = [&](std::size_t i) -> std::uint8_t {
+            return i == 0 ? RAX : RDX;
+        };
+        const auto operandRegister = [&](int placeholderIndex) -> std::uint8_t {
+            if (placeholderIndex >= 0 &&
+                static_cast<std::size_t>(placeholderIndex) < outputs.size()) {
+                return outputRegister(static_cast<std::size_t>(placeholderIndex));
+            }
+            const std::size_t inputIndex =
+                static_cast<std::size_t>(placeholderIndex >= 0
+                    ? placeholderIndex - static_cast<int>(outputs.size())
+                    : 0);
+            if (inputIndex >= inputs.size()) {
+                throw std::runtime_error(
+                    "native backend: inline assembly operand placeholder is out of range");
+            }
+            return inlineAsmRegisterForIndex(inputIndex);
+        };
+
+        if (instructionName == "nop") {
+            emit8(0x90);
+        } else if (instructionName == "mov" && operandStrings.size() == 2) {
+            const int destination = placeholder(operandStrings[0]);
+            const int source = placeholder(operandStrings[1]);
+            if (destination < 0 || source < 0) {
+                throw std::runtime_error(
+                    "native backend: mov requires %N operand placeholders");
+            }
+            movReg(operandRegister(destination), operandRegister(source));
+        } else if (instructionName == "lea" && operandStrings.size() == 2) {
+            const int destination = placeholder(operandStrings[0]);
+            const int source = placeholder(operandStrings[1]);
+            if (destination < 0 || source < 0) {
+                throw std::runtime_error(
+                    "native backend: lea requires %N operand placeholders");
+            }
+            movReg(operandRegister(destination), operandRegister(source));
+        } else if ((instructionName == "add" ||
+                    instructionName == "sub" ||
+                    instructionName == "and" ||
+                    instructionName == "or" ||
+                    instructionName == "xor" ||
+                    instructionName == "cmp" ||
+                    instructionName == "test") &&
+                   operandStrings.size() == 2) {
+            const int destination = placeholder(operandStrings[0]);
+            const int source = placeholder(operandStrings[1]);
+            if (destination < 0 || source < 0) {
+                throw std::runtime_error(
+                    "native backend: " + instructionName +
+                    " requires %N operand placeholders");
+            }
+            const std::uint8_t destinationReg = operandRegister(destination);
+            const std::uint8_t sourceReg = operandRegister(source);
+            if (instructionName == "add") {
+                movReg(R12, sourceReg);
+                movReg(RAX, destinationReg);
+                rex(true, RAX, R12);
+                emit8(0x03);
+                modrm(3, RAX, R12);
+                if (destinationReg == RDX) movReg(RDX, RAX);
+            } else if (instructionName == "sub") {
+                movReg(R12, sourceReg);
+                movReg(RAX, destinationReg);
+                rex(true, RAX, R12);
+                emit8(0x2B);
+                modrm(3, RAX, R12);
+                if (destinationReg == RDX) movReg(RDX, RAX);
+            } else if (instructionName == "and") {
+                movReg(R12, sourceReg);
+                movReg(RAX, destinationReg);
+                rex(true, RAX, R12);
+                emit8(0x23);
+                modrm(3, RAX, R12);
+                if (destinationReg == RDX) movReg(RDX, RAX);
+            } else if (instructionName == "or") {
+                movReg(R12, sourceReg);
+                movReg(RAX, destinationReg);
+                rex(true, RAX, R12);
+                emit8(0x0B);
+                modrm(3, RAX, R12);
+                if (destinationReg == RDX) movReg(RDX, RAX);
+            } else if (instructionName == "xor") {
+                movReg(R12, sourceReg);
+                movReg(RAX, destinationReg);
+                rex(true, RAX, R12);
+                emit8(0x33);
+                modrm(3, RAX, R12);
+                if (destinationReg == RDX) movReg(RDX, RAX);
+            }
+            if (instructionName == "cmp") cmp(destinationReg, sourceReg);
+            if (instructionName == "test") binary(0x85, destinationReg, sourceReg);
+        } else if (instructionName == "inc" || instructionName == "dec" ||
+                   instructionName == "neg" || instructionName == "not") {
+            if (operandStrings.size() != 1) {
+                throw std::runtime_error(
+                    "native backend: " + instructionName +
+                    " requires one operand");
+            }
+            const int destination = placeholder(operandStrings[0]);
+            if (destination < 0) {
+                throw std::runtime_error(
+                    "native backend: " + instructionName +
+                    " requires a %N operand placeholder");
+            }
+            const std::uint8_t reg = operandRegister(destination);
+            if (instructionName == "inc") {
+                rex(true, 0, reg);
+                emit8(0xFF);
+                modrm(3, 0, reg);
+            } else if (instructionName == "dec") {
+                rex(true, 0, reg);
+                emit8(0xFF);
+                modrm(3, 1, reg);
+            } else if (instructionName == "neg") {
+                rex(true, 0, reg);
+                emit8(0xF7);
+                modrm(3, 3, reg);
+            } else {
+                rex(true, 0, reg);
+                emit8(0xF7);
+                modrm(3, 2, reg);
+            }
+        } else if (instructionName == "imul" && operandStrings.size() == 2) {
+            const int destination = placeholder(operandStrings[0]);
+            const int source = placeholder(operandStrings[1]);
+            if (destination < 0 || source < 0) {
+                throw std::runtime_error(
+                    "native backend: imul requires %N operand placeholders");
+            }
+            imul(operandRegister(destination), operandRegister(source));
+        } else {
+            throw std::runtime_error(
+                "native backend: unsupported inline assembly instruction '" +
+                instructionName + "'");
+        }
+
+        for (std::size_t i = 0; i < outputs.size(); ++i) {
+            std::uint8_t resultRegister = i == 0 ? RAX : RDX;
+            loadValue(*outputs[i], R11);
+            rex(true, resultRegister, R11);
+            emit8(0x89);
+            modrm(0, resultRegister, R11);
+        }
+
+        popInlineAsmRegister(R12);
+        popInlineAsmRegister(R11);
+        for (auto clobber = clobbers.rbegin();
+             clobber != clobbers.rend(); ++clobber) {
+            popInlineAsmRegister(*clobber);
+        }
+        (void)memoryClobber;
+    }
+
     void emitCallInstruction(
         const Instruction& instruction,
         const std::string& functionName
     ) {
         requireOperands(instruction, 1);
+        if (instruction.opcode() == Opcode::Call &&
+            instruction.operands[0].name == "__zp_asm") {
+            emitInlineAsm(instruction);
+            return;
+        }
+        if (instruction.opcode() == Opcode::Call &&
+            instruction.operands[0].name.starts_with("__zplus_binding$")) {
+            const Type& targetType = instruction.operands[0].type;
+            if (targetType.kind != TypeKind::Function) {
+                throw std::runtime_error(
+                    "native backend: indirect call target is not a function pointer");
+            }
+            if (targetType.isClosureFunction) {
+                if (!windowsAbi_) {
+                    throw std::runtime_error(
+                        "native backend: closure function values are not implemented");
+                }
+                emitWindowsFunctionValueCall(instruction, functionName);
+                return;
+            }
+            loadValue(instruction.operands[0], RAX);
+            testRax();
+            movReg(R11, RAX);
+            const std::string nullLabel =
+                "__null_function_pointer_" + std::to_string(uniqueLabel_++);
+            const std::string doneLabel =
+                "__function_pointer_done_" + std::to_string(uniqueLabel_++);
+            emitJump(0x84, nullLabel);
+            Function target;
+            target.name = "__function_pointer";
+            target.returnType = targetType.returnType
+                ? *targetType.returnType
+                : Type::voidType();
+            for (std::size_t index = 0;
+                 index < targetType.parameters.size(); ++index) {
+                target.parameters.emplace_back(
+                    "__arg" + std::to_string(index),
+                    targetType.parameters[index]);
+            }
+            emitNativeFunctionArguments(instruction, target);
+            emit8(0x41); emit8(0xFF); emit8(0xD3);
+            if (isType(target.returnType, TypeKind::Number)) {
+                storeNumericCallResult(instruction);
+            } else {
+                storeResult(instruction);
+            }
+            emitJump(0xFF, doneLabel);
+            localLabels_[nullLabel] = code_.size();
+            if (freestanding_) {
+                emit8(0x0F);
+                emit8(0x0B);
+            } else {
+                movImm(windowsAbi_ ? RCX : RDI, 0);
+                emitImportCall(
+                    runtimeSymbol(RuntimeAbiKind::InvalidFunctionCall, windowsAbi_),
+                    windowsAbi_ ? "zgraphics_runtime.dll"
+                                : "libzplus_input_runtime.so");
+                emitExceptionDispatch(functionName);
+                movImm(RAX, 0);
+                storeResult(instruction);
+            }
+            localLabels_[doneLabel] = code_.size();
+            return;
+        }
+        if (instruction.opcode() == Opcode::CallIndirect) {
+            const Type& targetType = instruction.operands[0].type;
+            if (targetType.kind != TypeKind::Function) {
+                throw std::runtime_error(
+                    "native backend: indirect call target is not a function pointer");
+            }
+            loadValue(instruction.operands[0], RAX);
+            testRax();
+            movReg(R11, RAX);
+            const std::string nullLabel =
+                "__null_function_pointer_" + std::to_string(uniqueLabel_++);
+            const std::string doneLabel =
+                "__function_pointer_done_" + std::to_string(uniqueLabel_++);
+            emitJump(0x84, nullLabel);
+
+            Function target;
+            target.name = "__function_pointer";
+            target.returnType = targetType.returnType
+                ? *targetType.returnType
+                : Type::voidType();
+            for (std::size_t index = 0;
+                 index < targetType.parameters.size(); ++index) {
+                target.parameters.emplace_back(
+                    "__arg" + std::to_string(index),
+                    targetType.parameters[index]);
+            }
+            emitNativeFunctionArguments(instruction, target);
+            emit8(0x41);
+            emit8(0xFF);
+            emit8(0xD3);
+            if (isType(target.returnType, TypeKind::Number)) {
+                storeNumericCallResult(instruction);
+            } else {
+                storeResult(instruction);
+            }
+            emitJump(0xFF, doneLabel);
+
+            localLabels_[nullLabel] = code_.size();
+            if (freestanding_) {
+                emit8(0x0F);
+                emit8(0x0B);
+            } else {
+                movImm(windowsAbi_ ? RCX : RDI, 0);
+                emitImportCall(
+                    runtimeSymbol(RuntimeAbiKind::InvalidFunctionCall, windowsAbi_),
+                    windowsAbi_ ? "zgraphics_runtime.dll"
+                                : "libzplus_input_runtime.so");
+                emitExceptionDispatch(functionName);
+                movImm(RAX, 0);
+                storeResult(instruction);
+            }
+            if (windowsAbi_) {
+                emitWindowsFunctionValueCall(instruction, functionName);
+                emitJump(0xFF, doneLabel);
+            }
+            localLabels_[doneLabel] = code_.size();
+            return;
+        }
         const std::string& callee = instruction.operands[0].name;
+        if (emitFreestandingIntrinsic(instruction, callee)) {
+            return;
+        }
+        if (callee == "__zp_raw_alloc" || callee == "__zp_raw_free" ||
+            callee == "__zp_raw_realloc" ||
+            callee == "__zp_raw_aligned_alloc") {
+            const std::size_t count = instruction.operands.size() - 1;
+            const std::size_t expected =
+                callee == "__zp_raw_alloc" || callee == "__zp_raw_free" ? 1 : 2;
+            if (count != expected) {
+                throw std::runtime_error(
+                    "native backend: invalid argument count for " + callee);
+            }
+            const std::uint8_t firstArgument = windowsAbi_ ? RCX : RDI;
+            const std::uint8_t secondArgument = windowsAbi_ ? RDX : RSI;
+            loadValue(instruction.operands[1], firstArgument);
+            if (count == 2) loadValue(instruction.operands[2], secondArgument);
+            RuntimeAbiKind kind = RuntimeAbiKind::RawAllocate;
+            if (callee == "__zp_raw_free") kind = RuntimeAbiKind::RawFree;
+            else if (callee == "__zp_raw_realloc") kind = RuntimeAbiKind::RawReallocate;
+            else if (callee == "__zp_raw_aligned_alloc") {
+                kind = RuntimeAbiKind::RawAlignedAllocate;
+            }
+            emitImportCall(runtimeSymbol(kind, windowsAbi_), windowsAbi_
+                ? "zgraphics_runtime.dll" : "libzplus_input_runtime.so");
+            if (windowsAbi_) usesZGraphicsRuntime_ = true;
+            else usesInputRuntime_ = true;
+            if (callee != "__zp_raw_free") storeResult(instruction);
+            emitExceptionDispatch(functionName);
+            return;
+        }
         if (callee == "string" && !module_.findFunction(callee)) {
             if (instruction.operands.size() != 2 ||
                 !isStringValue(instruction.operands[1])) {
@@ -1121,18 +2231,50 @@ private:
         const bool inputBuiltin =
             callee == "read" || callee == "read_number" ||
             callee == "read_integer" || callee == "read_boolean";
+        const bool stringRead = callee == "read" &&
+            instruction.resultType.kind ==
+                zplus::semantic::TypeKind::String;
         if (inputBuiltin) {
             if (instruction.operands.size() > 2) {
                 throw std::runtime_error(
                     "native backend: " + callee +
                     " expects at most one prompt argument");
             }
-            std::string symbol =
-                callee == "read"
-                    ? (windowsAbi_ ? "zpi_read_transient" : "zpi_read_managed") :
-                callee == "read_number" ? "zpi_read_number" :
-                callee == "read_integer" ? "zpi_read_integer" :
-                "zpi_read_boolean";
+            std::string symbol;
+            if (callee == "read") {
+                switch (instruction.resultType.kind) {
+                    case zplus::semantic::TypeKind::String:
+                        symbol = windowsAbi_
+                            ? "zpi_read_transient"
+                            : "zpi_read_managed";
+                        break;
+                    case zplus::semantic::TypeKind::Int:
+                        symbol = "zpi_read_int";
+                        break;
+                    case zplus::semantic::TypeKind::Number:
+                        symbol = "zpi_read_typed_number";
+                        break;
+                    case zplus::semantic::TypeKind::Boolean:
+                        symbol = "zpi_read_typed_boolean";
+                        break;
+                    default:
+                        throw std::runtime_error(
+                            "native backend: read<T> has an unsupported result type");
+                }
+            } else if (callee == "read_number") {
+                symbol = "zpi_read_number";
+            } else if (callee == "read_integer") {
+                symbol = "zpi_read_integer";
+            } else {
+                symbol = "zpi_read_boolean";
+            }
+            const std::uint8_t contextArgument = windowsAbi_ ? RCX : RDI;
+            leaRip(contextArgument, addString(
+                nativeRuntimeContext(instruction.location, functionName,
+                                     module_)));
+            emitImportCall("zpi_set_runtime_context",
+                windowsAbi_ ? "zplus_input_runtime.dll"
+                            : "libzplus_input_runtime.so");
             if (instruction.operands.size() == 2) {
                 if (!isStringValue(instruction.operands[1])) {
                     throw std::runtime_error(
@@ -1151,7 +2293,7 @@ private:
             emitImportCall(symbol, windowsAbi_
                 ? "zplus_input_runtime.dll"
                 : "libzplus_input_runtime.so");
-            if (callee == "read" && windowsAbi_) {
+            if (stringRead && windowsAbi_) {
                 const std::string copyLabel =
                     "__read_copy_managed_" + std::to_string(uniqueLabel_++);
                 const std::string doneLabel =
@@ -1792,9 +2934,18 @@ private:
         emit32(displacement);
     }
 
-    std::uint8_t comparisonCondition(Opcode opcode) const {
+    std::uint8_t comparisonCondition(
+        Opcode opcode,
+        bool unsignedComparison = false
+    ) const {
         if (opcode == Opcode::CmpEq) return 0x94;
         if (opcode == Opcode::CmpNe) return 0x95;
+        if (unsignedComparison) {
+            if (opcode == Opcode::CmpLt) return 0x92;
+            if (opcode == Opcode::CmpLe) return 0x96;
+            if (opcode == Opcode::CmpGt) return 0x97;
+            if (opcode == Opcode::CmpGe) return 0x93;
+        }
         if (opcode == Opcode::CmpLt) return 0x9C;
         if (opcode == Opcode::CmpLe) return 0x9E;
         if (opcode == Opcode::CmpGt) return 0x9F;
@@ -2016,6 +3167,164 @@ private:
             emitExceptionDispatch(functionName);
             return;
         }
+        if (op == Opcode::ConvertInt) {
+            requireOperands(instruction, 1);
+            const Value& sourceValue = instruction.operands[0];
+            const TypeKind sourceType = isInteger(sourceValue)
+                ? integerType(sourceValue)
+                : sourceValue.type.kind == TypeKind::Unknown &&
+                        inferredType(sourceValue) == "number"
+                    ? TypeKind::Number
+                    : sourceValue.type.kind;
+            const TypeKind targetType = instruction.resultType.kind;
+            if (targetType == TypeKind::Number) {
+                loadXmmValue(sourceValue, 0);
+                storeXmmResult(instruction, 0);
+                return;
+            }
+            if (!zplus::semantic::isIntegerType(targetType)) {
+                throw std::runtime_error(
+                    "native backend: invalid numeric conversion result type");
+            }
+
+            const std::string invalidLabel =
+                "__integer_conversion_invalid_" +
+                std::to_string(uniqueLabel_++);
+            const std::string doneLabel =
+                "__integer_conversion_done_" +
+                std::to_string(uniqueLabel_++);
+            std::string negativeUnsignedLabel;
+            std::string nonFiniteLabel;
+            if (sourceType == TypeKind::Number) {
+                const std::uint8_t source = loadXmmOperand(sourceValue, 0);
+                nonFiniteLabel =
+                    "__integer_conversion_non_finite_" +
+                    std::to_string(uniqueLabel_++);
+                const unsigned width =
+                    zplus::semantic::integerWidthBits(targetType);
+                const bool signedTarget =
+                    zplus::semantic::isSignedIntegerType(targetType);
+                const double upper =
+                    std::ldexp(1.0, signedTarget ? width - 1 : width);
+                const double lower =
+                    signedTarget && width < 64 ? -upper - 1.0
+                                               : signedTarget ? -upper : 0.0;
+                const auto compareImmediate =
+                    [this, source](double value) {
+                        movImm(RAX, std::bit_cast<std::uint64_t>(value));
+                        xmmMoveFromGpr(1, RAX);
+                        xmmCompare(source, 1);
+                    };
+                xmmCompare(source, source);
+                emitJump(0x8A, nonFiniteLabel);
+                compareImmediate(std::numeric_limits<double>::max());
+                emitJump(0x87, nonFiniteLabel);
+                compareImmediate(-std::numeric_limits<double>::max());
+                emitJump(0x82, nonFiniteLabel);
+                compareImmediate(upper);
+                emitJump(0x8A, invalidLabel);
+                emitJump(0x83, invalidLabel);
+                compareImmediate(lower);
+                if (!signedTarget) {
+                    negativeUnsignedLabel =
+                        "__integer_conversion_negative_unsigned_" +
+                        std::to_string(uniqueLabel_++);
+                    emitJump(0x82, negativeUnsignedLabel);
+                } else {
+                    emitJump(width < 64 ? 0x86 : 0x82, invalidLabel);
+                }
+
+                if (targetType == TypeKind::U64) {
+                    const std::string lowLabel =
+                        "__integer_conversion_u64_low_" +
+                        std::to_string(uniqueLabel_++);
+                    const std::string convertedLabel =
+                        "__integer_conversion_u64_done_" +
+                        std::to_string(uniqueLabel_++);
+                    compareImmediate(9223372036854775808.0);
+                    emitJump(0x82, lowLabel);
+                    compareImmediate(9223372036854775808.0);
+                    xmmBinary(0x5C, source, 1);
+                    convertXmmToSignedInteger(RAX, source);
+                    movImm(R10, std::uint64_t{1} << 63);
+                    binary(0x01, RAX, R10);
+                    emitJump(0xFF, convertedLabel);
+                    localLabels_[lowLabel] = code_.size();
+                    convertXmmToSignedInteger(RAX, source);
+                    localLabels_[convertedLabel] = code_.size();
+                } else {
+                    convertXmmToSignedInteger(RAX, source);
+                }
+            } else if (zplus::semantic::isIntegerType(sourceType)) {
+                loadValue(sourceValue, RAX);
+                const unsigned sourceWidth =
+                    zplus::semantic::integerWidthBits(sourceType);
+                const unsigned targetWidth =
+                    zplus::semantic::integerWidthBits(targetType);
+                const bool sourceSigned =
+                    zplus::semantic::isSignedIntegerType(sourceType);
+                const bool targetSigned =
+                    zplus::semantic::isSignedIntegerType(targetType);
+                if (targetSigned && sourceSigned &&
+                    targetWidth < sourceWidth) {
+                    const std::int64_t minimum =
+                        -(std::int64_t{1} << (targetWidth - 1));
+                    const std::int64_t maximum =
+                        (std::int64_t{1} << (targetWidth - 1)) - 1;
+                    movImm(R10, static_cast<std::uint64_t>(minimum));
+                    cmp(RAX, R10);
+                    emitJump(0x8C, invalidLabel);
+                    movImm(R10, static_cast<std::uint64_t>(maximum));
+                    cmp(RAX, R10);
+                    emitJump(0x8F, invalidLabel);
+                } else if (!targetSigned && sourceSigned) {
+                    negativeUnsignedLabel =
+                        "__integer_conversion_negative_unsigned_" +
+                        std::to_string(uniqueLabel_++);
+                    testRax();
+                    emitJump(0x88, negativeUnsignedLabel);
+                    if (targetWidth < 64) {
+                        movImm(R10, std::uint64_t{1} << targetWidth);
+                        cmp(RAX, R10);
+                        emitJump(0x83, invalidLabel);
+                    }
+                } else if (targetSigned && !sourceSigned) {
+                    movImm(R10, std::uint64_t{1} << (targetWidth - 1));
+                    cmp(RAX, R10);
+                    emitJump(0x83, invalidLabel);
+                } else if (targetWidth < sourceWidth && targetWidth < 64) {
+                    movImm(R10, std::uint64_t{1} << targetWidth);
+                    cmp(RAX, R10);
+                    emitJump(0x83, invalidLabel);
+                }
+            } else {
+                throw std::runtime_error(
+                    "native backend: numeric conversion requires a numeric source");
+            }
+
+            emitJump(0xFF, doneLabel);
+            if (!nonFiniteLabel.empty()) {
+                localLabels_[nonFiniteLabel] = code_.size();
+                emitRuntimeFailure(
+                    "non-finite number cannot be converted to an integer",
+                    instruction.location, functionName);
+            }
+            if (!negativeUnsignedLabel.empty()) {
+                localLabels_[negativeUnsignedLabel] = code_.size();
+                emitRuntimeFailure(
+                    sourceType == TypeKind::Number
+                        ? "negative number cannot be converted to an unsigned integer"
+                        : "negative integer cannot be converted to an unsigned type",
+                    instruction.location, functionName);
+            }
+            localLabels_[invalidLabel] = code_.size();
+            emitRuntimeFailure(
+                "numeric conversion is outside the destination range",
+                instruction.location, functionName);
+            localLabels_[doneLabel] = code_.size();
+            storeResult(instruction);
+            return;
+        }
         if (op == Opcode::DeferPush) {
             if (instruction.operands.empty() || instruction.siteId.empty()) {
                 throw std::runtime_error(
@@ -2157,8 +3466,109 @@ private:
             requireOperands(instruction, 1);
             return;
         }
+        if (op == Opcode::AddressOf) {
+            requireOperands(instruction, 1);
+            if (instruction.operands[0].kind != Value::Kind::Identifier) {
+                throw std::runtime_error(
+                    "native backend: address-of operand must be an identifier");
+            }
+            const std::string& name = instruction.operands[0].name;
+            if (const auto global = globalOffsets_.find(name);
+                global != globalOffsets_.end()) {
+                leaRip(RAX, global->second);
+            } else {
+                allocateSlot(name);
+                leaRbp(RAX, slot(name));
+            }
+            storeResult(instruction);
+            return;
+        }
+        if (op == Opcode::StoreIndirect) {
+            requireOperands(instruction, 2);
+            if (instruction.operands[0].type.kind != TypeKind::Pointer ||
+                !instruction.operands[0].type.elementType) {
+                throw std::runtime_error(
+                    "native backend: indirect store requires a typed pointer");
+            }
+            const TypeKind valueType =
+                instruction.operands[0].type.elementType->kind;
+            loadValue(instruction.operands[0], R10);
+            if (valueType == TypeKind::Number) {
+                loadXmmValue(instruction.operands[1], 0);
+                emit8(0xF2);
+                rex(false, 0, R10);
+                emit8(0x0F);
+                emit8(0x11);
+                modrm(0, 0, R10);
+                return;
+            }
+            loadValue(instruction.operands[1], RAX);
+            const unsigned width =
+                zplus::semantic::isIntegerType(valueType)
+                    ? zplus::semantic::integerWidthBits(valueType)
+                    : 64;
+            if (width == 8) {
+                rex(false, RAX, R10);
+                emit8(0x88);
+            } else {
+                if (width == 16) emit8(0x66);
+                rex(width == 64, RAX, R10);
+                emit8(0x89);
+            }
+            modrm(0, RAX, R10);
+            return;
+        }
+        if (op == Opcode::PointerCast) {
+            requireOperands(instruction, 1);
+            loadValue(instruction.operands[0], RAX);
+            storeResult(instruction);
+            return;
+        }
         if (op == Opcode::Move || op == Opcode::Load) {
             requireOperands(instruction, 1);
+            if (op == Opcode::Load &&
+                instruction.operands[0].type.kind == TypeKind::Pointer &&
+                instruction.operands[0].type.elementType) {
+                loadValue(instruction.operands[0], RAX);
+                const TypeKind valueType =
+                    instruction.operands[0].type.elementType->kind;
+                if (valueType == TypeKind::Number) {
+                    emit8(0xF2);
+                    emit8(0x0F);
+                    emit8(0x10);
+                    modrm(0, 0, RAX);
+                    storeXmmResult(instruction, 0);
+                    return;
+                }
+                const unsigned width =
+                    zplus::semantic::isIntegerType(valueType)
+                        ? zplus::semantic::integerWidthBits(valueType)
+                        : valueType == TypeKind::Boolean ? 8 : 64;
+                if (width == 8 || width == 16) {
+                    rex(true, RAX, RAX);
+                    emit8(0x0F);
+                    const bool signExtend =
+                        zplus::semantic::isSignedIntegerType(valueType);
+                    emit8(width == 8
+                        ? (signExtend ? 0xBE : 0xB6)
+                        : (signExtend ? 0xBF : 0xB7));
+                    modrm(0, RAX, RAX);
+                } else if (width == 32 &&
+                           zplus::semantic::isSignedIntegerType(valueType)) {
+                    rex(true, RAX, RAX);
+                    emit8(0x63);
+                    modrm(0, RAX, RAX);
+                } else if (width == 32) {
+                    emit8(0x8B);
+                    modrm(0, RAX, RAX);
+                } else {
+                    rex(true, RAX, RAX);
+                    emit8(0x8B);
+                    modrm(0, RAX, RAX);
+                }
+                storeResult(instruction);
+                return;
+            }
             if (isNumeric(instruction.operands[0]) ||
                 (!instruction.result.empty() &&
                  isNumericName(instruction.result))) {
@@ -2205,6 +3615,56 @@ private:
                     "' (" + inferredType(instruction.operands[0]) + ") or '" +
                     instruction.operands[1].name + "' (" +
                     inferredType(instruction.operands[1]) + ")");
+            }
+            const bool leftPointer =
+                instruction.operands[0].type.kind == TypeKind::Pointer;
+            const bool rightPointer =
+                instruction.operands[1].type.kind == TypeKind::Pointer;
+            if ((op == Opcode::Add || op == Opcode::Sub) &&
+                (leftPointer || rightPointer)) {
+                if (leftPointer && rightPointer) {
+                    if (op != Opcode::Sub) {
+                        throw std::runtime_error(
+                            "native backend: adding two pointers is invalid");
+                    }
+                    const std::size_t stride =
+                        pointerElementSize(instruction.operands[0].type);
+                    loadValue(instruction.operands[0], RAX);
+                    loadValue(instruction.operands[1], R10);
+                    binary(0x29, RAX, R10);
+                    if (stride != 1) {
+                        movImm(R10, stride);
+                        emit8(0x48); emit8(0x99);
+                        rex(true, 7, R10);
+                        emit8(0xF7);
+                        modrm(3, 7, R10);
+                    }
+                    storeResult(instruction);
+                    return;
+                }
+                if (op == Opcode::Sub && !leftPointer) {
+                    throw std::runtime_error(
+                        "native backend: integer minus pointer is invalid");
+                }
+                const Value& pointerValue =
+                    leftPointer ? instruction.operands[0]
+                                : instruction.operands[1];
+                const std::size_t stride = pointerElementSize(pointerValue.type);
+                const std::uint8_t baseRegister = leftPointer ? RAX : R10;
+                const std::uint8_t offsetRegister = leftPointer ? R10 : RAX;
+                loadValue(instruction.operands[0], RAX);
+                loadValue(instruction.operands[1], R10);
+                if (stride != 1) {
+                    movImm(R11, stride);
+                    imul(offsetRegister, R11);
+                }
+                if (op == Opcode::Sub) {
+                    binary(0x29, baseRegister, offsetRegister);
+                } else {
+                    binary(0x01, baseRegister, offsetRegister);
+                }
+                storeResult(instruction, baseRegister);
+                return;
             }
             if (op == Opcode::Add &&
                 (isStringValue(instruction.operands[0]) || isStringValue(instruction.operands[1]))) {
@@ -2273,6 +3733,11 @@ private:
                     emitFloatingComparison(instruction, op);
                     return;
                 }
+                if ((leftType == "number" && rightType == "int") ||
+                    (leftType == "int" && rightType == "number")) {
+                    emitFloatingComparison(instruction, op);
+                    return;
+                }
             }
             if ((op == Opcode::BitAnd || op == Opcode::BitOr || op == Opcode::BitXor ||
                  op == Opcode::ShiftLeft || op == Opcode::ShiftRight) &&
@@ -2318,31 +3783,136 @@ private:
                 storeXmmResult(instruction, 0);
                 return;
             }
+            if ((inferredType(instruction.operands[0]) == "number" &&
+                 inferredType(instruction.operands[1]) == "int") ||
+                (inferredType(instruction.operands[0]) == "int" &&
+                 inferredType(instruction.operands[1]) == "number")) {
+                if (op == Opcode::Add || op == Opcode::Sub ||
+                    op == Opcode::Mul || op == Opcode::Div) {
+                    const std::uint8_t opcode =
+                        op == Opcode::Add ? 0x58 : op == Opcode::Sub ? 0x5C :
+                        op == Opcode::Mul ? 0x59 : 0x5E;
+                    loadXmmValue(instruction.operands[0], 0);
+                    loadXmmValue(instruction.operands[1], 1);
+                    xmmBinary(opcode, 0, 1);
+                    storeXmmResult(instruction, 0);
+                    return;
+                }
+                if (op == Opcode::Mod) {
+                    emitFloatingRemainder(instruction, functionName);
+                    return;
+                }
+            }
             if (op == Opcode::Mod && isNumeric(instruction.operands[0]) &&
                 isNumeric(instruction.operands[1])) {
                 emitFloatingRemainder(instruction, functionName);
                 return;
             }
-            loadValue(instruction.operands[0], RAX);
-            loadValue(instruction.operands[1], R10);
+            const TypeKind leftIntegerKind = integerType(instruction.operands[0]);
+            const TypeKind rightIntegerKind = integerType(instruction.operands[1]);
+            if (zplus::semantic::isIntegerType(leftIntegerKind) ||
+                zplus::semantic::isIntegerType(rightIntegerKind)) {
+                TypeKind commonKind = zplus::semantic::isIntegerType(leftIntegerKind)
+                    ? leftIntegerKind
+                    : rightIntegerKind;
+                if (zplus::semantic::isIntegerType(leftIntegerKind) &&
+                    zplus::semantic::isIntegerType(rightIntegerKind)) {
+                    commonKind =
+                        zplus::semantic::commonIntegerType(
+                            Type(leftIntegerKind),
+                            Type(rightIntegerKind)).kind;
+                }
+                loadValueAsInteger(
+                    instruction.operands[0], RAX, commonKind);
+                loadValueAsInteger(
+                    instruction.operands[1], R10, commonKind);
+            } else {
+                loadValue(instruction.operands[0], RAX);
+                loadValue(instruction.operands[1], R10);
+            }
             if (op == Opcode::Add) binary(0x01, RAX, R10);
             else if (op == Opcode::Sub) binary(0x29, RAX, R10);
             else if (op == Opcode::Mul) imul(RAX, R10);
             else if (op == Opcode::Div || op == Opcode::Mod) {
-                emit8(0x48); emit8(0x99);
-                rex(true, 7, R10); emit8(0xF7); modrm(3, 7, R10);
+                const std::string zeroLabel =
+                    "__integer_division_zero_" +
+                    std::to_string(uniqueLabel_++);
+                const std::string validDivisorLabel =
+                    "__integer_division_valid_" +
+                    std::to_string(uniqueLabel_++);
+                testRegister(R10);
+                emitJump(0x84, zeroLabel);
+                emitJump(0xFF, validDivisorLabel);
+                localLabels_[zeroLabel] = code_.size();
+                emitRuntimeFailure("integer division by zero",
+                                   instruction.location, functionName);
+                localLabels_[validDivisorLabel] = code_.size();
+                if (zplus::semantic::isIntegerType(
+                        instruction.resultType.kind) &&
+                    !zplus::semantic::isSignedIntegerType(
+                        instruction.resultType.kind)) {
+                    emit8(0x31); emit8(0xD2);
+                    rex(true, 6, R10);
+                    emit8(0xF7);
+                    modrm(3, 6, R10);
+                } else {
+                    emit8(0x48); emit8(0x99);
+                    rex(true, 7, R10);
+                    emit8(0xF7);
+                    modrm(3, 7, R10);
+                }
                 if (op == Opcode::Mod) movReg(RAX, RDX);
             } else if (op == Opcode::BitAnd || op == Opcode::And) binary(0x21, RAX, R10);
             else if (op == Opcode::BitOr || op == Opcode::Or) binary(0x09, RAX, R10);
             else if (op == Opcode::BitXor) binary(0x31, RAX, R10);
             else if (op == Opcode::ShiftLeft || op == Opcode::ShiftRight) {
+                const bool fixedWidthShift =
+                    zplus::semantic::isIntegerType(
+                        instruction.resultType.kind) &&
+                    instruction.resultType.kind != TypeKind::Int;
+                std::string invalidShiftLabel;
+                std::string validShiftLabel;
+                if (fixedWidthShift) {
+                    invalidShiftLabel = "__fixed_shift_invalid_" +
+                        std::to_string(uniqueLabel_++);
+                    validShiftLabel = "__fixed_shift_valid_" +
+                        std::to_string(uniqueLabel_++);
+                    if (isInteger(instruction.operands[1]) &&
+                        zplus::semantic::isSignedIntegerType(
+                            integerType(instruction.operands[1]))) {
+                        testRegister(R10);
+                        emitJump(0x88, invalidShiftLabel);
+                    }
+                    movImm(R11,
+                        zplus::semantic::integerWidthBits(
+                            instruction.resultType.kind));
+                    cmp(R10, R11);
+                    emitJump(0x83, invalidShiftLabel);
+                }
                 movReg(RCX, R10);
-                rex(true, op == Opcode::ShiftLeft ? 4 : 7, RAX);
+                const std::uint8_t group = op == Opcode::ShiftLeft
+                    ? 4
+                    : isUnsignedInteger(instruction.operands[0]) ? 5 : 7;
+                rex(true, group, RAX);
                 emit8(0xD3);
-                modrm(3, op == Opcode::ShiftLeft ? 4 : 7, RAX);
+                modrm(3, group, RAX);
+                if (fixedWidthShift) {
+                    emitJump(0xFF, validShiftLabel);
+                    localLabels_[invalidShiftLabel] = code_.size();
+                    emitRuntimeFailure(
+                        "fixed-width integer shift count is out of range",
+                        instruction.location, functionName);
+                    localLabels_[validShiftLabel] = code_.size();
+                }
             } else {
                 cmp(RAX, R10);
-                setCondition(comparisonCondition(op));
+                setCondition(comparisonCondition(
+                    op,
+                    instruction.operands[0].type.kind == TypeKind::Pointer ||
+                        instruction.operands[1].type.kind == TypeKind::Pointer ||
+                        isUnsignedCommonInteger(
+                            instruction.operands[0],
+                            instruction.operands[1])));
             }
             storeResult(instruction);
             return;
@@ -2354,7 +3924,7 @@ private:
                     "native backend: operations on unknown values are unsupported");
             }
             if ((op == Opcode::Pos || op == Opcode::Neg) &&
-                isNumeric(instruction.operands[0])) {
+                instruction.resultType.kind == TypeKind::Number) {
                 const auto allocated =
                     xmmRegisters_.find(instruction.result);
                 const std::uint8_t destination = allocated ==
@@ -2531,20 +4101,18 @@ private:
                 throw std::runtime_error(
                     "native backend: lambda values are not implemented");
             }
-            const std::size_t functionIndex =
-                [&]() -> std::size_t {
-                    for (std::size_t index = 0;
-                         index < module_.functions.size(); ++index) {
-                        if (module_.functions[index].name ==
-                            instruction.operands[0].name) {
-                            return index;
-                        }
-                    }
-                    throw std::runtime_error(
-                        "native backend: unknown function reference '" +
-                        instruction.operands[0].name + "'");
-                }();
-            movImm(RAX, static_cast<std::int64_t>(functionIndex));
+            const std::string& targetName = instruction.operands[0].name;
+            if (!module_.findFunction(targetName) && allowExternalFunctions_) {
+                // External address fixups are represented in object mode.
+            } else if (!module_.findFunction(targetName)) {
+                throw std::runtime_error(
+                    "native backend: unknown function reference '" + targetName + "'");
+            }
+            X64Encoder encoder(code_);
+            const std::size_t displacementOffset =
+                encoder.emitLeaRipRaxPlaceholder();
+            addressFixups_.push_back(
+                {displacementOffset, targetName});
             storeResult(instruction);
             return;
         }
@@ -2606,7 +4174,7 @@ private:
             emitExceptionDispatch(functionName);
             return;
         }
-        if (op == Opcode::Call) {
+        if (op == Opcode::Call || op == Opcode::CallIndirect) {
             emitCallInstruction(instruction, functionName);
             emitExceptionDispatch(functionName);
             return;
@@ -2730,15 +4298,37 @@ private:
             } else {
                 loadValue(instruction.operands[0], RAX);
             }
-            if (usesManagedMemory_) {
+            if (usesManagedMemory_ &&
+                !(currentFunction && currentFunction->isInterrupt)) {
                 if (numericReturn) gprMoveFromXmm(RAX, 0);
                 movStore(slot(kManagedReturnValueSlot), RAX);
                 emitManagedFrameExit();
                 movLoad(RAX, slot(kManagedReturnValueSlot));
                 if (numericReturn) xmmMoveFromGpr(0, RAX);
             }
-            emit8(0xC9);
-            emit8(0xC3);
+            if (currentFunction && currentFunction->isInterrupt) {
+                movLoad(R11, slot(kInterruptSavedStackSlot));
+                movLoad(R10, slot(kInterruptFxSaveSlot));
+                emit8(0x49); emit8(0x0F); emit8(0xAE);
+                modrm(0, 1, R10); // fxrstor64 [r10]
+                movReg(RSP, R11);
+                constexpr std::array<std::uint8_t, 15> savedRegisters{
+                    RAX, RCX, RDX, RBX, RBP, RSI, RDI,
+                    R8, R9, R10, R11, R12, R13, R14, R15};
+                for (auto index = savedRegisters.rbegin();
+                     index != savedRegisters.rend(); ++index) {
+                    const std::uint8_t reg = *index;
+                    if (reg >= R8) emit8(0x41);
+                    emit8(static_cast<std::uint8_t>(0x58 + (reg & 7)));
+                }
+                if (currentFunction->parameters.size() == 1) {
+                    emit8(0x48); emit8(0x83); emit8(0xC4); emit8(8);
+                }
+                emit8(0x48); emit8(0xCF); // iretq
+            } else {
+                emit8(0xC9);
+                emit8(0xC3);
+            }
             return;
         }
         throw std::runtime_error("native backend: unsupported IR opcode '" +
@@ -2766,6 +4356,27 @@ private:
         errorBindings_.clear();
         dynamicValues_.clear();
         stackSize_ = 0;
+        if (windowsAbi_) {
+            bool functionHasIndirectCall = false;
+            for (const BasicBlock& block : function.blocks) {
+                for (const Instruction& instruction : block.instructions) {
+                    if (instruction.opcode() == Opcode::CallIndirect ||
+                        (instruction.opcode() == Opcode::Call &&
+                         !instruction.operands.empty() &&
+                         instruction.operands.front().name.starts_with(
+                             "__zplus_binding$"))) {
+                        functionHasIndirectCall = true;
+                        break;
+                    }
+                }
+            }
+            if (functionHasIndirectCall) {
+                allocateSlot(kFunctionValueSlot);
+                allocateSlot(kFunctionIndexSlot);
+                valueTypes_[kFunctionValueSlot] = "function";
+                valueTypes_[kFunctionIndexSlot] = "unknown";
+            }
+        }
         std::size_t outgoingStackSize = windowsAbi_ ? 48 : 0;
         for (const auto& parameter : function.parameters) {
             allocateSlot(parameter.name);
@@ -3248,6 +4859,17 @@ private:
             prepareFunction(function);
             for (const auto& block : function.blocks) {
                 for (const auto& instruction : block.instructions) {
+                    if (instruction.opcode() == Opcode::StructNew ||
+                        instruction.opcode() == Opcode::Member ||
+                        instruction.opcode() == Opcode::MemberStore ||
+                        instruction.opcode() == Opcode::Is) {
+                        usesManagedMemory_ = true;
+                        if (windowsAbi_) {
+                            usesZGraphicsRuntime_ = true;
+                        } else {
+                            usesInputRuntime_ = true;
+                        }
+                    }
                     if (instruction.opcode() == Opcode::Array ||
                         instruction.opcode() == Opcode::Index ||
                         instruction.opcode() == Opcode::IndexStore) {
@@ -3277,7 +4899,9 @@ private:
                             std::any_of(
                                 instruction.operands.begin() + 1,
                                 instruction.operands.end(),
-                                [this](const Value& value) { return isNumeric(value); })) {
+                                [this](const Value& value) {
+                                    return isNumeric(value) || isInteger(value);
+                                })) {
                             usesManagedMemory_ = true;
                             if (windowsAbi_) {
                                 usesZGraphicsRuntime_ = true;
@@ -3306,7 +4930,9 @@ private:
                             callee == "read_integer" || callee == "read_boolean") {
                             usesInputRuntime_ = true;
                         }
-                        if (callee == "read") {
+                        if (callee == "read" &&
+                            instruction.resultType.kind ==
+                                zplus::semantic::TypeKind::String) {
                             usesManagedMemory_ = true;
                             if (windowsAbi_) usesZGraphicsRuntime_ = true;
                         }
@@ -3623,15 +5249,21 @@ private:
         };
 
         std::unordered_set<std::string> candidates;
+        std::unordered_set<std::string> addressTaken;
         for (const BasicBlock& block : function.blocks) {
             for (const Instruction& instruction : block.instructions) {
+                if (instruction.opcode() == Opcode::AddressOf &&
+                    !instruction.operands.empty()) {
+                    addressTaken.insert(instruction.operands.front().name);
+                }
                 if (instruction.opcode() != Opcode::Alloc ||
                     instruction.operands.empty()) {
                     continue;
                 }
                 const Value& name = instruction.operands.front();
                 if (isNumericName(name.name) &&
-                    !globalOffsets_.contains(name.name)) {
+                    !globalOffsets_.contains(name.name) &&
+                    !addressTaken.contains(name.name)) {
                     candidates.insert(name.name);
                 }
             }
@@ -3838,6 +5470,103 @@ private:
         if (function.name.empty() || function.blocks.empty()) {
             throw std::runtime_error("native backend: function has no name or entry block");
         }
+        if (function.isInterrupt) {
+            if (!freestanding_) {
+                throw std::runtime_error(
+                    "native backend: interrupt handlers require the "
+                    "x86_64-freestanding target");
+            }
+            if (!isType(function.returnType, TypeKind::Void) ||
+                function.parameters.size() > 1 ||
+                (!function.parameters.empty() &&
+                 !isType(function.parameters.front().type, TypeKind::U64))) {
+                throw std::runtime_error(
+                    "native backend: interrupt handler must return void and "
+                    "take zero parameters or one u64 error code");
+            }
+            if (function.interruptVector) {
+                if (*function.interruptVector > 255) {
+                    throw std::runtime_error(
+                        "native backend: interrupt vector must be in the range 0 through 255");
+                }
+                const std::uint16_t vector = *function.interruptVector;
+                const bool vectorHasErrorCode = vector == 8 || vector == 10 ||
+                    vector == 11 || vector == 12 || vector == 13 || vector == 14 ||
+                    vector == 17 || vector == 21 || vector == 29 || vector == 30;
+                if (vectorHasErrorCode != (function.parameters.size() == 1)) {
+                    throw std::runtime_error(
+                        "native backend: interrupt vector and hardware error-code parameter do not match");
+                }
+            } else if (function.parameters.size() == 1) {
+                throw std::runtime_error(
+                    "native backend: interrupt error-code parameter requires an explicit vector");
+            }
+            const auto interruptSafeCall = [](const Instruction& instruction) {
+                if (instruction.opcode() != Opcode::Call ||
+                    instruction.operands.empty()) {
+                    return true;
+                }
+                const std::string& name = instruction.operands.front().name;
+                return name == "__zp_halt" || name == "__zp_cli" ||
+                    name == "__zp_sti" || name == "__zp_mfence" ||
+                    name == "__zp_lfence" || name == "__zp_sfence" ||
+                    name == "__zp_rdtsc" || name == "__zp_invlpg" ||
+                    name == "__zp_ptr_to_usize" ||
+                    name == "__zp_ptr_from_usize" ||
+                    name.starts_with("__zp_atomic_") ||
+                    name.starts_with("__zp_volatile_") ||
+                    name.starts_with("__zp_mem") ||
+                    name.starts_with("__zp_port_");
+            };
+            const auto managedValueType = [this](const Type& type) {
+                if (type.kind == TypeKind::Pointer) {
+                    return type.elementType &&
+                        type.elementType->kind == TypeKind::Custom &&
+                        module_.findStructType(type.elementType->name) &&
+                        !module_.findStructType(type.elementType->name)->nativeLayout;
+                }
+                if (type.kind == TypeKind::String ||
+                    type.kind == TypeKind::Array ||
+                    type.kind == TypeKind::Function) {
+                    return true;
+                }
+                return type.kind == TypeKind::Custom &&
+                    module_.findStructType(type.name) != nullptr;
+            };
+            for (const BasicBlock& block : function.blocks) {
+                for (const Instruction& instruction : block.instructions) {
+                    const Opcode opcode = instruction.opcode();
+                    // Alloc represents a compiler-managed local slot in IR,
+                    // not a heap allocation. Scalar locals are safe in an
+                    // interrupt handler because they lower to stack storage.
+                    if (opcode == Opcode::Array ||
+                        opcode == Opcode::StructNew ||
+                        opcode == Opcode::ClosureCreate ||
+                        opcode == Opcode::FunctionRef || opcode == Opcode::Throw ||
+                        opcode == Opcode::TryPush || opcode == Opcode::TryPop ||
+                        opcode == Opcode::DeferPush || opcode == Opcode::Index ||
+                        opcode == Opcode::IndexStore || opcode == Opcode::Member ||
+                        opcode == Opcode::MemberPointer ||
+                        opcode == Opcode::MemberStore ||
+                        !interruptSafeCall(instruction) ||
+                        managedValueType(instruction.resultType)) {
+                        throw std::runtime_error(
+                            "native backend: interrupt handlers cannot use "
+                            "managed allocations, exceptions, or hosted runtime calls");
+                    }
+                    const std::size_t firstOperand =
+                        opcode == Opcode::Call ? 1 : 0;
+                    for (std::size_t index = firstOperand;
+                         index < instruction.operands.size(); ++index) {
+                        if (managedValueType(instruction.operands[index].type)) {
+                            throw std::runtime_error(
+                                "native backend: interrupt handlers cannot use "
+                                "managed allocations, exceptions, or hosted runtime calls");
+                        }
+                    }
+                }
+            }
+        }
         if (windowsAbi_ &&
             isType(function.returnType, TypeKind::Function) &&
             std::any_of(
@@ -3854,19 +5583,44 @@ private:
                 "native backend: returning closures from functions is unsupported");
         }
         prepareFunction(function);
+        if (function.isInterrupt) {
+            allocateSlot(kInterruptSavedStackSlot);
+            allocateSlot(kInterruptFxSaveSlot);
+        }
         const zplus::ir::FunctionLiveness rootLiveness =
             zplus::ir::analyzeLiveness(function);
         const std::size_t functionBegin = code_.size();
         functionOffsets_[function.name] = functionBegin;
+        if (function.isInterrupt) {
+            constexpr std::array<std::uint8_t, 15> savedRegisters{
+                RAX, RCX, RDX, RBX, RBP, RSI, RDI,
+                R8, R9, R10, R11, R12, R13, R14, R15};
+            for (const std::uint8_t reg : savedRegisters) {
+                if (reg >= R8) emit8(0x41);
+                emit8(static_cast<std::uint8_t>(0x50 + (reg & 7)));
+            }
+            movReg(R11, RSP);
+            emit8(0x48); emit8(0x83); emit8(0xE4); emit8(0xF0);
+            emit8(0x48); emit8(0x81); emit8(0xEC); emit32(512);
+            emit8(0x48); emit8(0x0F); emit8(0xAE);
+            modrm(0, 0, RSP); // fxsave64 [rsp]
+            emit8(0x24);
+            movReg(R10, RSP);
+            emit8(0x48); emit8(0x83); emit8(0xEC); emit8(8);
+        }
         emit8(0x55);
         emit8(0x48); emit8(0x89); emit8(0xE5);
         if (stackSize_ > 0) {
             emit8(0x48); emit8(0x81); emit8(0xEC); emit32(stackSize_);
         }
-        if (usesManagedMemory_) {
+        if (usesManagedMemory_ && !function.isInterrupt) {
             for (const auto& [_, displacement] : slots_) {
                 movStoreZero(displacement);
             }
+        }
+        if (function.isInterrupt) {
+            movStore(slot(kInterruptSavedStackSlot), R11);
+            movStore(slot(kInterruptFxSaveSlot), R10);
         }
         movStoreZero(slot(kActiveHandlerSlot));
         for (const DeferredSite& site : deferredSites_) {
@@ -3883,6 +5637,11 @@ private:
             systemVLocations =
                 systemVArgumentLocations(floatingPointParameters);
         }
+        if (function.isInterrupt && function.parameters.size() == 1) {
+            movLoad(R10, slot(kInterruptSavedStackSlot));
+            emit8(0x49); emit8(0x8B); modrm(2, RAX, R10); emit32(120);
+            movStore(slot(function.parameters.front().name), RAX);
+        } else if (!function.isInterrupt) {
         for (std::size_t i = 0; i < function.parameters.size(); ++i) {
             const Parameter& parameter = function.parameters[i];
             if (windowsAbi_ && i < 4) {
@@ -3923,8 +5682,14 @@ private:
                              argumentRegisters()[location.registerIndex]);
                 }
             }
+            if (zplus::semantic::isIntegerType(parameter.type.kind)) {
+                movLoad(RAX, slot(parameter.name));
+                normalizeIntegerRegister(parameter.type.kind, RAX);
+                movStore(slot(parameter.name), RAX);
+            }
         }
-        if (usesManagedMemory_) {
+        }
+        if (usesManagedMemory_ && !function.isInterrupt) {
             emitManagedFrameEnter();
         }
 
@@ -3941,7 +5706,7 @@ private:
                  instructionIndex < block.instructions.size();
                  ++instructionIndex) {
                 emitInstruction(block.instructions[instructionIndex], function.name);
-                if (usesManagedMemory_) {
+                if (usesManagedMemory_ && !function.isInterrupt) {
                     const auto& instructionLiveness =
                         rootLiveness.blocks[blockIndex]
                             .instructions[instructionIndex];
@@ -3954,17 +5719,38 @@ private:
             const Instruction* last = block.lastInstruction();
             if (!last || (last->opcode() != Opcode::Branch && last->opcode() != Opcode::ConditionalBranch &&
                           last->opcode() != Opcode::Switch && last->opcode() != Opcode::Ret)) {
-                if (usesManagedMemory_) {
+                if (usesManagedMemory_ && !function.isInterrupt) {
                     emitManagedFrameExit();
                 }
-                if (isType(function.returnType, TypeKind::Number)) {
+                if (function.isInterrupt) {
+                    movLoad(R11, slot(kInterruptSavedStackSlot));
+                    movLoad(R10, slot(kInterruptFxSaveSlot));
+                    emit8(0x49); emit8(0x0F); emit8(0xAE);
+                    modrm(0, 1, R10); // fxrstor64 [r10]
+                    movReg(RSP, R11);
+                    constexpr std::array<std::uint8_t, 15> savedRegisters{
+                        RAX, RCX, RDX, RBX, RBP, RSI, RDI,
+                        R8, R9, R10, R11, R12, R13, R14, R15};
+                    for (auto index = savedRegisters.rbegin();
+                         index != savedRegisters.rend(); ++index) {
+                        const std::uint8_t reg = *index;
+                        if (reg >= R8) emit8(0x41);
+                        emit8(static_cast<std::uint8_t>(0x58 + (reg & 7)));
+                    }
+                    if (function.parameters.size() == 1) {
+                        emit8(0x48); emit8(0x83); emit8(0xC4); emit8(8);
+                    }
+                    emit8(0x48); emit8(0xCF); // iretq
+                } else if (isType(function.returnType, TypeKind::Number)) {
                     movImm(RAX, 0);
                     xmmMoveFromGpr(0, RAX);
+                    emit8(0xC9);
+                    emit8(0xC3);
                 } else {
                     movImm(RAX, 0);
+                    emit8(0xC9);
+                    emit8(0xC3);
                 }
-                emit8(0xC9);
-                emit8(0xC3);
             }
         }
         for (const auto& fixup : branchFixups_) {
@@ -4003,8 +5789,9 @@ private:
         }
         if (!isType(entry->returnType, TypeKind::Void) &&
             !isType(entry->returnType, TypeKind::Number) &&
+            !isType(entry->returnType, TypeKind::Int) &&
             !isType(entry->returnType, TypeKind::Boolean)) {
-            throw std::runtime_error("native entry function must return number, boolean, or void");
+            throw std::runtime_error("native entry function must return int, number, boolean, or void");
         }
         const std::size_t entryStubBegin = code_.size();
         entryOffset_ = entryStubBegin;
@@ -4044,6 +5831,8 @@ private:
             emitCall(entry->name);
             if (isType(entry->returnType, TypeKind::Number)) {
                 convertXmmToSignedInteger(RAX, 0);
+            } else if (isType(entry->returnType, TypeKind::Void)) {
+                movImm(RAX, 0);
             }
             movReg(R10, RAX);
             loadGlobal(kPendingExceptionGlobal, RAX);
@@ -4117,6 +5906,8 @@ private:
             emitCall(entry->name);
             if (isType(entry->returnType, TypeKind::Number)) {
                 convertXmmToSignedInteger(RAX, 0);
+            } else if (isType(entry->returnType, TypeKind::Void)) {
+                movImm(RAX, 0);
             }
             movReg(R10, RAX);
             loadGlobal(kPendingExceptionGlobal, RAX);
@@ -4265,6 +6056,21 @@ private:
             patchRelative(fixup.offset, found->second);
         }
         callFixups_.clear();
+        for (const auto& fixup : addressFixups_) {
+            const auto found = functionOffsets_.find(fixup.target);
+            if (found == functionOffsets_.end()) {
+                if (allowExternalFunctions_) {
+                    image_.addressFixups.push_back(
+                        {fixup.offset, fixup.target});
+                    continue;
+                }
+                throw std::runtime_error(
+                    "native backend: unresolved function address '" +
+                    fixup.target + "'");
+            }
+            patchRelative(fixup.offset, found->second);
+        }
+        addressFixups_.clear();
     }
 
     const Module& module_;
@@ -4291,6 +6097,7 @@ private:
     std::unordered_set<std::string> errorBindings_;
     std::vector<BranchFixup> branchFixups_;
     std::vector<CallFixup> callFixups_;
+    std::vector<AddressFixup> addressFixups_;
     std::vector<NativeImage::RelativeFixup> dataFixups_;
     std::vector<NativeImage::ImportFixup> importFixups_;
     std::int32_t stackSize_ = 0;
@@ -4302,6 +6109,7 @@ private:
     bool usesInputRuntime_ = false;
     bool allowExternalFunctions_ = false;
     bool objectMode_ = false;
+    bool freestanding_ = false;
 };
 
 } // namespace
@@ -4310,7 +6118,8 @@ NativeImage generateX64(
     const zplus::ir::Module& module,
     bool windowsAbi,
     bool allowExternalFunctions,
-    bool objectMode
+    bool objectMode,
+    bool freestanding
 ) {
     Module optimizedModule = module;
     zplus::ir::optimizeModule(optimizedModule);
@@ -4350,7 +6159,8 @@ NativeImage generateX64(
         optimizedModule,
         windowsAbi,
         allowExternalFunctions,
-        objectMode).generate();
+        objectMode,
+        freestanding).generate();
 }
 
 } // namespace zplus::backend::native

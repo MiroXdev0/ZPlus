@@ -1,0 +1,6 @@
+use zp.graphics
+
+start {
+    let frame = graphics.framebufferCreate(2, 2, "#000000")
+    graphics.framebufferWriteByte(frame, 16, 0)
+} stop

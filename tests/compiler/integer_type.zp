@@ -1,0 +1,61 @@
+fn add(left: int, right: int): int {
+    return left + right
+} end fn
+
+fn multiply(left: int, right: int = 2): int {
+    return left * right
+} end fn
+
+fn identity<T>(value: T): T {
+    return value
+} end fn
+
+fn main(): int {
+    let positive: int = 42
+    let hexadecimal: int = 0x2a
+    let binary: int = 0b101010
+    let negative: int = -100
+    let zero: int = 0
+    let dividend: int = 10
+    let divisor: int = 3
+    let sum: int = add(5, 7)
+    let difference: int = dividend - divisor
+    let product: int = multiply(6)
+    let quotient: int = dividend / divisor
+    let remainder: int = dividend % divisor
+    let values: int[] = [1, 2, 3]
+    let genericValue: int = identity<int>(sum)
+    let converted: int = int(5.9)
+    let minimum: int = -9223372036854775808
+    let wrapped: int = 9223372036854775807 + 1
+    let negativeRemainder: int = -10 % 3
+    let compound: int = 5
+    compound += 3
+    let mixed: number = dividend + 0.5
+    let mixedComparison: boolean = dividend > 3.5
+
+    say(positive)
+    say(hexadecimal)
+    say(binary)
+    say(negative)
+    say(zero)
+    say(sum)
+    say(difference)
+    say(product)
+    say(quotient)
+    say(remainder)
+    say(values[2])
+    say(genericValue)
+    say(converted)
+    say(minimum)
+    say(wrapped)
+    say(negativeRemainder)
+    say(compound)
+    say(mixed)
+    say(10 / 3)
+    say(-10 / 3)
+    say(-10 % 3)
+    say(positive > negative)
+    say(mixedComparison)
+    return 0
+} end fn

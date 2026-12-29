@@ -152,7 +152,7 @@
         },
         "types": {
             "name": "storage.type.zplus",
-            "match": "\\b(?:number|string|char|character|boolean|bool|void)\\b"
+            "match": "\\b(?:number|int|i8|i16|i32|i64|u8|u16|u32|u64|isize|usize|string|char|character|boolean|bool|void)\\b"
         },
         "operators": {
             "patterns": [

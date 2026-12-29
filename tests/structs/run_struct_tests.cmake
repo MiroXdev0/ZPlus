@@ -8,7 +8,7 @@ file(MAKE_DIRECTORY "${WORK_DIR}")
 function(write_module path contents)
     get_filename_component(directory "${path}" DIRECTORY)
     file(MAKE_DIRECTORY "${directory}")
-    file(WRITE "${path}" "start:\n${contents}\nstop\n")
+    file(WRITE "${path}" "start {\n${contents}\n} stop\n")
 endfunction()
 
 function(check_success name)
@@ -181,19 +181,19 @@ run_parity("basic nested and managed" "10\n6\n20\n99\n10\n7\nfalse\nz\n8\n13\nup
 set(import_dir "${WORK_DIR}/imported visibility")
 file(MAKE_DIRECTORY "${import_dir}")
 write_module("${import_dir}/models.zh" [=[
-pub struct Record:
+pub struct Record {
     value: number
-end
-struct Secret:
+} end struct
+struct Secret {
     value: number
-end
+} end struct
 ]=])
 file(WRITE "${import_dir}/main.zp" [=[
 use models.zh as model
-start:
+start {
     let record: Record = model.Record(42)
     say(record.value)
-stop
+} stop
 ]=])
 check_success("imported visibility")
 run_parity("imported visibility" "42\n")
@@ -317,15 +317,15 @@ check_failure("incompatible struct assignment" "cannot assign 'Label' to 'Point'
 set(private_dir "${WORK_DIR}/private imported struct")
 file(MAKE_DIRECTORY "${private_dir}")
 write_module("${private_dir}/models.zh" [=[
-struct Secret:
+struct Secret {
     value: number
-end
+} end struct
 ]=])
 file(WRITE "${private_dir}/main.zp" [=[
 use models.zh as model
-start:
+start {
     let secret = model.Secret(1)
-stop
+} stop
 ]=])
 check_failure("private imported struct" "struct 'Secret' is private to module 'model'")
 
@@ -334,9 +334,9 @@ file(MAKE_DIRECTORY "${private_annotation_dir}")
 file(COPY_FILE "${private_dir}/models.zh" "${private_annotation_dir}/models.zh")
 file(WRITE "${private_annotation_dir}/main.zp" [=[
 use models.zh as model
-start:
+start {
     let secret: Secret
-stop
+} stop
 ]=])
 check_failure("private imported struct type annotation" "type 'Secret' is private to module 'model'")
 

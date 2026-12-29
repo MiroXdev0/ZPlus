@@ -1,0 +1,5 @@
+start {
+    unsafe {
+        __zp_asm("cpuid")
+    }
+} stop

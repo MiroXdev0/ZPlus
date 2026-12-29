@@ -1,0 +1,6 @@
+fn main(): int {
+    let negative: number = -1.0
+    let converted: u8 = u8(negative)
+    say(converted)
+    return 0
+} end fn

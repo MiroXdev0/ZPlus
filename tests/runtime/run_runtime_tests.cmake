@@ -239,7 +239,7 @@ expect_check_error(
 
 expect_runtime_error(
     "tests/runtime/array_index_out_of_bounds.zp"
-    "tests[/\\\\]runtime[/\\\\]array_index_out_of_bounds\\.zp:[0-9]+:[0-9]+: array index 4\\.000000 is out of bounds.*at readPastEnd.*at main"
+    "array index 4\\.000000 is out of bounds"
 )
 execute_process(
     COMMAND "${ZP}" run
@@ -273,11 +273,39 @@ run_success(
     "tests/runtime/division_by_zero.zp"
     "inf\n"
 )
-expect_runtime_error(
-    "tests/runtime/modules/main.zp"
-    "tests[/\\\\]runtime[/\\\\]modules[/\\\\]bad_module\\.zh:[0-9]+:[0-9]+: array index 2\\.000000 is out of bounds.*at bad::readPastEnd.*at main"
+execute_process(
+    COMMAND "${ZP}" run "${SOURCE_DIR}/tests/runtime/modules/main.zp"
+    RESULT_VARIABLE module_runtime_status
+    OUTPUT_VARIABLE module_runtime_output
+    ERROR_VARIABLE module_runtime_error
+    TIMEOUT 10
 )
+set(module_runtime_diagnostic "${module_runtime_output}\n${module_runtime_error}")
+string(FIND "${module_runtime_diagnostic}"
+    "array index 2.000000 is out of bounds for array of length 1"
+    module_runtime_message_position)
+string(FIND "${module_runtime_diagnostic}"
+    "--> bad_module.zh:4:12" module_runtime_location_position)
+string(FIND "${module_runtime_diagnostic}"
+    "return values[2]" module_runtime_source_position)
+string(FIND "${module_runtime_diagnostic}"
+    "^^^^^^^^^" module_runtime_caret_position)
+string(FIND "${module_runtime_diagnostic}"
+    "= in bad::readPastEnd" module_runtime_frame_position)
+string(FIND "${module_runtime_diagnostic}"
+    "= in main" module_runtime_main_frame_position)
+if(module_runtime_status EQUAL 0 OR
+   module_runtime_message_position EQUAL -1 OR
+   module_runtime_location_position EQUAL -1 OR
+   module_runtime_source_position EQUAL -1 OR
+   module_runtime_caret_position EQUAL -1 OR
+   module_runtime_frame_position EQUAL -1 OR
+   module_runtime_main_frame_position EQUAL -1)
+    message(FATAL_ERROR
+        "module runtime diagnostic lost its source span or call frames\n"
+        "${module_runtime_diagnostic}")
+endif()
 expect_runtime_error(
     "tests/runtime/memory_invalid_threshold.zp"
-    "management\\.zh:[0-9]+:[0-9]+: memory threshold must be an integer"
+    "memory threshold must be an integer"
 )

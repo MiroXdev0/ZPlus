@@ -4,6 +4,9 @@ ZWeb is Z+'s unified web-development standard module. Import it with:
 
 ```zp
 use zp.web as web
+
+fn main(): void {
+}
 ```
 
 The public API follows Z+'s current value model: HTTP requests, responses,

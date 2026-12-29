@@ -1,0 +1,10 @@
+start {
+    unsafe {
+        let value: u32 = __zp_volatile_load_u32(0)
+        __zp_volatile_store_u32(0, value)
+        __zp_port_out_u8(1016, 65)
+        __zp_mfence()
+        __zp_cli()
+        __zp_halt()
+    }
+} stop

@@ -1,3 +1,0 @@
-start {
-    printz("Z+ execution works!")
-} stop

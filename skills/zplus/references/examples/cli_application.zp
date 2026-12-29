@@ -1,0 +1,11 @@
+use zp.args as args
+use zp.string as text
+
+start {
+    if args.count() > 0 {
+        let name: string = text.trim(args.get(0))
+        printz("Hello, ", name, "!\n")
+    } else {
+        printz("Usage: cli_application <name>\n")
+    } end if
+} stop

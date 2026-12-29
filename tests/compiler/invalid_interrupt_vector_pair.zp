@@ -1,0 +1,5 @@
+interrupt(14) fn pageFaultWithoutErrorCode(): void {
+} end fn
+
+start {
+} stop

@@ -1,0 +1,5 @@
+interrupt(256) fn invalidVector(): void {
+} end fn
+
+start {
+} stop

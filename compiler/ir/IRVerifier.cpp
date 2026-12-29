@@ -89,7 +89,8 @@ void verifyShape(
         opcode == Opcode::Param || opcode == Opcode::Move ||
         opcode == Opcode::FunctionRef ||
         opcode == Opcode::Load || opcode == Opcode::Branch ||
-        opcode == Opcode::TryPop || opcode == Opcode::Neg ||
+        opcode == Opcode::PointerCast || opcode == Opcode::TryPop ||
+        opcode == Opcode::Neg ||
         opcode == Opcode::Pos || opcode == Opcode::Not ||
         opcode == Opcode::BitNot || opcode == Opcode::Dec ||
         opcode == Opcode::PreInc || opcode == Opcode::PostInc ||
@@ -98,7 +99,8 @@ void verifyShape(
     } else if (opcode == Opcode::Index || opcode == Opcode::Member ||
                opcode == Opcode::MemberPointer || opcode == Opcode::Is) {
         exact(2);
-    } else if (opcode == Opcode::Store || isCompoundAssignmentOpcode(opcode) ||
+    } else if (opcode == Opcode::Store || opcode == Opcode::StoreIndirect ||
+               isCompoundAssignmentOpcode(opcode) ||
                opcode == Opcode::Add || opcode == Opcode::Sub ||
                opcode == Opcode::Mul || opcode == Opcode::Div ||
                opcode == Opcode::Mod || isComparisonOpcode(opcode) ||
@@ -119,7 +121,8 @@ void verifyShape(
         exact(1);
     } else if (opcode == Opcode::ClosureCreate) {
         atLeast(1);
-    } else if (opcode == Opcode::Call || opcode == Opcode::DeferPush) {
+    } else if (opcode == Opcode::Call || opcode == Opcode::CallIndirect ||
+               opcode == Opcode::DeferPush) {
         atLeast(1);
     } else if (opcode == Opcode::StructNew) {
         atLeast(1);
@@ -166,9 +169,37 @@ void verifyInstructionTypes(
         for (std::size_t index = 0;
              index < count && index < instruction.operands.size();
              ++index) {
-            requireType(instruction.operands[index],
-                        zplus::semantic::TypeKind::Number,
-                        instruction, diagnostics, "operand");
+            const auto kind = instruction.operands[index].type.kind;
+            if (kind != zplus::semantic::TypeKind::Number &&
+                !zplus::semantic::isIntegerType(kind) &&
+                kind != zplus::semantic::TypeKind::Unknown) {
+                report(diagnostics, instruction.location,
+                       "operand of IR opcode '" + opcodeText(instruction) +
+                           "' must be numeric (got '" +
+                           zplus::semantic::typeName(instruction.operands[index].type) + "')");
+            }
+        }
+    };
+    const auto requireNumericOperand = [&](std::size_t index) {
+        if (index >= instruction.operands.size()) return;
+        const auto kind = instruction.operands[index].type.kind;
+        if (kind != zplus::semantic::TypeKind::Number &&
+            !zplus::semantic::isIntegerType(kind) &&
+            kind != zplus::semantic::TypeKind::Unknown) {
+            report(diagnostics, instruction.location,
+                   "operand of IR opcode '" + opcodeText(instruction) +
+                       "' must be numeric");
+        }
+    };
+    const auto requireNumericResult = [&]() {
+        const auto kind = instruction.resultType.kind;
+        if (hasKnownType(instruction.resultType) &&
+            kind != zplus::semantic::TypeKind::Number &&
+            !zplus::semantic::isIntegerType(kind)) {
+            report(diagnostics, instruction.location,
+                   "result of IR opcode '" + opcodeText(instruction) +
+                       "' must have a numeric type (got '" +
+                       zplus::semantic::typeName(instruction.resultType) + "')");
         }
     };
 
@@ -177,11 +208,40 @@ void verifyInstructionTypes(
             instruction.operands.size() >= 2 &&
             instruction.operands[0].type.kind == zplus::semantic::TypeKind::String &&
             instruction.operands[1].type.kind == zplus::semantic::TypeKind::String;
-        requireResult(strings ? zplus::semantic::TypeKind::String
-                              : zplus::semantic::TypeKind::Number);
-        if (!strings) requireNumberOperands(2);
-    } else if (instruction.opcode() == Opcode::Sub ||
-               instruction.opcode() == Opcode::Mul ||
+        const bool pointerArithmetic =
+            instruction.operands.size() >= 2 &&
+            instruction.resultType.kind ==
+                zplus::semantic::TypeKind::Pointer &&
+            ((instruction.operands[0].type.kind ==
+                  zplus::semantic::TypeKind::Pointer &&
+              zplus::semantic::isIntegerType(
+                  instruction.operands[1].type.kind)) ||
+             (instruction.operands[1].type.kind ==
+                  zplus::semantic::TypeKind::Pointer &&
+              zplus::semantic::isIntegerType(
+                  instruction.operands[0].type.kind)));
+        if (strings) requireResult(zplus::semantic::TypeKind::String);
+        else if (!pointerArithmetic) {
+            requireNumericResult();
+            requireNumberOperands(2);
+        }
+    } else if (instruction.opcode() == Opcode::ConvertInt) {
+        requireNumericResult();
+        requireNumericOperand(0);
+    } else if (instruction.opcode() == Opcode::Sub) {
+        const bool pointerArithmetic =
+            instruction.operands.size() >= 2 &&
+            instruction.operands[0].type.kind ==
+                zplus::semantic::TypeKind::Pointer &&
+            (zplus::semantic::isIntegerType(
+                 instruction.operands[1].type.kind) ||
+             instruction.operands[1].type.kind ==
+                 zplus::semantic::TypeKind::Pointer);
+        if (!pointerArithmetic) {
+            requireNumericResult();
+            requireNumberOperands(2);
+        }
+    } else if (instruction.opcode() == Opcode::Mul ||
                instruction.opcode() == Opcode::Div ||
                instruction.opcode() == Opcode::Mod ||
                instruction.opcode() == Opcode::BitAnd ||
@@ -189,7 +249,7 @@ void verifyInstructionTypes(
                instruction.opcode() == Opcode::BitXor ||
                instruction.opcode() == Opcode::ShiftLeft ||
                instruction.opcode() == Opcode::ShiftRight) {
-        requireResult(zplus::semantic::TypeKind::Number);
+        requireNumericResult();
         requireNumberOperands(2);
     } else if (isComparisonOpcode(instruction.opcode()) ||
                instruction.opcode() == Opcode::Is) {
@@ -217,10 +277,20 @@ void verifyInstructionTypes(
                instruction.opcode() == Opcode::PreDec ||
                instruction.opcode() == Opcode::PostDec) {
         if (instruction.opcode() != Opcode::Dec) {
-            requireResult(zplus::semantic::TypeKind::Number);
+            requireNumericResult();
         }
         requireNumberOperands(1);
-    } else if (instruction.opcode() == Opcode::Move || instruction.opcode() == Opcode::Load) {
+    } else if (instruction.opcode() == Opcode::Load) {
+        if (!instruction.operands.empty() &&
+            instruction.operands[0].type.kind == zplus::semantic::TypeKind::Pointer &&
+            instruction.operands[0].type.elementType &&
+            hasKnownType(instruction.resultType) &&
+            !zplus::semantic::typesEqual(
+                instruction.resultType, *instruction.operands[0].type.elementType)) {
+            report(diagnostics, instruction.location,
+                   "pointer dereference result type does not match the pointed-to type");
+        }
+    } else if (instruction.opcode() == Opcode::Move) {
         if (!instruction.operands.empty() &&
             hasKnownType(instruction.resultType) &&
             hasKnownType(instruction.operands[0].type) &&
@@ -230,6 +300,19 @@ void verifyInstructionTypes(
                    "result type does not match the source of IR opcode '" +
                        opcodeText(instruction) + "'");
         }
+    } else if (instruction.opcode() == Opcode::PointerCast &&
+               !instruction.operands.empty()) {
+        const auto sourceKind = instruction.operands[0].type.kind;
+        if ((instruction.resultType.kind !=
+                 zplus::semantic::TypeKind::Pointer &&
+             !zplus::semantic::isIntegerType(
+                 instruction.resultType.kind)) ||
+            (sourceKind != zplus::semantic::TypeKind::Pointer &&
+             !zplus::semantic::isIntegerType(sourceKind))) {
+            report(diagnostics, instruction.location,
+                   "pointer_cast requires a pointer result and pointer or "
+                   "integer source");
+        }
     } else if (instruction.opcode() == Opcode::Store &&
                instruction.operands.size() == 2) {
         if (hasKnownType(instruction.operands[0].type) &&
@@ -238,6 +321,22 @@ void verifyInstructionTypes(
                 instruction.operands[0].type, instruction.operands[1].type)) {
             report(diagnostics, instruction.location,
                    "stored value has an incompatible IR type");
+        }
+    } else if (instruction.opcode() == Opcode::StoreIndirect &&
+               instruction.operands.size() == 2) {
+        const Type& pointerType = instruction.operands[0].type;
+        if (hasKnownType(pointerType) &&
+            (pointerType.kind != zplus::semantic::TypeKind::Pointer ||
+             !pointerType.elementType)) {
+            report(diagnostics, instruction.location,
+                   "indirect store requires a typed pointer");
+        } else if (pointerType.elementType &&
+                   hasKnownType(instruction.operands[1].type) &&
+                   !zplus::semantic::isAssignable(
+                       *pointerType.elementType,
+                       instruction.operands[1].type)) {
+            report(diagnostics, instruction.location,
+                   "indirect store value has an incompatible IR type");
         }
     } else if (instruction.opcode() == Opcode::Array) {
         if (instruction.resultType.kind != zplus::semantic::TypeKind::Unknown &&
@@ -256,9 +355,7 @@ void verifyInstructionTypes(
         }
     } else if (instruction.opcode() == Opcode::Index) {
         if (instruction.operands.size() == 2) {
-            requireType(instruction.operands[1],
-                        zplus::semantic::TypeKind::Number,
-                        instruction, diagnostics, "array index");
+            requireNumericOperand(1);
             const Type& arrayType = instruction.operands[0].type;
             if (hasKnownType(arrayType) &&
                 arrayType.kind != zplus::semantic::TypeKind::Array) {
@@ -274,9 +371,7 @@ void verifyInstructionTypes(
         }
     } else if (instruction.opcode() == Opcode::IndexStore &&
                instruction.operands.size() == 3) {
-        requireType(instruction.operands[1],
-                    zplus::semantic::TypeKind::Number,
-                    instruction, diagnostics, "array index");
+        requireNumericOperand(1);
         const Type& arrayType = instruction.operands[0].type;
         if (hasKnownType(arrayType) &&
             arrayType.kind != zplus::semantic::TypeKind::Array) {
@@ -360,6 +455,10 @@ void verifyCall(
 
     const std::size_t argumentCount = instruction.operands.size() - 1;
     if (target) {
+        if (target->isInterrupt) {
+            report(diagnostics, instruction.location,
+                   "interrupt handlers cannot be called as ordinary functions");
+        }
         if (target->requiredParameterCount > target->parameters.size()) {
             report(diagnostics, target->location,
                    "function '" + target->name +
@@ -423,6 +522,19 @@ void verifyCall(
             actual.kind != zplus::semantic::TypeKind::Unknown) {
             continue;
         }
+        if (builtin->name == "__zp_ptr_to_usize" &&
+            expected.kind == zplus::semantic::TypeKind::Pointer &&
+            actual.kind == zplus::semantic::TypeKind::Pointer) {
+            continue;
+        }
+        if (builtin->name == "__zp_raw_free" &&
+            actual.kind == zplus::semantic::TypeKind::Null) {
+            continue;
+        }
+        if (builtin->name == "__zp_raw_realloc" && index == 0 &&
+            actual.kind == zplus::semantic::TypeKind::Null) {
+            continue;
+        }
         if (actual.kind != zplus::semantic::TypeKind::Unknown &&
             !zplus::semantic::unify(expected, actual, substitutions)) {
             report(diagnostics, instruction.location,
@@ -449,6 +561,7 @@ void verifyCall(
 std::vector<zplus::Diagnostic> verifyModule(const Module& module) {
     std::vector<zplus::Diagnostic> diagnostics;
     std::unordered_set<std::string> functionNames;
+    std::unordered_set<std::uint16_t> interruptVectors;
 
     for (const Instruction& instruction : module.globals) {
         if (instruction.opcode() != Opcode::Import) {
@@ -476,6 +589,45 @@ std::vector<zplus::Diagnostic> verifyModule(const Module& module) {
         if (!function.external && function.blocks.empty()) {
             report(diagnostics, function.location,
                    "function '" + function.name + "' has no basic blocks");
+        }
+        if (function.interruptVector && !function.isInterrupt) {
+            report(diagnostics, function.location,
+                   "interrupt vector metadata is attached to a non-interrupt function");
+        }
+        if (function.isInterrupt) {
+            if (function.returnType.kind != zplus::semantic::TypeKind::Void) {
+                report(diagnostics, function.location,
+                       "interrupt handler must return void");
+            }
+            if (function.parameters.size() > 1 ||
+                (function.parameters.size() == 1 &&
+                 function.parameters.front().type.kind !=
+                     zplus::semantic::TypeKind::U64)) {
+                report(diagnostics, function.location,
+                       "interrupt handler must take no parameters or one u64 error code");
+            }
+        }
+        if (function.interruptVector) {
+            if (*function.interruptVector > 255) {
+                report(diagnostics, function.location,
+                       "interrupt vector must be in the range 0 through 255");
+            }
+            if (!interruptVectors.insert(*function.interruptVector).second) {
+                report(diagnostics, function.location,
+                       "interrupt vector is assigned to more than one function");
+            }
+            const std::uint16_t vector = *function.interruptVector;
+            const bool vectorHasErrorCode = vector == 8 || vector == 10 ||
+                vector == 11 || vector == 12 || vector == 13 || vector == 14 ||
+                vector == 17 || vector == 21 || vector == 29 || vector == 30;
+            if (function.isInterrupt &&
+                vectorHasErrorCode != (function.parameters.size() == 1)) {
+                report(diagnostics, function.location,
+                       "interrupt vector and hardware error-code parameter do not match");
+            }
+        } else if (function.isInterrupt && function.parameters.size() == 1) {
+            report(diagnostics, function.location,
+                   "interrupt error-code parameter requires an explicit vector");
         }
 
         std::unordered_set<std::string> labels;
@@ -570,6 +722,28 @@ std::vector<zplus::Diagnostic> verifyModule(const Module& module) {
 
                 if (instruction.opcode() == Opcode::Call) {
                     verifyCall(module, instruction, diagnostics);
+                } else if (instruction.opcode() == Opcode::CallIndirect) {
+                    if (instruction.operands.empty()) {
+                        report(diagnostics, instruction.location,
+                               "call_indirect requires a target operand");
+                    } else {
+                        const zplus::semantic::Type& targetType =
+                            instruction.operands[0].type;
+                        if (targetType.kind !=
+                            zplus::semantic::TypeKind::Function) {
+                            report(diagnostics, instruction.location,
+                                   "indirect call target must have a function-pointer type");
+                        } else if (targetType.parameters.size() !=
+                                   instruction.operands.size() - 1) {
+                            report(diagnostics, instruction.location,
+                                   "indirect call argument count does not match the function-pointer signature");
+                        } else if (targetType.returnType &&
+                                   !typesEqual(*targetType.returnType,
+                                               instruction.resultType)) {
+                            report(diagnostics, instruction.location,
+                                   "indirect call result type does not match the function-pointer signature");
+                        }
+                    }
                 } else if (instruction.opcode() == Opcode::DeferPush) {
                     Instruction deferredCall{Opcode::Call};
                     deferredCall.operands = instruction.operands;

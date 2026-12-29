@@ -1,0 +1,6 @@
+use "skill-greeting" as greeting
+use "main.zh" as consumer
+
+start {
+    say(greeting.greeting(consumer.packageName()))
+} stop

@@ -181,7 +181,7 @@ int main(int argc, char** argv) {
             std::filesystem::create_directories(schemaProject / "src");
             {
                 std::ofstream source(schemaProject / "src" / "main.zp");
-                source << "start:\nstop\n";
+                source << "start {\n} stop\n";
             }
             {
                 std::ofstream config(schemaProject / "zproject.toml");
@@ -241,7 +241,7 @@ int main(int argc, char** argv) {
             std::filesystem::create_directories(guiProject / "src");
             {
                 std::ofstream source(guiProject / "src" / "main.zp");
-                source << "start:\nstop\n";
+                source << "start {\n} stop\n";
             }
             {
                 std::ofstream config(guiProject / "zproject.toml");
@@ -477,7 +477,7 @@ int main(int argc, char** argv) {
             std::filesystem::create_directories(badProject / "src");
             {
                 std::ofstream source(badProject / "src" / "main.zp");
-                source << "start:\nstop\n";
+                source << "start {\n} stop\n";
             }
             {
                 std::ofstream config(badProject / "zproject.toml");

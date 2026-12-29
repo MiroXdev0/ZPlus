@@ -1,0 +1,27 @@
+fn identity(pointer: i32*): i32* {
+    return pointer
+} end fn
+
+start {
+    let value: i32 = 17
+    unsafe {
+        let pointer: i32* = identity(&value)
+        let next: i32* = pointer + 1
+        let previous: i32* = pointer - 1
+        let nullPointer: i32* = null
+        let pointerHolder: i32** = &pointer
+        let casted: u8* = ptrCast<u8*>(pointer)
+        let address: usize = ptrCast<usize>(pointer)
+        let recovered: i32* = ptrCast<i32*>(address)
+        pointer[0] = 33
+        say(pointer[0])
+        say(**pointerHolder)
+        say(next - pointer)
+        say(pointer - next)
+        say(previous == pointer)
+        say(pointer == nullPointer)
+        say(nullPointer == null)
+        say(casted == ptrCast<u8*>(pointer))
+        say(recovered == pointer)
+    }
+} stop

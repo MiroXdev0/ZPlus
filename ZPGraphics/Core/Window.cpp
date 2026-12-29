@@ -200,6 +200,41 @@ void Application::drawEllipse(
     impl_->platform.drawEllipse(window, x, y, radiusX, radiusY, color, filled, thickness);
 }
 
+void Application::drawFramebuffer(
+    int window,
+    const Framebuffer& framebuffer
+) {
+    const auto pixels = framebuffer.pixels();
+    for (int y = 0; y < framebuffer.height(); ++y) {
+        int x = 0;
+        while (x < framebuffer.width()) {
+            const Color color = pixels[
+                static_cast<std::size_t>(y) *
+                    static_cast<std::size_t>(framebuffer.width()) +
+                static_cast<std::size_t>(x)];
+            int end = x + 1;
+            while (end < framebuffer.width()) {
+                const Color next = pixels[
+                    static_cast<std::size_t>(y) *
+                        static_cast<std::size_t>(framebuffer.width()) +
+                    static_cast<std::size_t>(end)];
+                if (next.red != color.red || next.green != color.green ||
+                    next.blue != color.blue || next.alpha != color.alpha) {
+                    break;
+                }
+                ++end;
+            }
+#ifdef _WIN32
+            const int lastPixel = end;
+#else
+            const int lastPixel = end - 1;
+#endif
+            impl_->platform.drawLine(window, x, y, lastPixel, y, color, 1);
+            x = end;
+        }
+    }
+}
+
 void Application::clear(int window) { impl_->platform.clear(window); }
 Event Application::pollEvent(int window) {
     auto& state = impl_->state(window);

@@ -2,10 +2,11 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(ZPlus
-    VERSION 1.4.0
+    VERSION 1.4.1
     LANGUAGES CXX
 )
 
+set(ZPLUS_VERSION "${PROJECT_VERSION}-lowlevel-beta")
 set(ZPLUS_OFFICIAL_WEBSITE_URL "https://z-plus-lang.vercel.app/")
 set(ZPLUS_PREVIOUS_WEBSITE_URL "https://z-plus-flax.vercel.app/")
 set(ZPLUS_COMPILER_REPOSITORY_URL "https://github.com/MiroXdev0/ZPlus")
@@ -217,11 +218,12 @@ add_executable(zp
     runtime/Archive.cpp
     runtime/installer/Platform.cpp
 )
-target_compile_definitions(zp PRIVATE "ZPLUS_VERSION=\"${PROJECT_VERSION}\"")
+target_compile_definitions(zp PRIVATE "ZPLUS_VERSION=\"${ZPLUS_VERSION}\"")
 
 add_library(zplus_graphics STATIC
     ZPGraphics/Core/Window.cpp
     ZPGraphics/Rendering/Color.cpp
+    ZPGraphics/Rendering/Framebuffer.cpp
 )
 
 if(WIN32)
@@ -599,10 +601,87 @@ if(BUILD_TESTING)
             "-DHOST_WINDOWS=$<BOOL:${WIN32}>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/compiler/run_generic_tests.cmake"
     )
+    add_test(
+        NAME freestanding_language
+        COMMAND ${CMAKE_COMMAND}
+            "-DZP=$<TARGET_FILE:zp>"
+            "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/freestanding-test-output"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/freestanding/run_freestanding_tests.cmake"
+    )
+    add_test(
+        NAME native_performance_benchmarks
+        COMMAND ${CMAKE_COMMAND}
+            "-DZP=$<TARGET_FILE:zp>"
+            "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/native-performance-output"
+            "-DBUILD_CONFIG=$<CONFIG>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/performance/run_native_benchmarks.cmake"
+    )
+    if(WIN32)
+        find_program(
+            ZPLUS_FREESTANDING_LLD
+            NAMES ld.lld ld.lld.exe
+            HINTS "$ENV{ProgramFiles}/LLVM/bin"
+        )
+        find_program(
+            ZPLUS_FREESTANDING_CLANG
+            NAMES clang clang.exe
+            HINTS "$ENV{ProgramFiles}/LLVM/bin"
+        )
+        find_program(ZPLUS_FREESTANDING_XORRISO NAMES xorriso xorriso.exe)
+        find_program(
+            ZPLUS_FREESTANDING_QEMU
+            NAMES qemu-system-x86_64 qemu-system-x86_64.exe
+            HINTS "$ENV{ProgramFiles}/qemu"
+        )
+        find_file(
+            ZPLUS_FREESTANDING_UEFI
+            NAMES edk2-x86_64-code.fd
+            HINTS "$ENV{ProgramFiles}/qemu/share"
+        )
+        if(ZPLUS_FREESTANDING_XORRISO)
+            get_filename_component(
+                ZPLUS_FREESTANDING_XORRISO_DIR
+                "${ZPLUS_FREESTANDING_XORRISO}"
+                DIRECTORY
+            )
+        endif()
+        set(ZPLUS_LIMINE_ROOT
+            "${CMAKE_CURRENT_SOURCE_DIR}/examples/freestanding-kernel/limine")
+        if(ZPLUS_FREESTANDING_LLD AND
+           ZPLUS_FREESTANDING_CLANG AND
+           ZPLUS_FREESTANDING_XORRISO AND
+           EXISTS "${ZPLUS_FREESTANDING_XORRISO_DIR}/cygpath.exe" AND
+           ZPLUS_FREESTANDING_QEMU AND
+           ZPLUS_FREESTANDING_UEFI AND
+           EXISTS "${ZPLUS_LIMINE_ROOT}/limine-binary/limine-tool-windows-x86/limine.exe" AND
+           EXISTS "${ZPLUS_LIMINE_ROOT}/limine-binary/BOOTX64.EFI")
+            add_test(
+                NAME freestanding_qemu_boot
+                COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass
+                    -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/freestanding/run_kernel_qemu.ps1"
+                    -Compiler "$<TARGET_FILE:zp>"
+                    -SourceDir "${CMAKE_CURRENT_SOURCE_DIR}"
+                    -WorkDir "${CMAKE_CURRENT_BINARY_DIR}/freestanding-kernel-qemu-test"
+                    -Linker "${ZPLUS_FREESTANDING_LLD}"
+                    -Clang "${ZPLUS_FREESTANDING_CLANG}"
+                    -Xorriso "${ZPLUS_FREESTANDING_XORRISO}"
+                    -Qemu "${ZPLUS_FREESTANDING_QEMU}"
+                    -Uefi "${ZPLUS_FREESTANDING_UEFI}"
+            )
+            set_tests_properties(freestanding_qemu_boot PROPERTIES
+                ENVIRONMENT "ZPLUS_STDLIB_PATH=${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
+            )
+        endif()
+    endif()
+    set_tests_properties(generic_language freestanding_language native_performance_benchmarks PROPERTIES
+        ENVIRONMENT "ZPLUS_STDLIB_PATH=${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
+    )
 
     add_test(NAME zp_version COMMAND zp version)
     set_tests_properties(zp_version PROPERTIES
-        PASS_REGULAR_EXPRESSION "Z[+] Compiler 1\\.4\\.0"
+        PASS_REGULAR_EXPRESSION "Z[+] Compiler 1\\.4\\.1-lowlevel-beta"
     )
     add_test(NAME zpbuild_version COMMAND zpbuild version)
     set_tests_properties(zpbuild_version PROPERTIES
@@ -981,6 +1060,21 @@ if(BUILD_TESTING)
         set(ZPLUS_DUMPBIN "")
         set(ZPLUS_KERNEL32_LIB "")
     endif()
+    if(WIN32)
+        add_test(
+            NAME external_function_pointer_interop
+            COMMAND ${CMAKE_COMMAND}
+                "-DZP=$<TARGET_FILE:zp>"
+                "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/external-function-pointer-test"
+                "-DC_COMPILER=${CMAKE_CXX_COMPILER}"
+                "-DLINKER=${CMAKE_LINKER}"
+                "-DKERNEL32_LIB=${ZPLUS_KERNEL32_LIB}"
+                "-DGRAPHICS_RUNTIME_LIB=$<TARGET_LINKER_FILE:zplus_graphics_runtime>"
+                "-DGRAPHICS_RUNTIME_DLL=$<TARGET_FILE:zplus_graphics_runtime>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/run_external_callback_test.cmake"
+        )
+    endif()
     add_test(
         NAME native_object_linking
         COMMAND ${CMAKE_COMMAND}
@@ -1152,6 +1246,13 @@ if(BUILD_TESTING)
         NAME zgraphics_module_check
         COMMAND $<TARGET_FILE:zp> check
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/graphics/interpreter_smoke.zp
+    )
+    add_test(
+        NAME zgraphics_framebuffer_api
+        COMMAND ${CMAKE_COMMAND}
+            "-DZP=$<TARGET_FILE:zp>"
+            "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/graphics/run_framebuffer_tests.cmake"
     )
     add_test(
         NAME zgraphics_geometry_helpers

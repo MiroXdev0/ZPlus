@@ -60,7 +60,7 @@ zpbuild package [TARGET] [--release]
 | Template | Aliases | Target / modules | Platforms and notes |
 |---|---|---|---|
 | `Game` | `2d` | Executable; `zp.graphics` | Windows interpreter/native where supported; Linux interpreter with X11. Includes a moving, keyboard-controlled player, collectible, collision, and score HUD. |
-| `WebServer` | `server`, `web` | Unavailable | Z+ currently has no HTTP listener/server API. It is intentionally not generated; the HTTP client is not presented as server functionality. |
+| `WebServer` | `server`, `web` | Unavailable | The built-in template is disabled in its manifest and is not generated. The manifest's explanation that the language has no HTTP listener API is stale; `zp.http` exposes server functions. See [BACKEND.md](./BACKEND.md) for runtime support and limits. |
 | `Console` | `executable`, `exe`, `default` | Executable; `zp.args`, `zp.string` | Windows and Linux. Demonstrates imported modules, argument handling, string helpers, and `printz()`. |
 | `Library` | `lib` | Source `.zh` modules plus a test executable | Windows and Linux. The compiler has no library/archive/link target, so this template does not claim to produce a linkable library artifact. |
 | `Desktop` | `gui` | Executable; `zp.graphics` | Windows interpreter/native where supported; Linux interpreter with X11. Demonstrates a window, text, mouse input, and Escape-to-quit. |
@@ -82,7 +82,7 @@ For example:
 name = "HelloCustom"
 description = "A small custom executable."
 version = "1.0.0"
-required_zplus_version = "0.5.0"
+required_zplus_version = "1.4.1-lowlevel-beta"
 default_target_type = "executable"
 platforms = ["Windows", "Linux"]
 required_modules = []
@@ -92,7 +92,7 @@ directories = ["src"]
 files = ["zproject.toml", "README.md", "src/main.zp"]
 ```
 
-Keep the manifest's file and directory lists complete. Put placeholders in text file contents where project-specific values should appear. Use only APIs supported by the declared modules and set `available = false` with an explanatory `unavailable_reason` when a template cannot yet be generated honestly. The built-in `WebServer` manifest demonstrates this for missing HTTP server support.
+Keep the manifest's file and directory lists complete. Put placeholders in text file contents where project-specific values should appear. Use only APIs supported by the declared modules and set `available = false` with an explanatory `unavailable_reason` when a template cannot yet be generated honestly. The built-in `WebServer` template is disabled; its manifest reason is outdated relative to the implemented HTTP server API.
 
 ## `zproject.toml`
 
@@ -208,6 +208,6 @@ The repository's ZPBuild unit and integration tests run through CTest. The build
 - Legacy `zproject.toml` local dependencies are lock/validation metadata only. ZPM package imports are source modules, not separately linked artifacts.
 - Asset configuration is project-wide; target-specific asset rules are not supported.
 - Native output is for the host platform. Cross-compilation and target-specific platform matrices are not implemented.
-- ZPM resolves local and cached sources only; it does not access a package registry.
+- ZPM resolves local, cached, and configured HTTPS registry packages. ZPBuild consumes the installed package tree and lock state; keep package installation and publication commands under `zpm` rather than `zp` or `zpbuild`.
 
 These are compiler/build-system integration limits, not claims of supported features. Existing `zp` commands and standalone source builds remain unchanged.

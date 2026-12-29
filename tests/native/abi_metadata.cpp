@@ -7,6 +7,7 @@
 #include "compiler/backend/native/NativeFrame.hpp"
 #include "compiler/backend/native/RuntimeAbi.hpp"
 #include "compiler/backend/native/X64CodeGenerator.hpp"
+#include "compiler/ir/MemoryLayout.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -24,6 +25,138 @@
 #endif
 
 namespace {
+
+struct CLayoutInner {
+    std::uint8_t x;
+    std::uint32_t y;
+};
+
+#pragma pack(push, 1)
+struct CPackedLayout {
+    std::uint8_t tag;
+    std::uint32_t value;
+};
+#pragma pack(pop)
+
+struct alignas(16) CExplicitLayout {
+    std::uint8_t tag;
+};
+
+struct CFieldAlignedLayout {
+    std::uint8_t tag;
+    alignas(16) std::uint32_t value;
+};
+
+struct CLayoutOuter {
+    std::uint8_t head;
+    CLayoutInner inner;
+    CLayoutInner* next;
+    std::uint16_t matrix[2][3];
+};
+
+bool testCCompatibleMemoryLayouts() {
+    using zplus::ir::MemoryLayoutCalculator;
+    using zplus::ir::Module;
+    using zplus::ir::StructField;
+    using zplus::ir::StructType;
+    using zplus::semantic::Type;
+
+    Module module;
+    StructType inner;
+    inner.name = "Inner";
+    inner.nativeLayout = true;
+    inner.fields.push_back(StructField{"x", Type::u8()});
+    inner.fields.push_back(StructField{"y", Type::u32()});
+    module.structTypes.push_back(inner);
+
+    StructType packed;
+    packed.name = "Packed";
+    packed.nativeLayout = true;
+    packed.packed = true;
+    packed.fields.push_back(StructField{"tag", Type::u8()});
+    packed.fields.push_back(StructField{"value", Type::u32()});
+    module.structTypes.push_back(packed);
+
+    StructType explicitAlignment;
+    explicitAlignment.name = "Explicit";
+    explicitAlignment.nativeLayout = true;
+    explicitAlignment.explicitAlignment = 16;
+    explicitAlignment.fields.push_back(StructField{"tag", Type::u8()});
+    module.structTypes.push_back(explicitAlignment);
+
+    StructType fieldAlignment;
+    fieldAlignment.name = "FieldAligned";
+    fieldAlignment.nativeLayout = true;
+    fieldAlignment.fields.push_back(StructField{"tag", Type::u8()});
+    StructField alignedValue{"value", Type::u32()};
+    alignedValue.explicitAlignment = 16;
+    fieldAlignment.fields.push_back(alignedValue);
+    module.structTypes.push_back(fieldAlignment);
+
+    StructType outer;
+    outer.name = "Outer";
+    outer.nativeLayout = true;
+    outer.fields.push_back(StructField{"head", Type::u8()});
+    outer.fields.push_back(StructField{"inner", Type::custom("Inner")});
+    outer.fields.push_back(StructField{
+        "next", Type::pointer(Type::custom("Inner"))});
+    outer.fields.push_back(StructField{
+        "matrix", Type::fixedArray(
+            Type::fixedArray(Type::u16(), 3), 2)});
+    module.structTypes.push_back(outer);
+
+    const MemoryLayoutCalculator layout(module);
+    const auto matches = [&](const char* name, const Type& type,
+                             std::size_t size, std::size_t alignment) {
+        if (layout.sizeOf(type) == size && layout.alignOf(type) == alignment) {
+            return true;
+        }
+        std::cerr << name << " layout differs from the C-compatible host layout\n";
+        return false;
+    };
+
+    if (!matches("Inner", Type::custom("Inner"),
+                 sizeof(CLayoutInner), alignof(CLayoutInner)) ||
+        layout.offsetOf(Type::custom("Inner"), "y") !=
+            offsetof(CLayoutInner, y)) {
+        std::cerr << "Inner field offset differs from C offsetof\n";
+        return false;
+    }
+    if (!matches("Packed", Type::custom("Packed"),
+                 sizeof(CPackedLayout), alignof(CPackedLayout)) ||
+        layout.offsetOf(Type::custom("Packed"), "value") !=
+            offsetof(CPackedLayout, value)) {
+        std::cerr << "packed struct layout differs from C layout\n";
+        return false;
+    }
+    if (!matches("Explicit", Type::custom("Explicit"),
+                 sizeof(CExplicitLayout), alignof(CExplicitLayout)) ||
+        !matches("FieldAligned", Type::custom("FieldAligned"),
+                 sizeof(CFieldAlignedLayout), alignof(CFieldAlignedLayout)) ||
+        layout.offsetOf(Type::custom("FieldAligned"), "value") !=
+            offsetof(CFieldAlignedLayout, value)) {
+        std::cerr << "explicit alignment differs from C alignas layout\n";
+        return false;
+    }
+    if (!matches("Outer", Type::custom("Outer"),
+                 sizeof(CLayoutOuter), alignof(CLayoutOuter)) ||
+        layout.offsetOf(Type::custom("Outer"), "inner") !=
+            offsetof(CLayoutOuter, inner) ||
+        layout.offsetOf(Type::custom("Outer"), "next") !=
+            offsetof(CLayoutOuter, next) ||
+        layout.offsetOf(Type::custom("Outer"), "matrix") !=
+            offsetof(CLayoutOuter, matrix)) {
+        std::cerr << "nested aggregate layout differs from C offsetof\n";
+        return false;
+    }
+    if (MemoryLayoutCalculator(module, 4).sizeOf(
+            Type::pointer(Type::u8())) != 4) {
+        std::cerr << "32-bit target pointer size was not applied\n";
+        return false;
+    }
+
+    return true;
+}
 
 using zplus::backend::native::NativeImage;
 using zplus::ir::Opcode;
@@ -452,7 +585,7 @@ bool testRuntimeAbiMetadata() {
             true) != "zpg_closureCreate" ||
         zplus::backend::native::runtimeSymbol(
             zplus::backend::native::RuntimeAbiKind::ManagedClosure,
-            false) != "") {
+            false) != "zpi_closure_create") {
         std::cerr << "runtime ABI metadata drifted from supported exports\n";
         return false;
     }
@@ -1060,6 +1193,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     try {
+        if (!testCCompatibleMemoryLayouts()) return 1;
         if (!testRuntimeAbiMetadata()) return 1;
         if (!testMachineAllocationAndFrames()) return 1;
         if (!testDedicatedX64Encoder()) return 1;

@@ -1,0 +1,4 @@
+start {
+    let count = 1
+    ++(count + 1)
+} stop

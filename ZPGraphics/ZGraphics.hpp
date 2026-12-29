@@ -1,8 +1,11 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 #include <memory>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace zplus::graphics {
 
@@ -11,6 +14,39 @@ struct Color {
     std::uint8_t green = 0;
     std::uint8_t blue = 0;
     std::uint8_t alpha = 255;
+};
+
+// CPU-owned RGBA pixels for headless rendering and framebuffer-backed apps.
+// Pixel coordinates are clipped by drawing methods; direct reads are checked.
+class Framebuffer {
+public:
+    Framebuffer(int width, int height, Color clearColor = {});
+
+    int width() const noexcept { return width_; }
+    int height() const noexcept { return height_; }
+    std::size_t size() const noexcept { return pixels_.size(); }
+
+    bool setPixel(int x, int y, Color color) noexcept;
+    Color pixel(int x, int y) const;
+    std::span<Color> pixels() noexcept { return pixels_; }
+    std::span<const Color> pixels() const noexcept { return pixels_; }
+
+    void clear(Color color);
+    void drawLine(int x1, int y1, int x2, int y2, Color color, int thickness = 1);
+    void drawRectangle(
+        int x, int y, int width, int height, Color color,
+        bool filled = true, int thickness = 1);
+    void drawCircle(
+        int centerX, int centerY, int radius, Color color,
+        bool filled = true, int thickness = 1);
+    void drawEllipse(
+        int centerX, int centerY, int radiusX, int radiusY, Color color,
+        bool filled = true, int thickness = 1);
+
+private:
+    int width_ = 0;
+    int height_ = 0;
+    std::vector<Color> pixels_;
 };
 
 struct Event {
@@ -90,6 +126,7 @@ public:
         bool filled,
         int thickness
     );
+    void drawFramebuffer(int window, const Framebuffer& framebuffer);
     void clear(int window);
 
     Event pollEvent(int window);

@@ -1,0 +1,42 @@
+fn main(): int {
+    let u: u64 = 0
+    while u != 7 {
+        u = u + 1
+    } end while
+    if u != 7 {
+        say("u64-ne-failed")
+        return 1
+    } end if
+
+    let s: i64 = -3
+    if s < -2 and s <= -3 and s > -4 and s >= -3 and s == -3 and s != -2 {
+    } else {
+        say("i64-comparisons-failed")
+        return 2
+    } end if
+
+    let u8Value: u8 = 255
+    if u8Value == 255 and u8Value != 254 and u8Value > 254 and u8Value >= 255 and u8Value < 255 == false and u8Value <= 255 {
+    } else {
+        say("u8-comparisons-failed")
+        return 3
+    } end if
+
+    let i16Value: i16 = -32768
+    if i16Value == -32768 and i16Value != 32767 and i16Value < -32767 and i16Value <= -32768 and i16Value >= -32768 {
+    } else {
+        say("i16-comparisons-failed")
+        return 4
+    } end if
+
+    let u32Value: u32 = 4294967295
+    if u32Value == 4294967295 and u32Value != 4294967294 and u32Value >= 4294967295 and u32Value <= 4294967295 {
+    } else {
+        say("u32-comparisons-failed")
+        return 5
+    } end if
+
+    say("integer comparisons passed")
+    say(u)
+    return 0
+} end fn

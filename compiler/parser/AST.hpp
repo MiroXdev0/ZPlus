@@ -23,6 +23,10 @@ enum class MemberVisibility {
 struct Location {
     int line = 1;
     int column = 1;
+    int spanStartLine = 1;
+    int spanStartColumn = 1;
+    int endLine = 1;
+    int endColumn = 1;
     std::string sourceFile;
 
     Location() = default;
@@ -30,6 +34,10 @@ struct Location {
     Location(int lineNumber, int columnNumber, std::string file = {})
         : line(lineNumber),
           column(columnNumber),
+          spanStartLine(lineNumber),
+          spanStartColumn(columnNumber),
+          endLine(lineNumber),
+          endColumn(columnNumber),
           sourceFile(std::move(file)) {
     }
 };
@@ -237,6 +245,7 @@ struct Type final : Node {
     std::string name;
 
     TypePtr elementType;
+    std::optional<std::size_t> fixedArrayLength;
     std::vector<TypePtr> arguments;
     std::vector<TypePtr> parameters;
     TypePtr returnType;
@@ -379,6 +388,7 @@ struct BlockStatement final : Statement {
     }
 
     std::vector<Stmt> statements;
+    bool isUnsafe = false;
 
     bool empty() const {
         return statements.empty();
@@ -748,6 +758,13 @@ struct VariableDeclaration final : Statement {
 
     bool isPublic = false;
 
+    bool isGlobal = false;
+    bool isExtern = false;
+    bool isReadOnly = false;
+    std::string sectionName;
+    std::string externalName;
+    std::size_t alignment = 1;
+
     std::string moduleName;
 
     std::string internalName;
@@ -992,6 +1009,11 @@ struct FunctionDeclaration final : Statement {
 
     bool isExported = false;
 
+    bool isInterrupt = false;
+    bool isExtern = false;
+    std::string callingConvention = "target";
+    std::optional<std::uint16_t> interruptVector;
+
     std::string moduleName;
 
     std::string internalName;
@@ -1028,6 +1050,9 @@ struct StructField final : Node {
     TypePtr type;
 
     Expr defaultValue;
+
+    // Optional byte alignment requested by `field: Type align(N)`.
+    std::size_t explicitAlignment = 0;
 };
 
 
@@ -1050,6 +1075,10 @@ struct StructDeclaration final : Statement {
     std::vector<
         std::unique_ptr<StructField>
     > fields;
+
+    bool packed = false;
+    bool nativeLayout = false;
+    std::size_t explicitAlignment = 0;
 
     bool isPublic = false;
 

@@ -1,0 +1,6 @@
+pub fn link_add(left: int, right: int): int {
+    return left + right
+} end fn
+
+start {
+} stop

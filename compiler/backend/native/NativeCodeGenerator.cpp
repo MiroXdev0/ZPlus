@@ -331,7 +331,12 @@ void NativeCodeGenerator::writeObjectFile(
     const bool windowsAbi =
         target.callingConvention == CallingConvention::MicrosoftX64;
     const NativeImage image =
-        generateX64(module, windowsAbi, true, true);
+        generateX64(
+            module,
+            windowsAbi,
+            true,
+            true,
+            target.runtimeTarget == RuntimeTarget::Freestanding);
 
     ObjectFile object;
     object.target = target;
@@ -376,6 +381,13 @@ void NativeCodeGenerator::writeObjectFile(
             MachineRelocationKind::Relative32
         });
     }
+    for (const NativeImage::AddressFixup& fixup : image.addressFixups) {
+        text.relocations.push_back({
+            fixup.displacementOffset,
+            exportedSymbolName(fixup.name),
+            MachineRelocationKind::RipRelative32
+        });
+    }
     for (const NativeImage::ImportFixup& fixup : image.importFixups) {
         text.relocations.push_back({
             fixup.displacementOffset,
@@ -396,6 +408,23 @@ void NativeCodeGenerator::writeObjectFile(
         }
     }
     for (const NativeImage::CallFixup& fixup : image.callFixups) {
+        bool symbolExists = false;
+        const std::string externalName =
+            exportedSymbolName(fixup.name);
+        for (const ObjectSymbol& symbol : object.symbols) {
+            if (symbol.name == externalName)
+                symbolExists = true;
+        }
+        if (!symbolExists) {
+            object.symbols.push_back({
+                externalName,
+                {},
+                0,
+                ObjectSymbolVisibility::External
+            });
+        }
+    }
+    for (const NativeImage::AddressFixup& fixup : image.addressFixups) {
         bool symbolExists = false;
         const std::string externalName =
             exportedSymbolName(fixup.name);
@@ -441,6 +470,71 @@ void NativeCodeGenerator::writeObjectFile(
             ObjectSymbolBinding::Local,
             ObjectSymbolType::Object,
             static_cast<std::size_t>(image.data.size())
+        });
+    }
+    for (const zplus::ir::GlobalVariableMetadata& global :
+         module.globalVariableMetadata) {
+        if (global.isExtern) {
+            object.symbols.push_back({
+                global.externalName.empty() ? global.name : global.externalName,
+                {},
+                0,
+                ObjectSymbolVisibility::External,
+                ObjectSymbolBinding::Global,
+                ObjectSymbolType::Object,
+                8
+            });
+            continue;
+        }
+        std::string sectionName =
+            global.sectionName.empty()
+                ? (global.isReadOnly ? ".rodata" : ".data")
+                : global.sectionName;
+        ObjectSectionKind kind = ObjectSectionKind::Data;
+        if (sectionName == ".bss" || sectionName.starts_with(".bss")) {
+            kind = ObjectSectionKind::Bss;
+        } else if (sectionName == ".rodata" ||
+                   sectionName.starts_with(".rodata")) {
+            kind = ObjectSectionKind::ReadOnlyData;
+        }
+        std::size_t sectionIndex = object.sections.size();
+        for (std::size_t i = 0; i < object.sections.size(); ++i) {
+            if (object.sections[i].name == sectionName) {
+                sectionIndex = i;
+                break;
+            }
+        }
+        if (sectionIndex == object.sections.size()) {
+            ObjectSection section;
+            section.name = sectionName;
+            section.kind = kind;
+            section.alignment =
+                global.alignment == 0 ? 1 : global.alignment;
+            if (kind == ObjectSectionKind::Bss) {
+                section.data.resize(8, 0);
+            } else {
+                section.data.resize(8, 0);
+            }
+            object.sections.push_back(std::move(section));
+        } else if (kind == ObjectSectionKind::Bss ||
+                   global.alignment > object.sections[sectionIndex].alignment) {
+            object.sections[sectionIndex].alignment =
+                std::max(object.sections[sectionIndex].alignment,
+                         global.alignment == 0 ? std::size_t{1}
+                                               : global.alignment);
+        }
+        object.symbols.push_back({
+            global.externalName.empty() ? global.name : global.externalName,
+            sectionName,
+            0,
+            global.isPublic
+                ? ObjectSymbolVisibility::Global
+                : ObjectSymbolVisibility::Local,
+            global.isPublic
+                ? ObjectSymbolBinding::Global
+                : ObjectSymbolBinding::Local,
+            ObjectSymbolType::Object,
+            8
         });
     }
     for (const zplus::ir::Function& function : module.functions) {

@@ -14,6 +14,29 @@ start {
     graphics.rectangle(app, 48, 44, 14, 12, "#00FF0080", true, 1)
     graphics.circle(app, 100, 100, 15, "#0000FF", false, 2)
     graphics.ellipse(app, 180, 90, 30, 14, "#00FFFF", false, 2)
+    let framebuffer = graphics.framebufferCreate(4, 4, "#000000")
+    if graphics.framebufferWidth(framebuffer) != 4 or graphics.framebufferHeight(framebuffer) != 4 or graphics.framebufferByteLength(framebuffer) != 64 {
+        say("native framebuffer dimensions failed")
+    } else { } end if
+    graphics.framebufferSetPixel(framebuffer, 1, 1, "#AABBCCDD")
+    if graphics.framebufferGetPixel(framebuffer, 1, 1) != "#AABBCCDD" {
+        say("native framebuffer pixel read failed")
+    } else { } end if
+    graphics.framebufferDrawRectangle(framebuffer, 0, 0, 2, 2, "#FF0000", true, 1)
+    graphics.framebufferDrawLine(framebuffer, 0, 3, 3, 3, "#00FF00", 1)
+    graphics.framebufferDrawCircle(framebuffer, 2, 0, 1, "#0000FF", true, 1)
+    graphics.framebufferDrawEllipse(framebuffer, 2, 2, 1, 1, "#FFFF00", true, 1)
+    if graphics.framebufferGetPixel(framebuffer, 0, 0) != "#FF0000FF" or graphics.framebufferGetPixel(framebuffer, 1, 3) != "#00FF00FF" or graphics.framebufferGetPixel(framebuffer, 2, 0) != "#0000FFFF" or graphics.framebufferGetPixel(framebuffer, 2, 2) != "#FFFF00FF" {
+        say("native framebuffer primitive output failed")
+    } else { } end if
+    graphics.framebufferWriteByte(framebuffer, 0, 17)
+    if graphics.framebufferReadByte(framebuffer, 0) != 17 {
+        say("native framebuffer byte access failed")
+    } else { } end if
+    graphics.framebufferPresent(app, framebuffer)
+    if not graphics.framebufferDestroy(framebuffer) {
+        say("native framebuffer destroy failed")
+    } else { } end if
     graphics.setTargetFPS(app, 0)
     graphics.update(app)
     if not graphics.isOpen(app) or graphics.deltaTimeMs(app) < 0 {

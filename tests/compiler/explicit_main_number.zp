@@ -1,0 +1,9 @@
+fn beforeMain(): string {
+    return "function declared before main"
+} end fn
+
+fn main(): number {
+    say(beforeMain())
+    say("number main")
+    return 0
+} end fn
