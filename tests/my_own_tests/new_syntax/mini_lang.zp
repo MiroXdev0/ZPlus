@@ -1,0 +1,25 @@
+use "mini_lang_core.zh"
+use zp.file as file
+use zp.args as args
+
+fn selectedProgramPath(): string {
+    let filename: string = ""
+    if args.count() > 0 {
+        return args.get(0)
+    } end if
+
+    filename = read("Program file (Enter for example.tiny): ")
+    if filename == "" {
+        return "example.tiny"
+    } end if
+    return filename
+} end fn
+
+fn main(): void {
+    try {
+        let source: string = file.read(selectedProgramPath())
+        runMiniProgram(source)
+    } catch error {
+        say("Error: " + error.message)
+    } end try
+} end fn

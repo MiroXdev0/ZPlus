@@ -1,0 +1,9 @@
+// Compression functions accept and return binary data as hexadecimal strings.
+start {
+pub fn compress(hex: string, format: string, level: number): string {
+    return __zdata_compression_compress(hex, format, level)
+} end fn
+pub fn decompress(hex: string, format: string, outputLimitBytes: number): string {
+    return __zdata_compression_decompress(hex, format, outputLimitBytes)
+} end fn
+} stop
