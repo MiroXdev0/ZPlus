@@ -12,54 +12,87 @@ extern(systemv) fn c_apply(
 ): u64
 
 start {
-    struct KernelHeader native {
-        tag: u8
-        value: u32
-    } end struct
+struct KernelHeader native {
+    tag: u8
+    value: u32
+}
 
-    fn add(left: u64, right: u64): u64 {
-        return left + right
-    } end fn
+fn add(left: u64, right: u64): u64 {
+    return left + right
+}
 
-    fn kmain(framebuffer: usize): void {
-        let value: u64 = 41
-        let callback: fn(u64, u64): u64 = add
-        let regionBase: u8* = c_allocator_region()
-        let regionCursor: usize* = c_allocator_cursor()
-        let allocation: u8* =
-            region.regionAllocate(regionBase, 128, regionCursor, 8, 8)
+fn testGlobal(): bool {
+    if c_read_global() != 0 {
+        return false
+    }
 
-        unsafe {
-            let pointer: u64* = &value
-            __zp_volatile_store_u64(ptrCast<usize>(pointer), *pointer)
-            let observed: u64 = __zp_volatile_load_u64(ptrCast<usize>(pointer))
+    c_write_global(13)
 
-            if c_read_global() == 0 {
-                c_write_global(13)
-                if c_read_global() == 13 {
-                    if allocation != null {
-                        *allocation = 90
-                        if *allocation == 90 {
-                            if region.regionDeallocate(
-                                regionBase, 128, regionCursor, allocation) {
-                                if *regionCursor == 0 {
-                                    if callback(19, 23) == 42 {
-                                        if c_apply(callback, 19, 23) == 42 {
-                                            if observed == 41 and sizeof<KernelHeader>() == 8 and offsetof<KernelHeader>("value") == 4 and sizeof<u32[4]>() == 16 {
-                                                kernel_serial_report()
-                                            } end if
-                                        } end if
-                                    } end if
-                                } end if
-                            } end if
-                        } end if
-                    } end if
-                } end if
-            } end if
+    return c_read_global() == 13
+}
 
-            __zp_cli()
-            __zp_halt()
+fn testAllocation(
+    regionBase: u8*,
+    regionCursor: usize*
+): bool {
+    let allocation: u8* =
+        region.regionAllocate(regionBase, 128, regionCursor, 8, 8)
+
+    if allocation == null {
+        return false
+    }
+
+    unsafe {
+        *allocation = 90
+
+        if *allocation != 90 {
+            return false
         }
-    } end fn
-} stop
 
+        if !region.regionDeallocate(
+            regionBase, 128, regionCursor, allocation) {
+            return false
+        }
+
+        return *regionCursor == 0
+    }
+}
+
+fn testCallbacks(
+    callback: fn(u64, u64): u64
+): bool {
+    if callback(19, 23) != 42 {
+        return false
+    }
+
+    return c_apply(callback, 19, 23) == 42
+}
+
+fn testLayout(): bool {
+    return sizeof<KernelHeader>() == 8 and offsetof<KernelHeader>("value") == 4 and sizeof<u32[4]>() == 16
+}
+
+fn kmain(framebuffer: usize): void {
+    let value: u64 = 41
+    let callback: fn(u64, u64): u64 = add
+
+    let regionBase: u8* = c_allocator_region()
+    let regionCursor: usize* = c_allocator_cursor()
+
+    unsafe {
+        let pointer: u64* = &value
+
+        __zp_volatile_store_u64(ptrCast<usize>(pointer), *pointer)
+
+        let observed: u64 =
+            __zp_volatile_load_u64(ptrCast<usize>(pointer))
+
+        if testGlobal() and testAllocation(regionBase, regionCursor) and testCallbacks(callback) and observed == 41 and testLayout() {
+            kernel_serial_report()
+        }
+
+        __zp_cli()
+        __zp_halt()
+    }
+}
+} stop

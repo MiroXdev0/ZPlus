@@ -1,7 +1,7 @@
 # Verified examples
 
 These are complete source files, not pseudocode. They target Z+
-`1.4.1-lowlevel-beta`. The sources live beside this index in `examples/`.
+`1.4.2`. The sources live beside this index in `examples/`.
 Verification in this checkout used the freshly rebuilt
 `build\Debug\zp.exe` on Windows x64. `check + run + native build + native
 execution` were performed for interpreter/native-compatible examples unless

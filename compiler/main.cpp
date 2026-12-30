@@ -203,6 +203,7 @@ void usage() {
         << "  build    Compile to a native executable\n"
         << "  run      Compile and run a Z+ source file\n"
         << "  check    Check a Z+ source file\n"
+        << "           --language-info=json|v2 returns compiler language information\n"
         << "  dependencies  List resolved source and module files as JSON\n"
         << "  link     Link existing Z+ COFF/ELF objects\n"
         << "  version  Show compiler version\n"
@@ -505,10 +506,12 @@ bool validateInputFile(
 
 bool compile(
     const zplus::ast::Program& program,
-    zplus::ir::Module& module
+    zplus::ir::Module& module,
+    zplus::semantic::Analyzer* analyzedBy = nullptr
 ) {
 
-    zplus::semantic::Analyzer analyzer;
+    zplus::semantic::Analyzer localAnalyzer;
+    zplus::semantic::Analyzer& analyzer = analyzedBy ? *analyzedBy : localAnalyzer;
 
     const bool analyzed = analyzer.analyze(program);
     for (const auto& warning : analyzer.warnings()) {
@@ -550,6 +553,80 @@ bool compile(
     }
 
     return true;
+}
+
+void printLanguageInfo(const zplus::semantic::Analyzer& analyzer, int version) {
+    std::cout << "{\"protocolVersion\":" << version;
+    if (version >= 2) std::cout << ",\"compatibleVersion\":1";
+    std::cout << ",\"symbols\":[";
+    const auto& symbols = analyzer.languageSymbols();
+    for (std::size_t index = 0; index < symbols.size(); ++index) {
+        if (index) std::cout << ',';
+        const auto& symbol = symbols[index];
+        std::cout << "{\"id\":\"" << jsonEscape(symbol.id)
+                  << "\",\"name\":\"" << jsonEscape(symbol.name)
+                  << "\",\"kind\":\"" << jsonEscape(symbol.kind)
+                  << "\",\"type\":\"" << jsonEscape(symbol.type)
+                  << "\",\"signature\":\"" << jsonEscape(symbol.signature)
+                  << (version >= 2
+                      ? "\",\"ownerType\":\"" + jsonEscape(symbol.ownerType)
+                      : std::string{})
+                  << "\",\"module\":\"" << jsonEscape(symbol.moduleName)
+                  << "\",\"file\":\"" << jsonEscape(symbol.sourceFile)
+                  << "\",\"scope\":" << symbol.scopeId
+                  << ",\"line\":" << symbol.line
+                  << ",\"column\":" << symbol.column
+                  << ",\"public\":" << (symbol.isPublic ? "true" : "false")
+                  << ",\"constant\":" << (symbol.isConst ? "true" : "false")
+                  << ",\"builtin\":" << (symbol.isBuiltin ? "true" : "false") << '}';
+    }
+    std::cout << "],\"references\":[";
+    const auto& references = analyzer.languageReferences();
+    for (std::size_t index = 0; index < references.size(); ++index) {
+        if (index) std::cout << ',';
+        const auto& reference = references[index];
+        std::cout << "{\"symbolId\":\"" << jsonEscape(reference.symbolId)
+                  << "\",\"name\":\"" << jsonEscape(reference.name)
+                  << "\",\"file\":\"" << jsonEscape(reference.sourceFile)
+                  << "\",\"line\":" << reference.line
+                  << ",\"column\":" << reference.column;
+        if (version >= 2) {
+            std::cout << ",\"role\":\"" << jsonEscape(reference.role) << '"';
+        }
+        std::cout << '}';
+    }
+    std::cout << ']';
+    if (version >= 2) {
+        std::cout << ",\"scopes\":[";
+        const auto& scopes = analyzer.languageScopes();
+        for (std::size_t index = 0; index < scopes.size(); ++index) {
+            if (index) std::cout << ',';
+            const auto& scope = scopes[index];
+            std::cout << "{\"id\":" << scope.id
+                      << ",\"parentId\":" << scope.parentId
+                      << ",\"file\":\"" << jsonEscape(scope.sourceFile)
+                      << "\",\"startLine\":" << scope.startLine
+                      << ",\"startColumn\":" << scope.startColumn
+                      << ",\"endLine\":" << scope.endLine
+                      << ",\"endColumn\":" << scope.endColumn << '}';
+        }
+        std::cout << "],\"expressions\":[";
+        const auto& expressions = analyzer.languageExpressions();
+        for (std::size_t index = 0; index < expressions.size(); ++index) {
+            if (index) std::cout << ',';
+            const auto& expression = expressions[index];
+            std::cout << "{\"file\":\"" << jsonEscape(expression.sourceFile)
+                      << "\",\"kind\":\"" << jsonEscape(expression.kind)
+                      << "\",\"type\":\"" << jsonEscape(expression.type)
+                      << "\",\"symbolId\":\"" << jsonEscape(expression.symbolId)
+                      << "\",\"line\":" << expression.line
+                      << ",\"column\":" << expression.column
+                      << ",\"endLine\":" << expression.endLine
+                      << ",\"endColumn\":" << expression.endColumn << '}';
+        }
+        std::cout << ']';
+    }
+    std::cout << "}\n";
 }
 
 
@@ -649,6 +726,7 @@ int runCli(
     std::string entrySymbol;
     bool nostdlib = false;
     bool sourceFromStdin = false;
+    int languageInfoVersion = 0;
     std::vector<std::string> programArguments;
     std::vector<std::filesystem::path> linkObjects;
     std::vector<std::filesystem::path> linkLibraries;
@@ -805,6 +883,17 @@ int runCli(
             continue;
         }
 
+        if (argument.starts_with("--language-info=")) {
+            const std::string format = argument.substr(16);
+            if (command != "check" || languageInfoVersion != 0 ||
+                (format != "json" && format != "v2")) {
+                printError("option '--language-info' accepts json or v2 once with the check command");
+                return 1;
+            }
+            languageInfoVersion = format == "v2" ? 2 : 1;
+            continue;
+        }
+
         if (argument.starts_with("--diagnostics=")) {
             const std::string format = argument.substr(std::string("--diagnostics=").size());
             if (format != "json") {
@@ -926,7 +1015,9 @@ int runCli(
 
     zplus::ir::Module module;
 
-    if (!compile(*loaded.program, module)) {
+    zplus::semantic::Analyzer languageAnalyzer;
+    if (!compile(*loaded.program, module,
+                 languageInfoVersion ? &languageAnalyzer : nullptr)) {
         return 1;
     }
 
@@ -1035,6 +1126,11 @@ int runCli(
 
 
     if (command == "check") {
+
+        if (languageInfoVersion) {
+            printLanguageInfo(languageAnalyzer, languageInfoVersion);
+            return 0;
+        }
 
         std::cout
             << "ok: "

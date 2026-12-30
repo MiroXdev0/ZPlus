@@ -82,7 +82,7 @@ For example:
 name = "HelloCustom"
 description = "A small custom executable."
 version = "1.0.0"
-required_zplus_version = "1.4.1-lowlevel-beta"
+required_zplus_version = "1.4.2"
 default_target_type = "executable"
 platforms = ["Windows", "Linux"]
 required_modules = []

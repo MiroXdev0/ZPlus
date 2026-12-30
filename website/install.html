@@ -1,0 +1,17 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Install Z+ — Z+</title><meta name="description" content="Build the current Z+ compiler from source on Windows or Linux."><link rel="canonical" href="https://z-plus-lang.vercel.app/install.html"><link rel="icon" href="favicon.svg"><link rel="stylesheet" href="styles.css"><script src="app.js" defer></script></head><body><header><a class="brand" href="index.html"><b>Z+</b> LANGUAGE</a><nav><a href="index.html">Home</a><a href="docs.html">Learn</a><a href="ecosystem.html">Ecosystem</a><a href="https://github.com/MiroXdev0/ZPlus">GitHub ↗</a></nav><button class="menu" aria-expanded="false">Menu</button></header><main class="doc"><p class="eyebrow">Get started</p><h1>Install Z+</h1><p class="lead">Precompiled releases are temporarily paused. Clone the official repository and build from source for current changes. The releases page may list older releases; no current assets were returned by GitHub's Releases API.</p><div class="notice">Windows x86-64 is the primary tested host. Linux x86-64 build and ELF paths exist, but Linux execution is not certified in this checkout. macOS is not supported.</div><h2>Requirements</h2><ul><li>Git and CMake 3.20+</li><li>C++20 toolchain: Visual Studio C++ workload on Windows; GCC or Clang on Linux</li><li>Linux requires libcurl and X11 development files. Initial configuration fetches pinned third-party sources and needs network access.</li></ul><h2>Windows</h2><pre class="terminal"><code>git clone https://github.com/MiroXdev0/ZPlus.git
+cd ZPlus
+cmake -S . -B build
+cmake --build build --config Release --parallel 8
+.\build\Release\zp.exe version
+.\build\Release\zp.exe run examples\hello.zp</code></pre><h2>Linux</h2><pre class="terminal"><code>git clone https://github.com/MiroXdev0/ZPlus.git
+cd ZPlus
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+./build/zp version
+./build/zp run examples/hello.zp</code></pre><p>Multi-configuration generators place Windows executables under <code>build/Release/</code>; single-configuration generators use <code>build/</code>. Release builds also copy tools and runtime files to <code>bin/</code>. Keep the checkout available for standard library files. Add the executable directory to PATH to run <code>zp</code> from elsewhere.</p><h2>First program</h2><p>Create <code>hello.zp</code> with the following source, then check and run it using the freshly built compiler:</p><pre class="terminal"><code>fn main(): void {
+    say("Hello from Z+!")
+}</code></pre><h2>Common problems</h2><ul><li><b>CMake cannot find C++:</b> install the platform C++ workload/compiler and rerun configuration.</li><li><b>Missing standard library:</b> keep the source checkout available or configure the compiler standard-library path.</li><li><b>Native build rejects an operation:</b> backend coverage differs; use the interpreter or remove unsupported operations.</li></ul><h2>Compiler commands</h2><pre class="terminal"><code>zp check hello.zp
+zp run hello.zp
+zp build hello.zp -o hello.exe</code></pre><p>Native support differs by target and feature. A successful check does not guarantee native support. <a href="https://github.com/MiroXdev0/ZPlus/releases">Existing releases ↗</a></p></main><footer><b>Z+</b><a href="https://github.com/MiroXdev0/ZPlus">Official GitHub ↗</a><a href="https://github.com/MiroXdev0/ZPlus/blob/main/LICENSE">Apache-2.0</a></footer></body></html>
+
+

@@ -10,7 +10,7 @@ body:
     id: component
     attributes:
       label: Component and version
-      placeholder: Compiler 1.4.0, ZPM 1.0.0, ZPBuild 1.0.0
+      placeholder: Compiler 1.4.2, ZPM 1.0.0, ZPBuild 1.0.0
     validations:
       required: true
   - type: input

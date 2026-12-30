@@ -10,7 +10,16 @@ const { test } = require("node:test");
 const extensionRoot = path.resolve(__dirname, "..");
 const projectRoot = path.resolve(extensionRoot, "..");
 const manifest = require(path.join(extensionRoot, "package.json"));
-const ecosystemMetadata = require(path.join(projectRoot, "website", "ecosystem-metadata.json"));
+const ecosystemMetadataPath = path.join(projectRoot, "website", "ecosystem-metadata.json");
+const ecosystemMetadata = fs.existsSync(ecosystemMetadataPath)
+    ? require(ecosystemMetadataPath)
+    : {
+        project: {
+            website: "https://z-plus-lang.vercel.app/",
+            repository: "https://github.com/MiroXdev0/ZPlus",
+            issueTracker: "https://github.com/MiroXdev0/ZPlus/issues"
+        }
+    };
 const grammar = require(path.join(extensionRoot, "syntaxes", "zplusLanguage.json"));
 const languageConfiguration = require(path.join(extensionRoot, "language-configuration.json"));
 const snippets = require(path.join(extensionRoot, "snippets", "zplus.json"));
@@ -18,6 +27,7 @@ const { parseDiagnostics } = require(path.join(extensionRoot, "lib", "diagnostic
 const { executeCompiler, resolveCompilerPath } = require(path.join(extensionRoot, "lib", "compiler"));
 const { formatText, formatSelectedLines } = require(path.join(extensionRoot, "lib", "formatter"));
 const { WorkspaceIndex } = require(path.join(extensionRoot, "lib", "workspace-index"));
+const { classifyIdentifiers, semanticTokenData, compilerTokenData, tokenTypes, tokenModifiers } = require(path.join(extensionRoot, "lib", "semantic-tokens"));
 
 const compiler = process.env.ZPLUS_COMPILER || (process.platform === "win32"
     ? path.join(projectRoot, "build", "Release", "zp.exe")
@@ -78,6 +88,16 @@ function createVscodeMock() {
     class MarkdownString {
         constructor(value) { this.value = value; }
     }
+    class SemanticTokensBuilder {
+        constructor() { this.tokens = []; }
+        push(line, character, length, type, modifiers) { this.tokens.push({ line, character, length, type, modifiers }); }
+        build() { return this.tokens; }
+    }
+    class EventEmitter {
+        constructor() { this.listeners = []; this.event = listener => { this.listeners.push(listener); return { dispose() {} }; }; }
+        fire(value) { for (const listener of this.listeners) listener(value); }
+        dispose() { this.listeners = []; }
+    }
     const registrations = {
         commands: [], providers: [], diagnosticWrites: [], testControllers: [], testRuns: [], taskProviders: []
     };
@@ -118,6 +138,9 @@ function createVscodeMock() {
         TaskGroup: { Build: "build", Test: "test" },
         EndOfLine: { LF: 1, CRLF: 2 },
         MarkdownString,
+        SemanticTokensBuilder,
+        EventEmitter,
+        SemanticTokensLegend: class SemanticTokensLegend { constructor(types, modifiers) { Object.assign(this, { types, modifiers }); } },
         TestMessage: class TestMessage { constructor(message) { this.message = message; } },
         TestRunProfileKind: { Run: 1 },
         SnippetString: class SnippetString { constructor(value) { this.value = value; } },
@@ -157,6 +180,10 @@ function createVscodeMock() {
             }),
             registerCompletionItemProvider: (_, provider) => {
                 registrations.providers.push({ type: "completion", provider });
+                return event();
+            },
+            registerDocumentSemanticTokensProvider: (_, provider, legend) => {
+                registrations.providers.push({ type: "semanticTokens", provider, legend });
                 return event();
             },
             registerHoverProvider: (_, provider) => {
@@ -418,6 +445,39 @@ test("manifest, grammar, language configuration and snippets are loadable", () =
     }
 });
 
+test("semantic tokens classify declarations and uses while ignoring comments and strings", () => {
+    const source = 'fn calculate(a: number, b: number): number {\n  // calculate(fake: string)\n  let value: number = a + b\n  say("calculate(value)")\n  return value\n}\n';
+    const roles = classifyIdentifiers(source);
+    const roleAt = name => roles.filter(token => token.text === name).map(token => token.type);
+    assert.deepEqual(roleAt("calculate"), ["function"]);
+    assert.deepEqual(roleAt("a"), ["parameter", "variable"]);
+    assert.deepEqual(roleAt("b"), ["parameter", "variable"]);
+    assert.deepEqual(roleAt("number"), ["type", "type", "type", "type"]);
+    assert.deepEqual(roleAt("value"), ["variable", "variable"]);
+    assert.equal(roleAt("fake").length, 0);
+    assert.equal(roleAt("string").length, 0);
+    assert.deepEqual(tokenTypes.includes("parameter"), true);
+    assert.deepEqual(tokenModifiers.includes("declaration"), true);
+    assert.ok(semanticTokenData(source).length > 0);
+});
+
+test("compiler token data keeps same-named local declarations distinct by symbol identity", () => {
+    const info = {
+        protocolVersion: 1,
+        symbols: [
+            { id: "local$1", name: "value", kind: "variable", line: 1, column: 5 },
+            { id: "local$2", name: "value", kind: "variable", line: 2, column: 5 }
+        ],
+        references: [
+            { symbolId: "local$1", name: "value", line: 1, column: 15 },
+            { symbolId: "local$2", name: "value", line: 2, column: 15 }
+        ]
+    };
+    const data = compilerTokenData(info);
+    assert.equal(data.length, 20);
+    assert.deepEqual(compilerTokenData({ protocolVersion: 2, symbols: [], references: [] }), []);
+});
+
 test("extension branding uses the official logo variants for light and dark surfaces", () => {
     const officialLight = fs.readFileSync(path.join(projectRoot, "logo", "Z+ Emblem - for ligth theme.png"));
     const officialDark = fs.readFileSync(path.join(projectRoot, "logo", "Z+ Emblem - for dark theme.png"));
@@ -458,7 +518,7 @@ test("activation registers commands and editor providers", () => {
     );
     assert.deepEqual(
         vscodeMock.registrations.providers.map(item => item.type),
-        ["completion", "hover", "definition", "typeDefinition", "symbols", "signature", "references", "rename",
+        ["completion", "semanticTokens", "hover", "definition", "typeDefinition", "symbols", "signature", "references", "rename",
             "workspaceSymbols", "format", "formatRange"]
     );
     assert.equal(vscodeMock.registrations.testControllers.at(-1).id, "zplus");
@@ -1266,6 +1326,156 @@ test("real compiler emits positioned syntax and semantic diagnostics", {
         assert.ok(parseDiagnostics(semantic.stderr).some(item => /undefined/.test(item.message)));
     } finally {
         await fs.promises.rm(directory, { recursive: true, force: true });
+    }
+});
+
+test("compiler language-info JSON reports resolved types and symbol identities", {
+    skip: !hasCompiler
+}, async () => {
+    const source = [
+        "fn first(value: int): int { let local: int = value; return local }",
+        'fn second(value: string): string { let local: string = value; return local }',
+        "start {",
+        "struct Pair { left: int }",
+        "enum Mode { Ready, Running }",
+        "let pair = Pair(1); say(pair.left)",
+        "say(first(1)); say(second(\"x\"))",
+        "} stop"
+    ].join("\n");
+    const result = await executeCompiler(compiler, [
+        "check", path.join(os.tmpdir(), "zplus language-info.zp"), "--source-stdin",
+        "--diagnostics=json", "--language-info=json"
+    ], { input: source });
+    assert.equal(result.code, 0, result.stderr);
+    const info = JSON.parse(result.stdout);
+    assert.equal(info.protocolVersion, 1);
+    const locals = info.symbols.filter(symbol => symbol.name === "local");
+    assert.equal(locals.length, 2);
+    assert.notEqual(locals[0].id, locals[1].id);
+    assert.notEqual(locals[0].scope, locals[1].scope);
+    assert.deepEqual(new Set(locals.map(symbol => symbol.type)), new Set(["int", "string"]));
+    const parameterIds = info.symbols.filter(symbol => symbol.kind === "parameter").map(symbol => symbol.id);
+    assert.equal(parameterIds.length, 2);
+    assert.ok(parameterIds.every(id => info.references.some(reference => reference.symbolId === id)));
+    assert.ok(info.symbols.some(symbol => symbol.name === "first" && symbol.signature === "(int) -> int"));
+    assert.ok(info.symbols.some(symbol => symbol.name === "Pair" && symbol.kind === "struct"));
+    assert.ok(info.symbols.some(symbol => symbol.name === "left" && symbol.kind === "field" && symbol.type === "int"));
+    assert.ok(info.symbols.some(symbol => symbol.name === "Running" && symbol.kind === "enumMember"));
+
+    const extended = await executeCompiler(compiler, [
+        "check", path.join(os.tmpdir(), "zplus language-info-v2.zp"), "--source-stdin",
+        "--diagnostics=json", "--language-info=v2"
+    ], { input: source });
+    assert.equal(extended.code, 0, extended.stderr);
+    const v2 = JSON.parse(extended.stdout);
+    assert.equal(v2.protocolVersion, 2);
+    assert.equal(v2.compatibleVersion, 1);
+    assert.ok(v2.scopes.some(scope => scope.id > 0 && scope.parentId === 0));
+    assert.ok(v2.expressions.some(expression => expression.type === "int"));
+    assert.ok(v2.symbols.some(symbol => symbol.name === "left" && symbol.ownerType === "Pair"));
+    assert.ok(v2.references.some(reference => reference.role === "member" && reference.name === "left"));
+});
+
+test("compiler symbol identities drive hover, definition, references and rename", {
+    skip: !hasCompiler
+}, async () => {
+    const sourcePath = path.join(os.tmpdir(), "zplus compiler-backed navigation.zp");
+    const source = [
+        "fn first() { let value: int = 10; say(value) }",
+        'fn second() { let value: string = "hello"; say(value) }',
+        "fn main() { first(); second() }"
+    ].join("\n");
+    const document = documentFrom(source, sourcePath);
+    const context = { subscriptions: [] };
+    vscodeMock.configuration.compilerPath = compiler;
+    vscodeMock.window.activeTextEditor = { document };
+    extension.activate(context);
+    try {
+        await vscodeMock.registrations.commands.find(item => item.name === "zplus.checkFile").callback();
+        const secondReference = new vscodeMock.Position(1, source.split("\n")[1].lastIndexOf("value"));
+        const hover = extension.provideHover(document, secondReference);
+        assert.match(hover.contents.value, /Type: `string`/);
+        const literalPosition = new vscodeMock.Position(0, source.split("\n")[0].indexOf("10"));
+        const literalHover = extension.provideHover(document, literalPosition);
+        assert.match(literalHover.contents.value, /Type: `int`/);
+        const definition = extension.provideDefinition(document, secondReference);
+        assert.equal(definition.position.line, 1);
+        assert.equal(definition.position.character, source.split("\n")[1].indexOf("value"));
+        const references = await extension.provideReferences(document, secondReference, { includeDeclaration: true });
+        assert.equal(references.length, 2);
+        assert.ok(references.every(item => item.range.start.line === 1));
+        const rename = await extension.provideRenameEdits(document, secondReference, "renamed");
+        assert.equal(rename.entries.length, 2);
+        assert.ok(rename.entries.every(item => item.range.start.line === 1));
+    } finally {
+        extension.deactivate();
+        vscodeMock.window.activeTextEditor = undefined;
+        delete vscodeMock.configuration.compilerPath;
+    }
+});
+
+test("compiler-backed completion keeps local symbols inside their function scope", {
+    skip: !hasCompiler
+}, async () => {
+    const sourcePath = path.join(os.tmpdir(), "zplus scoped completions.zp");
+    const source = [
+        "fn first() {",
+        "    let firstOnly: int = 1",
+        "    say(firstOnly)",
+        "}",
+        "fn second(parameter: int) {",
+        "    let secondOnly: int = parameter",
+        "    say(secondOnly)",
+        "}",
+        "fn main() { second(2) }"
+    ].join("\n");
+    const document = documentFrom(source, sourcePath);
+    const context = { subscriptions: [] };
+    vscodeMock.configuration.compilerPath = compiler;
+    vscodeMock.window.activeTextEditor = { document };
+    extension.activate(context);
+    try {
+        await vscodeMock.registrations.commands.find(item => item.name === "zplus.checkFile").callback();
+        const line = source.split("\n")[6];
+        const position = new vscodeMock.Position(6, line.indexOf("(") + 1);
+        const names = extension.provideCompletions(document, position).map(item => String(item.label));
+        assert.ok(names.includes("parameter"));
+        assert.ok(names.includes("secondOnly"));
+        assert.ok(!names.includes("firstOnly"));
+    } finally {
+        extension.deactivate();
+        vscodeMock.window.activeTextEditor = undefined;
+        delete vscodeMock.configuration.compilerPath;
+    }
+});
+
+test("compiler-backed member completion follows the receiver's resolved type", {
+    skip: !hasCompiler
+}, async () => {
+    const sourcePath = path.join(os.tmpdir(), "zplus member completions.zp");
+    const source = [
+        "start {",
+        "    struct Point { x: int }",
+        "    let point = Point(1)",
+        "    say(point.x)",
+        "} stop"
+    ].join("\n");
+    const document = documentFrom(source, sourcePath);
+    const context = { subscriptions: [] };
+    vscodeMock.configuration.compilerPath = compiler;
+    vscodeMock.window.activeTextEditor = { document };
+    extension.activate(context);
+    try {
+        await vscodeMock.registrations.commands.find(item => item.name === "zplus.checkFile").callback();
+        const line = source.split("\n")[3];
+        const position = new vscodeMock.Position(3, line.indexOf("point.") + "point.".length);
+        const names = extension.provideCompletions(document, position).map(item => String(item.label));
+        assert.ok(names.includes("x"));
+        assert.ok(!names.includes("main"));
+    } finally {
+        extension.deactivate();
+        vscodeMock.window.activeTextEditor = undefined;
+        delete vscodeMock.configuration.compilerPath;
     }
 });
 

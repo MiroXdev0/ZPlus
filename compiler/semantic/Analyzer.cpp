@@ -83,15 +83,47 @@ bool parseEnumInteger(
 } // namespace
 
 
-void Analyzer::enterScope() {
-
+void Analyzer::enterScope(
+    const std::vector<zplus::ast::Stmt>* statements,
+    const zplus::ast::Location* anchor
+) {
+    const std::size_t parentId = scopeIds_.empty() ? 0 : scopeIds_.back();
+    const std::size_t scopeId = nextScopeId_++;
+    LanguageScope scope;
+    scope.id = scopeId;
+    scope.parentId = parentId;
+    if (anchor) {
+        scope.sourceFile = anchor->sourceFile;
+        scope.startLine = anchor->line;
+        scope.startColumn = 1;
+        scope.endLine = std::max(anchor->line, anchor->endLine);
+    }
+    if (statements) {
+        for (const auto& statement : *statements) {
+            if (!statement) continue;
+            const auto& location = statement->location;
+            if (scope.sourceFile.empty()) scope.sourceFile = location.sourceFile;
+            if (scope.startLine == 0 || location.line < scope.startLine) {
+                scope.startLine = location.line;
+            }
+            scope.endLine = std::max(scope.endLine,
+                std::max(location.endLine, location.line));
+        }
+    }
+    if (scope.startLine > 0) {
+        scope.startColumn = 1;
+        scope.endColumn = std::numeric_limits<int>::max();
+    }
     scopes_.emplace_back();
+    scopeIds_.push_back(scopeId);
+    languageScopes_.push_back(std::move(scope));
 }
 
 void Analyzer::exitScope() {
 
     if (!scopes_.empty()) {
         scopes_.pop_back();
+        scopeIds_.pop_back();
     }
 }
 
@@ -166,6 +198,9 @@ bool Analyzer::declareSymbol(
         enterScope();
     }
 
+    Symbol stored = symbol;
+    stored.scopeId = scopeIds_.empty() ? 0 : scopeIds_.back();
+
     auto& scope =
         scopes_.back();
 
@@ -177,9 +212,40 @@ bool Analyzer::declareSymbol(
     }
 
     scope.emplace(
-        symbol.name,
-        symbol
+        stored.name,
+        stored
     );
+
+    if (!stored.sourceFile.empty() && stored.declarationLocation.line > 0) {
+        std::string signature;
+        if (stored.type.kind == TypeKind::Function) {
+            signature = "(";
+            for (std::size_t index = 0; index < stored.type.parameters.size(); ++index) {
+                if (index) signature += ", ";
+                signature += typeName(stored.type.parameters[index]);
+            }
+            signature += ") -> ";
+            signature += stored.type.returnType
+                ? typeName(*stored.type.returnType)
+                : "void";
+        }
+        languageSymbols_.push_back({
+            stored.bindingName.empty() ? stored.name : stored.bindingName,
+            stored.originalName.empty() ? stored.name : stored.originalName,
+            stored.kind,
+            typeName(stored.type),
+            signature,
+            stored.ownerType,
+            stored.moduleName,
+            stored.sourceFile,
+            stored.scopeId,
+            stored.declarationLocation.line,
+            stored.declarationLocation.column,
+            stored.isPublic,
+            stored.isConst,
+            stored.isBuiltin
+        });
+    }
 
     return true;
 }
@@ -541,12 +607,18 @@ bool Analyzer::analyze(
 ) {
 
     scopes_.clear();
+    scopeIds_.clear();
     genericTypeScopes_.clear();
     genericParameterScopes_.clear();
     errors_.clear();
     warnings_.clear();
     builtinRegistry_.clear();
     nextBindingId_ = 0;
+    nextScopeId_ = 0;
+    languageSymbols_.clear();
+    languageReferences_.clear();
+    languageScopes_.clear();
+    languageExpressions_.clear();
 
     userTypes_.clear();
     structDeclarations_.clear();
@@ -1176,6 +1248,21 @@ void Analyzer::predeclareTypes(
     const std::vector<zplus::ast::Stmt>& statements
 ) {
 
+    const auto recordType = [this](const std::string& id,
+                                   const std::string& name,
+                                   const std::string& kind,
+                                   const Type& type,
+                                   const zplus::ast::Location& location,
+                                   const std::string& moduleName,
+                                   bool isPublic) {
+        languageSymbols_.push_back({
+            id, name, kind, typeName(type), {}, {}, moduleName,
+            location.sourceFile,
+            scopeIds_.empty() ? 0 : scopeIds_.back(),
+            location.line, location.column, isPublic, false, false
+        });
+    };
+
     std::unordered_map<std::string, std::size_t> publicTypeCounts;
     for (const auto& statement : statements) {
         if (!statement) continue;
@@ -1238,6 +1325,9 @@ void Analyzer::predeclareTypes(
             }
             const Type declarationType = Type::custom(key, genericArguments);
             node->resolvedType = declarationType;
+            recordType("type:" + key, node->name, "struct", declarationType,
+                       node->nameLocation, node->moduleName,
+                       node->moduleName.empty() || node->isPublic);
             popGenericTypeParameters();
             if (!userTypes_.emplace(key, declarationType).second) {
                 error(*node, "duplicate type declaration '" + node->name + "'");
@@ -1279,6 +1369,9 @@ void Analyzer::predeclareTypes(
             }
             const Type declarationType = Type::custom(key, genericArguments);
             node->resolvedType = declarationType;
+            recordType("type:" + key, node->name, "class", declarationType,
+                       node->nameLocation, node->moduleName,
+                       node->moduleName.empty() || node->isPublic);
             popGenericTypeParameters();
             if (!userTypes_.emplace(key, declarationType).second) {
                 error(*node, "duplicate type declaration '" + node->name + "'");
@@ -1309,6 +1402,9 @@ void Analyzer::predeclareTypes(
                 ? node->name
                 : node->moduleName + "::" + node->name;
             enumDeclarations_[key] = node;
+            recordType("type:" + key, node->name, "enum", Type::custom(key),
+                       node->nameLocation, node->moduleName,
+                       node->moduleName.empty() || node->isPublic);
             if (!userTypes_.emplace(key, Type::custom(key)).second) {
                 error(*node, "duplicate type declaration '" + node->name + "'");
             }
@@ -1405,6 +1501,11 @@ void Analyzer::predeclareFunctions(
         symbol.originalName = function->name;
         symbol.moduleName = function->moduleName;
         symbol.sourceFile = function->location.sourceFile;
+        function->bindingName = symbol.name;
+        symbol.bindingName = function->bindingName;
+        symbol.kind = function->ownerClass.empty() ? "function" : "method";
+        symbol.ownerType = function->ownerClass;
+        symbol.declarationLocation = function->nameLocation;
         symbol.isPublic = function->moduleName.empty() || function->isPublic;
 
         symbol.type =
@@ -1746,14 +1847,14 @@ void Analyzer::analyzeTry(
     }
     const DefiniteAssignmentState before =
         snapshotDefiniteAssignment();
-    enterScope();
+    enterScope(&statement.tryBody);
     analyzeBlock(statement.tryBody);
     exitScope();
     DefiniteAssignmentState tryState =
         snapshotDefiniteAssignment();
 
     restoreDefiniteAssignment(before);
-    enterScope();
+    enterScope(&statement.catchBody);
     Symbol errorSymbol;
     errorSymbol.name = statement.catchName;
     errorSymbol.originalName = statement.catchName;
@@ -1787,7 +1888,7 @@ void Analyzer::analyzeDefer(
         error(statement, "defer blocks currently require one direct function call");
         return;
     }
-    enterScope();
+    enterScope(&statement.body, &statement.location);
     analyzeBlock(statement.body);
     exitScope();
 }
@@ -1797,7 +1898,7 @@ void Analyzer::analyzeStart(
     const zplus::ast::StartStatement& statement
 ) {
 
-    enterScope();
+    enterScope(&statement.body, &statement.location);
     predeclareTypes(statement.body);
     predeclareFunctions(statement.body);
 
@@ -2041,6 +2142,8 @@ void Analyzer::analyzeVariable(
     symbol.originalName = statement.name;
     symbol.moduleName = statement.moduleName;
     symbol.sourceFile = statement.location.sourceFile;
+    symbol.kind = statement.isGlobal ? "global" : "variable";
+    symbol.declarationLocation = statement.nameLocation;
     symbol.isPublic = statement.moduleName.empty() || statement.isPublic;
 
     symbol.type =
@@ -2315,7 +2418,7 @@ void Analyzer::analyzeIf(
     const DefiniteAssignmentState before =
         snapshotDefiniteAssignment();
 
-    enterScope();
+    enterScope(&statement.thenBody);
     analyzeBlock(statement.thenBody);
     exitScope();
     DefiniteAssignmentState thenState =
@@ -2323,7 +2426,7 @@ void Analyzer::analyzeIf(
 
     if (statement.hasElse) {
         restoreDefiniteAssignment(before);
-        enterScope();
+        enterScope(&statement.elseBody);
         analyzeBlock(statement.elseBody);
         exitScope();
         DefiniteAssignmentState elseState =
@@ -2362,7 +2465,7 @@ void Analyzer::analyzeWhile(
         snapshotDefiniteAssignment();
     ++loopDepth_;
 
-    enterScope();
+    enterScope(&statement.body, &statement.location);
 
     analyzeBlock(
         statement.body
@@ -2409,7 +2512,7 @@ void Analyzer::analyzeRepeat(
         snapshotDefiniteAssignment();
     ++loopDepth_;
 
-    enterScope();
+    enterScope(&statement.body, &statement.location);
 
     analyzeBlock(
         statement.body
@@ -2426,7 +2529,7 @@ void Analyzer::analyzeFor(
     const zplus::ast::ForStatement& statement
 ) {
 
-    enterScope();
+    enterScope(&statement.body, &statement.location);
 
     if (statement.initializer) {
 
@@ -2548,6 +2651,11 @@ void Analyzer::analyzeFunction(
         symbol.originalName = statement.name;
         symbol.moduleName = statement.moduleName;
         symbol.sourceFile = statement.location.sourceFile;
+        statement.bindingName = symbol.name;
+        symbol.bindingName = statement.bindingName;
+        symbol.kind = statement.ownerClass.empty() ? "function" : "method";
+        symbol.ownerType = statement.ownerClass;
+        symbol.declarationLocation = statement.nameLocation;
         symbol.isPublic = statement.moduleName.empty() || statement.isPublic;
         symbol.type = Type::function(
             std::move(parameterTypes), returnType,
@@ -2709,7 +2817,7 @@ void Analyzer::analyzeFunction(
 
     ++functionDepth_;
 
-    enterScope();
+    enterScope(&statement.body, &statement.nameLocation);
 
     if (!statement.ownerClass.empty()) {
         Symbol receiver;
@@ -2761,6 +2869,10 @@ void Analyzer::analyzeFunction(
             parameter->name;
         symbol.bindingName =
             parameter->bindingName;
+        symbol.originalName = parameter->name;
+        symbol.kind = "parameter";
+        symbol.sourceFile = parameter->location.sourceFile;
+        symbol.declarationLocation = parameter->location;
 
         symbol.type =
             parameterType;
@@ -2898,7 +3010,7 @@ void Analyzer::analyzeSwitch(
             }
         }
 
-        enterScope();
+        enterScope(&caseNode->body, &caseNode->location);
 
         analyzeBlock(
             caseNode->body
@@ -2919,7 +3031,7 @@ void Analyzer::analyzeSwitch(
     if (statement.hasDefault) {
 
         restoreDefiniteAssignment(before);
-        enterScope();
+        enterScope(&statement.defaultBody, &statement.location);
 
         analyzeBlock(
             statement.defaultBody
@@ -3019,6 +3131,15 @@ void Analyzer::analyzeStruct(
                               "' requires a type or default value",
                   zplus::DiagnosticCategory::Type);
         }
+        languageSymbols_.push_back({
+            "member:" + declaredTypeName + "." + field->name,
+            field->name, "field",
+            field->resolvedType ? typeName(*field->resolvedType) : "unknown",
+            {}, declaredTypeName, statement.moduleName, field->location.sourceFile,
+            scopeIds_.empty() ? 0 : scopeIds_.back(),
+            field->location.line, field->location.column,
+            statement.moduleName.empty() || statement.isPublic, false, false
+        });
     }
     popGenericTypeParameters();
 }
@@ -3073,6 +3194,15 @@ void Analyzer::analyzeClass(
             error(*field, "class field '" + field->name +
                               "' requires a type or initializer");
         }
+        languageSymbols_.push_back({
+            "member:" + declaredTypeName + "." + field->name,
+            field->name, "field",
+            field->resolvedType ? typeName(*field->resolvedType) : "unknown",
+            {}, declaredTypeName, statement.moduleName, field->location.sourceFile,
+            scopeIds_.empty() ? 0 : scopeIds_.back(),
+            field->location.line, field->location.column,
+            field->visibility == zplus::ast::MemberVisibility::Public, false, false
+        });
     }
 
     for (const auto& method :
@@ -3129,6 +3259,18 @@ void Analyzer::analyzeEnum(
             value->resolvedValue = nextValue;
             ++nextValue;
         }
+        languageSymbols_.push_back({
+            "member:" + (statement.moduleName.empty()
+                ? statement.name : statement.moduleName + "::" + statement.name) +
+                "." + value->name,
+            value->name, "enumMember", typeName(Type::custom(statement.name)),
+            {}, statement.moduleName.empty() ? statement.name
+                : statement.moduleName + "::" + statement.name,
+            statement.moduleName, value->location.sourceFile,
+            scopeIds_.empty() ? 0 : scopeIds_.back(),
+            value->location.line, value->location.column,
+            statement.moduleName.empty() || statement.isPublic, true, false
+        });
     }
 }
 
@@ -3137,7 +3279,7 @@ void Analyzer::analyzeNamespace(
     const zplus::ast::NamespaceDeclaration& statement
 ) {
 
-    enterScope();
+    enterScope(&statement.body, &statement.location);
     predeclareTypes(statement.body);
     predeclareFunctions(statement.body);
     for (const auto& child : statement.body) {
@@ -3305,6 +3447,40 @@ Type Analyzer::expressionType(
         result = Type::unknown();
     }
     expression.resolvedType = result;
+    LanguageExpression info;
+    info.sourceFile = expression.location.sourceFile;
+    info.kind = zplus::ast::nodeKindName(expression.kind);
+    info.type = typeName(result);
+    info.line = expression.location.line;
+    info.column = expression.location.column;
+    info.endLine = expression.location.endLine;
+    info.endColumn = expression.location.endColumn;
+    if (const auto* identifier = as<zplus::ast::Identifier>(&expression)) {
+        info.symbolId = identifier->bindingName;
+    } else if (const auto* member =
+                   as<zplus::ast::MemberExpression>(&expression)) {
+        info.symbolId = member->languageSymbolId;
+        if (!member->languageSymbolId.empty()) {
+            languageReferences_.push_back({
+                member->languageSymbolId, member->member,
+                member->memberLocation.sourceFile,
+                member->memberLocation.line,
+                member->memberLocation.column, "member"
+            });
+        }
+    }
+    const auto existingExpression = std::find_if(
+        languageExpressions_.begin(), languageExpressions_.end(),
+        [&info](const LanguageExpression& item) {
+            return item.sourceFile == info.sourceFile && item.line == info.line &&
+                item.column == info.column && item.endLine == info.endLine &&
+                item.endColumn == info.endColumn && item.kind == info.kind;
+        });
+    if (existingExpression == languageExpressions_.end()) {
+        languageExpressions_.push_back(std::move(info));
+    } else {
+        *existingExpression = std::move(info);
+    }
     return result;
 }
 
@@ -3458,6 +3634,13 @@ Type Analyzer::typeOfIdentifier(
     expression.bindingName = symbol->bindingName.empty()
         ? symbol->name
         : symbol->bindingName;
+    languageReferences_.push_back({
+        expression.bindingName,
+        expression.name,
+        expression.location.sourceFile,
+        expression.location.line,
+        expression.location.column
+    });
     return symbol->type;
 }
 
@@ -4489,7 +4672,7 @@ Type Analyzer::typeOfLambda(
         if (statement) scanNode(*statement);
     }
 
-    enterScope();
+    enterScope(&expression.body, &expression.location);
     ++functionDepth_;
     currentReturnType_ = returnType;
     currentFunctionName_ = "<lambda>";
@@ -4881,6 +5064,7 @@ Type Analyzer::typeOfCall(
             }
             if (qualifiedRecordCall) {
                 qualifiedRecordMember->resolvedName = structKey;
+                qualifiedRecordMember->languageSymbolId = "type:" + structKey;
             }
             const auto type = userTypes_.find(structKey);
             const Type declarationType = type == userTypes_.end()
@@ -5617,6 +5801,7 @@ Type Analyzer::typeOfMember(
                                       "' has no member '" + expression.member + "'");
                 return Type::unknown();
             }
+            expression.languageSymbolId = "member:" + enumKey + "." + expression.member;
             return Type::custom(
                 enumeration->second->moduleName.empty()
                     ? enumeration->second->name
@@ -5637,6 +5822,8 @@ Type Analyzer::typeOfMember(
                           zplus::DiagnosticCategory::Type);
                     return Type::unknown();
                 }
+                expression.languageSymbolId = "member:" + candidate->moduleName + "::" +
+                    candidate->name + "." + expression.member;
                 return Type::custom(candidate->moduleName + "::" + candidate->name);
             }
         }
@@ -5655,6 +5842,9 @@ Type Analyzer::typeOfMember(
                                       moduleIdentifier->name + "'");
                 return Type::unknown();
             }
+            expression.resolvedName = symbol->bindingName.empty()
+                ? symbol->name : symbol->bindingName;
+            expression.languageSymbolId = expression.resolvedName;
             return symbol->type;
         }
     }
@@ -5697,6 +5887,8 @@ Type Analyzer::typeOfMember(
                                       "' has no member '" + expression.member + "'");
                 return Type::unknown();
             }
+            expression.languageSymbolId = "member:" + objectType.name + "." +
+                expression.member;
             return Type::custom(objectType.name);
         }
         const auto klass = classDeclarations_.find(objectType.name);
@@ -5753,6 +5945,8 @@ Type Analyzer::typeOfMember(
                         : (field->initializer
                                ? expressionType(*field->initializer)
                                : Type::unknown());
+                    expression.languageSymbolId = "member:" + klass->first + "." +
+                        expression.member;
                     return substitute(fieldType, classSubstitution);
                 }
             }
@@ -5781,6 +5975,7 @@ Type Analyzer::typeOfMember(
                 expression.resolvedName = method->internalName.empty()
                     ? klass->second->name + "::" + method->name
                     : method->internalName;
+                expression.languageSymbolId = expression.resolvedName;
                 expression.requiresReceiver = true;
                 return methodType;
             }
@@ -5818,6 +6013,8 @@ Type Analyzer::typeOfMember(
                         : field->type
                         ? resolveType(*field->type)
                         : Type::unknown();
+                    expression.languageSymbolId = "member:" + structure->first + "." +
+                        expression.member;
                     return substitute(fieldType, substitutions);
                 }
             }

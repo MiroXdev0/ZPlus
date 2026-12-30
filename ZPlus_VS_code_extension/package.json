@@ -2,7 +2,7 @@
     "name": "zplus-language",
     "displayName": "Z+ Programming Language",
     "description": "Official VS Code developer tools for the Z+ programming language and compiler.",
-    "version": "1.3.5",
+    "version": "1.4.2",
     "publisher": "MiroXdev0",
     "license": "Apache-2.0",
     "homepage": "https://z-plus-lang.vercel.app/",
@@ -18,7 +18,7 @@
     "icon": "icons/zplus.icon.png",
     "scripts": {
         "test": "node --test",
-        "check": "node --check extension.js && node --check lib/compiler.js && node --check lib/diagnostics.js && node --check lib/formatter.js && node --check lib/project-tooling.js && node --check lib/workspace-index.js && node --check test/extension.test.js"
+        "check": "node --check extension.js && node --check lib/compiler.js && node --check lib/diagnostics.js && node --check lib/formatter.js && node --check lib/project-tooling.js && node --check lib/workspace-index.js && node --check lib/semantic-tokens.js && node --check test/extension.test.js"
     },
 
     "engines": {

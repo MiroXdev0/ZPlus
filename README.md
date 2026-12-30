@@ -8,7 +8,7 @@ Z+ supports typed variables, functions, control flow, arrays, structs, classes, 
 
 The compiler is `zp`. [ZPBuild](./docs/ZBUILD.md) (`zpbuild`) builds configured projects and runs their tests; [ZPM](./docs/ZPM.md) (`zpm`) manages packages and dependencies. `zbuild` is a compatibility executable for ZPBuild.
 
-This checkout reports compiler version **1.4.1-lowlevel-beta**; ZPBuild and ZPM each report **1.0.0**. Z+ is under active development. Windows x86-64 is the primary tested host for interpreter and native PE execution. Linux x86-64 build and ELF paths are present, but this checkout has not been verified on Linux. macOS is unsupported, and `x86_64-freestanding` is experimental.
+This checkout reports compiler version **1.4.2**; ZPBuild and ZPM each report **1.0.0**. Z+ is under active development. Windows x86-64 is the primary tested host for interpreter and native PE execution. Linux x86-64 build and ELF paths are present, but this checkout has not been verified on Linux. macOS is unsupported, and `x86_64-freestanding` is experimental.
 
 ## Install or build
 

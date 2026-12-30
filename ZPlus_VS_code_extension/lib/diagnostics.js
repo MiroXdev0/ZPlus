@@ -22,7 +22,19 @@ function parseDiagnostics(output) {
                     message: value.message,
                     file: typeof value.file === "string" ? value.file : "",
                     line: value.line,
-                    column: value.column
+                    column: value.column,
+                    sourceLine: typeof value.sourceLine === "string" ? value.sourceLine : "",
+                    suggestion: typeof value.suggestion === "string" ? value.suggestion : "",
+                    relatedInformation: Array.isArray(value.relatedInformation)
+                        ? value.relatedInformation.filter(item => item && typeof item.message === "string" &&
+                            Number.isInteger(item.line) && Number.isInteger(item.column))
+                            .map(item => ({
+                                message: item.message,
+                                file: typeof item.file === "string" ? item.file : "",
+                                line: item.line,
+                                column: item.column
+                            }))
+                        : []
                 });
             }
             continue;
@@ -39,7 +51,8 @@ function parseDiagnostics(output) {
                 message: match[2],
                 file: match.length === 6 ? match[3] : "",
                 line: Number(match.length === 6 ? match[4] : match[3]),
-                column: Number(match.length === 6 ? match[5] : match[4])
+                column: Number(match.length === 6 ? match[5] : match[4]),
+                relatedInformation: []
             });
         }
     }

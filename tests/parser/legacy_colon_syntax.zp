@@ -1,0 +1,3 @@
+fn main():
+    say(1)
+end

@@ -11,7 +11,7 @@ Z+ is a statically typed programming language implemented in C++20. Its compiler
         -> verification/optimization -> interpreter or native x86-64 backend
 ```
 
-The interpreter and native compiler share typed IR, but their feature coverage is not identical. `int` is signed 64-bit and `number` is IEEE-754 binary64; they are distinct. The current compiler version is `1.4.1-lowlevel-beta`. ZPM and ZPBuild are separately versioned at `1.0.0` in CMake. Windows x86-64 is exercised for interpreter and native PE builds here. Linux x86-64 ELF paths and compiler tests exist but need Linux execution to verify; macOS is unsupported. `x86_64-freestanding` is experimental.
+The interpreter and native compiler share typed IR, but their feature coverage is not identical. `int` is signed 64-bit and `number` is IEEE-754 binary64; they are distinct. The current compiler version is `1.4.2`. ZPM and ZPBuild are separately versioned at `1.0.0` in CMake. Windows x86-64 is exercised for interpreter and native PE builds here. Linux x86-64 ELF paths and compiler tests exist but need Linux execution to verify; macOS is unsupported. `x86_64-freestanding` is experimental.
 
 New programs should use brace blocks and `start { ... } stop` or `fn main()`. Matching `end <kind>` terminators remain accepted after blocks for compatibility; `stop` remains the entry-block terminator. Consult [docs/syntax.md](./docs/syntax.md) for implemented grammar and limits.
 

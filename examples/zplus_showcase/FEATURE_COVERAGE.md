@@ -1,6 +1,6 @@
 # Feature coverage
 
-Verified with `bin/zp.exe` version `1.4.1-lowlevel-beta` on Windows x86-64. The main entry and typed input example were checked and run in the interpreter, built for the Windows native backend, and executed. The closure example was checked and run in the interpreter; native execution failed as described below.
+Verified with `bin/zp.exe` version `1.4.2` on Windows x86-64. The main entry and typed input example were checked and run in the interpreter, built for the Windows native backend, and executed. The closure example was checked and run in the interpreter; native execution failed as described below.
 
 | Feature | Demonstrated by | Interpreter | Native backend |
 |---|---|---|---|

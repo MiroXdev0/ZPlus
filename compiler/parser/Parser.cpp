@@ -34,6 +34,13 @@ void setLocation(
         static_cast<int>(token.value.size());
 }
 
+template <typename T>
+void setEndLocation(T& node, const Token& token) {
+    node.location.endLine = token.line;
+    node.location.endColumn = token.column +
+        static_cast<int>(token.value.size());
+}
+
 bool isStatementBoundary(TokenType type) {
 
     return
@@ -926,8 +933,9 @@ Parser::parseVariable(
         return nullptr;
     }
 
-    declaration->name =
-        current().value;
+    declaration->name = current().value;
+    declaration->nameLocation = zplus::ast::Location(
+        current().line, current().column, current().sourceFile);
 
     advance();
 
@@ -996,6 +1004,7 @@ Parser::parseStartBlock() {
         const Token opening = previous();
         statement->body = parseBracedBody(opening, "start");
         consumeExplicitTerminator(TokenType::Stop, "start", opening);
+        setEndLocation(*statement, previous());
         return statement;
     }
 
@@ -1062,6 +1071,7 @@ Parser::parseIfStatement() {
                 }
                 const Token elseIfOpening = previous();
                 elseIf->thenBody = parseBracedBody(elseIfOpening, "if", true);
+                setEndLocation(*elseIf, previous());
                 currentIf->elseBody.push_back(std::move(elseIf));
                 currentIf = static_cast<zplus::ast::IfStatement*>(
                     currentIf->elseBody.back().get());
@@ -1078,6 +1088,7 @@ Parser::parseIfStatement() {
         }
 
         consumeExplicitTerminator(TokenType::If, "if", opening);
+        setEndLocation(*statement, previous());
         return statement;
     }
 
@@ -1093,6 +1104,7 @@ Parser::parseIfStatement() {
         statement->elseBody = parseUntil(TokenType::End);
     }
     consume(TokenType::End, "expected 'end' after if");
+    setEndLocation(*statement, previous());
 
     return statement;
 }
@@ -1128,6 +1140,7 @@ Parser::parseWhileStatement() {
         const Token opening = previous();
         statement->body = parseBracedBody(opening, "while");
         consumeExplicitTerminator(TokenType::While, "while", opening);
+        setEndLocation(*statement, previous());
         return statement;
     }
 
@@ -1137,6 +1150,7 @@ Parser::parseWhileStatement() {
     skipNewlines();
     statement->body = parseUntil(TokenType::End);
     consume(TokenType::End, "expected 'end' after while");
+    setEndLocation(*statement, previous());
 
     return statement;
 }
@@ -1182,6 +1196,7 @@ Parser::parseRepeatStatement() {
         const Token opening = previous();
         statement->body = parseBracedBody(opening, "repeat");
         consumeExplicitTerminator(TokenType::Repeat, "repeat", opening);
+        setEndLocation(*statement, previous());
         return statement;
     }
 
@@ -1191,6 +1206,7 @@ Parser::parseRepeatStatement() {
     skipNewlines();
     statement->body = parseUntil(TokenType::End);
     consume(TokenType::End, "expected 'end' after repeat");
+    setEndLocation(*statement, previous());
 
     return statement;
 }
@@ -1508,6 +1524,7 @@ Parser::parseForStatement() {
         const Token opening = previous();
         statement->body = parseBracedBody(opening, "for");
         consumeExplicitTerminator(TokenType::For, "for", opening);
+        setEndLocation(*statement, previous());
         return statement;
     }
 
@@ -1517,6 +1534,7 @@ Parser::parseForStatement() {
     skipNewlines();
     statement->body = parseUntil(TokenType::End);
     consume(TokenType::End, "expected 'end' after for");
+    setEndLocation(*statement, previous());
 
     return statement;
 }
@@ -1552,8 +1570,9 @@ Parser::parseFunction() {
         return nullptr;
     }
 
-    function->name =
-        current().value;
+    function->name = current().value;
+    function->nameLocation = zplus::ast::Location(
+        current().line, current().column, current().sourceFile);
 
     advance();
 
@@ -1601,6 +1620,7 @@ Parser::parseFunction() {
         const Token opening = previous();
         function->body = parseBracedBody(opening, "fn");
         consumeExplicitTerminator(TokenType::Fn, "fn", opening);
+        setEndLocation(*function, previous());
         return function;
     }
 
@@ -1613,6 +1633,7 @@ Parser::parseFunction() {
     skipNewlines();
     function->body = parseUntil(TokenType::End);
     consume(TokenType::End, "expected 'end' after function");
+    setEndLocation(*function, previous());
 
     return function;
 }
@@ -1823,6 +1844,7 @@ Parser::parseTryStatement() {
         const Token catchOpening = previous();
         statement->catchBody = parseBracedBody(catchOpening, "catch");
         consumeExplicitTerminator(TokenType::Try, "try", opening);
+        setEndLocation(*statement, previous());
         return statement;
     }
 
@@ -1845,6 +1867,7 @@ Parser::parseTryStatement() {
     skipNewlines();
     statement->catchBody = parseUntil(TokenType::End);
     consume(TokenType::End, "expected 'end' after 'catch' block");
+    setEndLocation(*statement, previous());
     return statement;
 }
 
@@ -1858,6 +1881,7 @@ Parser::parseDeferStatement() {
         const Token opening = previous();
         statement->body = parseBracedBody(opening, "defer");
         consumeExplicitTerminator(TokenType::Defer, "defer", opening);
+        setEndLocation(*statement, previous());
         return statement;
     }
 
@@ -1866,6 +1890,7 @@ Parser::parseDeferStatement() {
     skipNewlines();
     statement->body = parseUntil(TokenType::End);
     consume(TokenType::End, "expected 'end' after 'defer' block");
+    setEndLocation(*statement, previous());
     return statement;
 }
 
@@ -3261,6 +3286,8 @@ Parser::parseMember(
 
     expression->member =
         current().value;
+    expression->memberLocation = zplus::ast::Location(
+        current().line, current().column, current().sourceFile);
 
     advance();
 
@@ -4190,8 +4217,9 @@ Parser::parseStruct() {
         return nullptr;
     }
 
-    declaration->name =
-        current().value;
+    declaration->name = current().value;
+    declaration->nameLocation = zplus::ast::Location(
+        current().line, current().column, current().sourceFile);
 
     advance();
 
@@ -4392,8 +4420,9 @@ Parser::parseClass() {
         return nullptr;
     }
 
-    declaration->name =
-        current().value;
+    declaration->name = current().value;
+    declaration->nameLocation = zplus::ast::Location(
+        current().line, current().column, current().sourceFile);
 
     advance();
 
@@ -4582,8 +4611,9 @@ Parser::parseEnum() {
         return nullptr;
     }
 
-    declaration->name =
-        current().value;
+    declaration->name = current().value;
+    declaration->nameLocation = zplus::ast::Location(
+        current().line, current().column, current().sourceFile);
 
     advance();
 

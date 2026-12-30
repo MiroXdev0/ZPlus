@@ -1,8 +1,3 @@
 User-agent: *
 Allow: /
-Disallow: /dashboard
-Disallow: /login
-Disallow: /register
-Disallow: /publish
-
 Sitemap: https://z-plus-lang.vercel.app/sitemap.xml

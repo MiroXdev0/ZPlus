@@ -134,7 +134,7 @@
             "patterns": [
                 {
                     "name": "keyword.control.zplus",
-                    "match": "\\b(?:start|stop|end|if|else|while|for|repeat|switch|case|default|break|continue|return|use)\\b"
+                    "match": "\\b(?:start|stop|end|if|else|while|for|repeat|switch|case|default|break|continue|return|use|try|catch|throw|defer)\\b"
                 },
                 {
                     "name": "storage.type.function.zplus",
@@ -142,7 +142,7 @@
                 },
                 {
                     "name": "keyword.other.zplus",
-                    "match": "\\b(?:import|export|pub|as|struct|class|enum|namespace|public|private|protected|this)\\b"
+                    "match": "\\b(?:import|export|pub|as|struct|class|enum|namespace|public|private|protected|this|extern|unsafe)\\b"
                 },
                 {
                     "name": "keyword.operator.word.zplus",

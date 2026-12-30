@@ -638,6 +638,8 @@ struct MemberExpression final : Expression {
     bool pointerAccess = false;
 
     mutable std::string resolvedName;
+    mutable std::string languageSymbolId;
+    Location memberLocation;
 
     mutable bool requiresReceiver = false;
     mutable std::vector<zplus::semantic::Type> resolvedGenericTypeArguments;
@@ -747,6 +749,7 @@ struct VariableDeclaration final : Statement {
     }
 
     std::string name;
+    Location nameLocation;
 
     TypePtr type;
 
@@ -993,6 +996,9 @@ struct FunctionDeclaration final : Statement {
     }
 
     std::string name;
+    Location nameLocation;
+
+    mutable std::string bindingName;
 
     std::vector<GenericParameter> genericParameters;
     std::vector<ParameterPtr> parameters;
@@ -1070,6 +1076,7 @@ struct StructDeclaration final : Statement {
     }
 
     std::string name;
+    Location nameLocation;
 
     std::vector<GenericParameter> genericParameters;
     std::vector<
@@ -1123,6 +1130,7 @@ struct ClassDeclaration final : Statement {
     }
 
     std::string name;
+    Location nameLocation;
 
     std::string baseClass;
 
@@ -1176,6 +1184,7 @@ struct EnumDeclaration final : Statement {
     }
 
     std::string name;
+    Location nameLocation;
 
     std::vector<
         std::unique_ptr<EnumValue>

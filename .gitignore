@@ -94,6 +94,28 @@ pnpm-debug.log*
 my_own_tests
 temp.*
 $tempReleaseBin
-test_program/
+# Keep local test_program experiments ignored, but retain fixtures used by
+# registered CTest integrations.
+test_program/*
+!test_program/zbuild_multi/
+!test_program/audio/
+!test_program/backend/
+!test_program/stdlib_showcase.zp
+
+test_program/zbuild_multi/*
+!test_program/zbuild_multi/**
+
+test_program/audio/*
+!test_program/audio/assets/
+test_program/audio/assets/*
+!test_program/audio/assets/tone.wav
+!test_program/audio/assets/tone.ogg
+!test_program/audio/assets/tone.mp3
+
+test_program/backend/*
+!test_program/backend/hello_server.zp
+!test_program/backend/rest_api.zp
+!test_program/backend/multi_client_server.zp
+!test_program/backend/external_api_client.zp
 /bin/
 /tests/my own tests/

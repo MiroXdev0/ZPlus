@@ -1,13 +1,13 @@
 ---
 name: zplus
-description: Write, understand, debug, and build Z+ applications using the implemented Z+ 1.4.1-lowlevel-beta language, standard library, ZPG, ZPM, and ZPBuild APIs.
+description: Write, understand, debug, and build Z+ applications using the implemented Z+ 1.4.2 language, standard library, ZPG, ZPM, and ZPBuild APIs.
 ---
 
 # Z+ programming
 
 Use this skill when creating or debugging `.zp` programs, `.zh` modules,
 standard-library calls, graphics applications, packages, or ZPBuild projects.
-It targets **Z+ compiler 1.4.1-lowlevel-beta**. ZPM and ZPBuild have separate
+It targets **Z+ compiler 1.4.2**. ZPM and ZPBuild have separate
 component versions.
 
 ## Workflow

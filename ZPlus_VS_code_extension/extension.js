@@ -8,6 +8,7 @@ const { parseDiagnostics } = require("./lib/diagnostics");
 const { formatText, formatSelectedLines } = require("./lib/formatter");
 const { createProjectTooling } = require("./lib/project-tooling");
 const { WorkspaceIndex } = require("./lib/workspace-index");
+const { tokenTypes, tokenModifiers, semanticTokenData, compilerTokenData } = require("./lib/semantic-tokens");
 
 const keywords = [
     "start", "stop", "fn", "return", "let", "const", "if", "else", "end",
@@ -36,15 +37,18 @@ const diagnosticsByRoot = new Map();
 const workspaceIndex = new WorkspaceIndex();
 const symbolParseCache = new Map();
 const visibleSymbolCache = new Map();
+const compilerLanguageInfo = new Map();
 let diagnosticCollection;
 let outputChannel;
 let statusItem;
 let projectTooling;
+let semanticTokensChanged;
 
 function activate(context) {
     outputChannel = vscode.window.createOutputChannel("Z+");
     diagnosticCollection = vscode.languages.createDiagnosticCollection("zplus");
-    context.subscriptions.push(outputChannel, diagnosticCollection);
+    semanticTokensChanged = new vscode.EventEmitter();
+    context.subscriptions.push(outputChannel, diagnosticCollection, semanticTokensChanged);
     projectTooling = createProjectTooling(vscode, {
         executeCompiler,
         getZBuildPath,
@@ -90,6 +94,7 @@ function activate(context) {
         }),
         vscode.workspace.onDidCloseTextDocument(document => {
             const key = document.uri.toString();
+            compilerLanguageInfo.delete(key);
             clearDiagnosticsForRoot(document.uri);
             clearTimeout(timers.get(key));
             timers.delete(key);
@@ -118,6 +123,23 @@ function activate(context) {
         vscode.languages.registerCompletionItemProvider(language, {
             provideCompletionItems: (document, position) => provideCompletions(document, position)
         }),
+        vscode.languages.registerDocumentSemanticTokensProvider(language, {
+            onDidChangeSemanticTokens: semanticTokensChanged.event,
+            provideDocumentSemanticTokens: document => {
+                const builder = new vscode.SemanticTokensBuilder();
+                const cached = compilerLanguageInfo.get(document.uri.toString());
+                const data = cached && cached.version === document.version
+                    ? compilerTokenData(cached.info)
+                    : semanticTokenData(document.getText());
+                let line = 0, character = 0;
+                for (let i = 0; i < data.length; i += 5) {
+                    line += data[i];
+                    character = data[i] === 0 ? character + data[i + 1] : data[i + 1];
+                    builder.push(line, character, data[i + 2], data[i + 3], data[i + 4]);
+                }
+                return builder.build();
+            }
+        }, new vscode.SemanticTokensLegend(tokenTypes, tokenModifiers)),
         vscode.languages.registerHoverProvider(language, {
             provideHover: (document, position) => provideHover(document, position)
         }),
@@ -295,6 +317,17 @@ function publishDiagnostics(output, document, compiledSourcePath = document.uri.
         const diagnostic = new vscode.Diagnostic(range, item.message, severity);
         diagnostic.source = "Z+";
         if (item.code) diagnostic.code = item.code;
+        if (item.suggestion) diagnostic.message += `\nSuggestion: ${item.suggestion}`;
+        if (item.relatedInformation && vscode.DiagnosticRelatedInformation) {
+            diagnostic.relatedInformation = item.relatedInformation.map(related => {
+                const uri = related.file ? vscode.Uri.file(related.file) : document.uri;
+                return new vscode.DiagnosticRelatedInformation(
+                    new vscode.Location(uri, new vscode.Range(
+                        Math.max(0, related.line - 1), Math.max(0, related.column - 1),
+                        Math.max(0, related.line - 1), Math.max(0, related.column)
+                    )), related.message);
+            });
+        }
         grouped.get(key).diagnostics.push(diagnostic);
     }
 
@@ -332,18 +365,43 @@ async function checkFile(document) {
     runningChecks.set(key, { version, controller });
 
     try {
-        const result = await executeCompiler(
+        let result = await executeCompiler(
             getCompilerPath(),
-            ["check", document.uri.fsPath, "--source-stdin", "--diagnostics=json"],
+            ["check", document.uri.fsPath, "--source-stdin", "--diagnostics=json", "--language-info=v2"],
             {
                 cwd: path.dirname(document.uri.fsPath),
                 input: document.getText(),
                 signal: controller.signal
             }
         );
+        if (result.code !== 0 && /unknown option '--language-info=v2'/i.test(result.stderr)) {
+            result = await executeCompiler(
+                getCompilerPath(),
+                ["check", document.uri.fsPath, "--source-stdin", "--diagnostics=json", "--language-info=json"],
+                { cwd: path.dirname(document.uri.fsPath), input: document.getText(), signal: controller.signal }
+            );
+        }
+        if (result.code !== 0 && /unknown option '--language-info=json'/i.test(result.stderr)) {
+            result = await executeCompiler(
+                getCompilerPath(),
+                ["check", document.uri.fsPath, "--source-stdin", "--diagnostics=json"],
+                { cwd: path.dirname(document.uri.fsPath), input: document.getText(), signal: controller.signal }
+            );
+        }
         if (runningChecks.get(key)?.version !== version || document.version !== version) return;
 
-        const output = `${result.stderr}\n${result.stdout}`;
+        let languageInfo;
+        if (result.code === 0) {
+            try {
+                const parsed = JSON.parse(result.stdout);
+                if (parsed.protocolVersion === 1 || parsed.protocolVersion === 2) languageInfo = parsed;
+            } catch { }
+        }
+        if (languageInfo) {
+            compilerLanguageInfo.set(key, { version, text: document.getText(), info: languageInfo });
+            semanticTokensChanged.fire();
+        }
+        const output = `${result.stderr}\n${languageInfo ? "" : result.stdout}`;
         publishDiagnostics(result.stderr, document);
         if (result.code !== 0 || output.trim()) {
             outputChannel.appendLine(`---- Z+ Check (${document.uri.fsPath}) ----`);
@@ -919,6 +977,10 @@ function provideCompletions(document, position) {
             items.at(-1).tags = [vscode.CompletionItemTag.Deprecated];
         }
     }
+    const compilerItems = compilerCompletions(document, position, add);
+    if (compilerItems) {
+        return [...new Map([...items, ...compilerItems].map(item => [String(item.label), item])).values()];
+    }
     const symbols = parseVisibleSymbols(document);
     const linePrefix = position
         ? document.lineAt(position.line).text.slice(0, position.character)
@@ -949,13 +1011,160 @@ function provideCompletions(document, position) {
     return [...new Map(items.map(item => [String(item.label), item])).values()];
 }
 
+function compilerCompletions(document, position, add) {
+    const cached = compilerLanguageInfo.get(document.uri.toString());
+    if (!cached || cached.info.protocolVersion < 2 || !Array.isArray(cached.info.scopes)) return undefined;
+    const text = document.getText();
+    const linePrefix = document.lineAt(position.line).text.slice(0, position.character);
+    const qualifier = linePrefix.match(/([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)?$/);
+    let unchangedPrefix = text.slice(0, document.offsetAt(position));
+    if (qualifier) unchangedPrefix = unchangedPrefix.slice(0, unchangedPrefix.length - qualifier[0].length);
+    else unchangedPrefix = unchangedPrefix.replace(/[A-Za-z_]\w*$/, "");
+    if (cached.version !== document.version &&
+        cached.text.slice(0, unchangedPrefix.length) !== unchangedPrefix) return undefined;
+
+    const info = cached.info;
+    const ownFile = normalizedFilePath(document.uri.fsPath);
+    const scopeContains = scope => scope.file && normalizedFilePath(scope.file) === ownFile &&
+        scope.startLine > 0 && (position.line + 1 > scope.startLine ||
+            position.line + 1 === scope.startLine && position.character + 1 >= scope.startColumn) &&
+        (position.line + 1 < scope.endLine ||
+            position.line + 1 === scope.endLine && position.character + 1 <= scope.endColumn);
+    let activeScope = info.scopes.filter(scopeContains).sort((a, b) =>
+        (a.endLine - a.startLine) - (b.endLine - b.startLine))[0];
+    if (!activeScope) activeScope = info.scopes.find(scope => scope.id === 0);
+    const visibleScopes = new Set([0]);
+    while (activeScope) {
+        visibleScopes.add(activeScope.id);
+        if (activeScope.parentId === activeScope.id) break;
+        activeScope = info.scopes.find(scope => scope.id === activeScope.parentId);
+    }
+
+    if (qualifier) {
+        const receiver = qualifier[1];
+        const receiverColumn = linePrefix.lastIndexOf(receiver) + 1;
+        const receiverLine = position.line + 1;
+        const expression = info.expressions.find(item =>
+            item.file && normalizedFilePath(item.file) === ownFile &&
+            item.line === receiverLine && item.column === receiverColumn &&
+            item.kind === "Identifier" && item.type && item.type !== "unknown");
+        if (!expression) return undefined;
+        const typeName = expression.type.replace(/\s*\[\]$|\s*\*$/, "");
+        const owner = info.symbols.find(symbol =>
+            ["struct", "class", "enum"].includes(symbol.kind) && symbol.type === typeName);
+        const ownerType = owner ? owner.id.replace(/^type:/, "") : typeName;
+        const members = info.symbols.filter(symbol => symbol.ownerType === ownerType &&
+            ["field", "method", "function", "enumMember"].includes(symbol.kind) &&
+            (symbol.isPublic || normalizedFilePath(symbol.file) === ownFile) &&
+            symbol.name.startsWith(qualifier[2] || ""));
+        for (const symbol of members) add(symbol.name,
+            ["method", "function"].includes(symbol.kind) ? vscode.CompletionItemKind.Function
+                : symbol.kind === "enumMember" ? vscode.CompletionItemKind.EnumMember
+                    : vscode.CompletionItemKind.Field,
+            symbol.signature ? `${symbol.kind}: ${symbol.signature}` : `${symbol.kind}: ${symbol.type}`,
+            symbol.signature ? new vscode.SnippetString(`${symbol.name}($1)`) : undefined);
+        return members;
+    }
+
+    const visible = info.symbols.filter(symbol => visibleScopes.has(symbol.scope) &&
+        !["field", "method", "enumMember"].includes(symbol.kind) &&
+        (symbol.public || normalizedFilePath(symbol.file) === ownFile) &&
+        (symbol.kind === "function" || symbol.kind === "struct" || symbol.kind === "class" ||
+            symbol.kind === "enum" || symbol.line < position.line + 1 ||
+            symbol.line === position.line + 1 && symbol.column + symbol.name.length <= position.character + 1));
+    const names = new Map();
+    for (const symbol of visible) names.set(symbol.name, (names.get(symbol.name) || 0) + 1);
+    const filtered = visible.filter(symbol => !symbol.module || names.get(symbol.name) === 1);
+    for (const symbol of filtered) {
+        const kind = symbol.kind === "function" ? vscode.CompletionItemKind.Function
+            : symbol.kind === "struct" ? vscode.CompletionItemKind.Struct
+                : symbol.kind === "class" || symbol.kind === "enum" ? vscode.CompletionItemKind.Class
+                    : symbol.kind === "constant" ? vscode.CompletionItemKind.Constant
+                        : vscode.CompletionItemKind.Variable;
+        add(symbol.name, kind,
+            symbol.signature ? `${symbol.kind}: ${symbol.signature}` : `${symbol.kind}: ${symbol.type}`,
+            symbol.signature ? new vscode.SnippetString(`${symbol.name}($1)`) : undefined);
+    }
+    return filtered;
+}
+
 function wordAt(document, position) {
     const range = document.getWordRangeAtPosition(position);
     return range ? { name: document.getText(range), range } : undefined;
 }
 
+function compilerSymbolAt(document, position) {
+    const cached = compilerLanguageInfo.get(document.uri.toString());
+    if (!cached || cached.version !== document.version) return undefined;
+    const { info } = cached;
+    const line = position.line + 1;
+    const character = position.character + 1;
+    const declarations = info.symbols.filter(symbol => symbol.line === line &&
+        character >= symbol.column && character < symbol.column + symbol.name.length);
+    const references = info.references.filter(reference => reference.line === line &&
+        character >= reference.column && character < reference.column + reference.name.length);
+    const match = declarations[0] || references[0];
+    if (!match) return undefined;
+    const symbol = info.symbols.find(item => item.id === (match.id || match.symbolId));
+    return symbol ? { info, symbol } : undefined;
+}
+
+function compilerLocations(info, symbolId, includeDeclaration) {
+    const locations = [];
+    const add = (file, line, column, name) => {
+        if (!file || line < 1 || column < 1) return;
+        const uri = vscode.Uri.file(file);
+        locations.push(new vscode.Location(uri, new vscode.Range(
+            line - 1, column - 1, line - 1, column - 1 + name.length)));
+    };
+    if (includeDeclaration) {
+        for (const symbol of info.symbols) {
+            if (symbol.id === symbolId) add(symbol.file, symbol.line, symbol.column, symbol.name);
+        }
+    }
+    for (const reference of info.references) {
+        if (reference.symbolId === symbolId) {
+            add(reference.file, reference.line, reference.column, reference.name);
+        }
+    }
+    const unique = new Map(locations.map(location => [
+        `${normalizedFilePath(location.uri.fsPath)}:${location.range.start.line}:${location.range.start.character}`,
+        location
+    ]));
+    return [...unique.values()];
+}
+
 function provideHover(document, position) {
     const word = wordAt(document, position);
+    const compilerSelection = word && compilerSymbolAt(document, position);
+    if (compilerSelection) {
+        const symbol = compilerSelection.symbol;
+        const detail = symbol.signature
+            ? `\`\`\`zp\n${symbol.name}${symbol.signature}\n\`\`\``
+            : `**Z+ ${symbol.kind}** \`${symbol.name}\``;
+        const type = symbol.type && symbol.type !== "function" ? `\n\nType: \`${symbol.type}\`` : "";
+        return new vscode.Hover(new vscode.MarkdownString(`${detail}${type}`), word.range);
+    }
+    const cached = compilerLanguageInfo.get(document.uri.toString());
+    if (cached && cached.version === document.version && cached.info.protocolVersion >= 2) {
+        const line = position.line + 1;
+        const column = position.character + 1;
+        const expression = cached.info.expressions.find(item =>
+            item.file && normalizedFilePath(item.file) === normalizedFilePath(document.uri.fsPath) &&
+            item.type && item.type !== "unknown" &&
+            ((item.endLine > 0 &&
+                (line > item.line || line === item.line && column >= item.column) &&
+                (line < item.endLine || line === item.endLine && column <= item.endColumn)) ||
+                (line === item.line && column >= item.column &&
+                    column <= item.column + (word ? word.name.length : 1))));
+        if (expression) {
+            return new vscode.Hover(new vscode.MarkdownString(
+                `**Z+ expression**\n\nType: \`${expression.type}\``), word ? word.range :
+                new vscode.Range(expression.line - 1, expression.column - 1,
+                    Math.max(expression.line - 1, expression.endLine - 1),
+                    Math.max(expression.column, expression.endColumn) - 1));
+        }
+    }
     if (!word) return undefined;
     const reference = qualifiedReferenceAt(document, position);
     let content;
@@ -982,6 +1191,12 @@ function provideHover(document, position) {
 function provideDefinition(document, position) {
     const word = wordAt(document, position);
     if (!word) return undefined;
+    const compilerSelection = compilerSymbolAt(document, position);
+    if (compilerSelection) {
+        const symbol = compilerSelection.symbol;
+        return new vscode.Location(vscode.Uri.file(symbol.file),
+            new vscode.Position(symbol.line - 1, symbol.column - 1));
+    }
     const reference = qualifiedReferenceAt(document, position);
     const symbol = findSymbol(parseVisibleSymbols(document), word.name, reference && reference.moduleAlias);
     if (!symbol) return undefined;
@@ -1083,6 +1298,11 @@ function importsDocument(document, definitionPath) {
 async function findReferences(document, position, includeDeclaration, token) {
     const word = wordAt(document, position);
     if (!word) return [];
+    if (token && token.isCancellationRequested) return [];
+    const compilerSelection = compilerSymbolAt(document, position);
+    if (compilerSelection) {
+        return compilerLocations(compilerSelection.info, compilerSelection.symbol.id, includeDeclaration);
+    }
     const qualified = qualifiedReferenceAt(document, position);
     const symbol = findSymbol(parseVisibleSymbols(document), word.name,
         qualified && qualified.moduleAlias);
@@ -1151,7 +1371,24 @@ async function provideWorkspaceSymbols(query, token) {
         namespace: vscode.SymbolKind.Namespace, variable: vscode.SymbolKind.Variable,
         constant: vscode.SymbolKind.Constant };
     const result = [];
+    const compilerFiles = new Set();
+    for (const document of (vscode.workspace.textDocuments || [])) {
+        if (token && token.isCancellationRequested) return [];
+        const cached = compilerLanguageInfo.get(document.uri.toString());
+        if (!cached || cached.version !== document.version || cached.text !== document.getText()) continue;
+        const file = normalizedFilePath(document.uri.fsPath);
+        compilerFiles.add(file);
+        for (const symbol of cached.info.symbols) {
+            if (symbol.builtin || !symbol.file || normalizedFilePath(symbol.file) !== file ||
+                (needle && !symbol.name.toLowerCase().includes(needle))) continue;
+            const kind = kindMap[symbol.kind] || vscode.SymbolKind.Variable;
+            result.push(new vscode.SymbolInformation(symbol.name, kind, symbol.kind,
+                new vscode.Location(vscode.Uri.file(symbol.file), new vscode.Position(
+                    Math.max(0, symbol.line - 1), Math.max(0, symbol.column - 1)))));
+        }
+    }
     for (const source of documents) {
+        if (compilerFiles.has(normalizedFilePath(source.uri.fsPath))) continue;
         for (const symbol of parseSymbols(source)) {
             if (needle && !symbol.name.toLowerCase().includes(needle)) continue;
             const start = new vscode.Position(symbol.line, symbol.column);
@@ -1160,7 +1397,12 @@ async function provideWorkspaceSymbols(query, token) {
                 new vscode.Location(source.uri, start)));
         }
     }
-    return result;
+    const unique = new Map(result.map(symbol => [
+        `${normalizedFilePath(symbol.location.uri.fsPath)}:${symbol.location.range.start.line}:` +
+        `${symbol.location.range.start.character}:${symbol.name}`,
+        symbol
+    ]));
+    return [...unique.values()];
 }
 
 function currentCall(document, position) {
@@ -1232,6 +1474,7 @@ function deactivate() {
     runningUserCommands.clear();
     visibleSymbolCache.clear();
     symbolParseCache.clear();
+    compilerLanguageInfo.clear();
     projectTooling?.dispose();
     projectTooling = undefined;
 }

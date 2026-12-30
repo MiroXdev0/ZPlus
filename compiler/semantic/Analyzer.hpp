@@ -36,6 +36,57 @@ struct Symbol {
     std::string moduleName;
     std::string sourceFile;
     std::string bindingName;
+    std::string kind;
+    std::string ownerType;
+    std::size_t scopeId = 0;
+    zplus::ast::Location declarationLocation;
+};
+
+struct LanguageSymbol {
+    std::string id;
+    std::string name;
+    std::string kind;
+    std::string type;
+    std::string signature;
+    std::string ownerType;
+    std::string moduleName;
+    std::string sourceFile;
+    std::size_t scopeId = 0;
+    int line = 0;
+    int column = 0;
+    bool isPublic = false;
+    bool isConst = false;
+    bool isBuiltin = false;
+};
+
+struct LanguageScope {
+    std::size_t id = 0;
+    std::size_t parentId = 0;
+    std::string sourceFile;
+    int startLine = 0;
+    int startColumn = 0;
+    int endLine = 0;
+    int endColumn = 0;
+};
+
+struct LanguageExpression {
+    std::string sourceFile;
+    std::string kind;
+    std::string type;
+    std::string symbolId;
+    int line = 0;
+    int column = 0;
+    int endLine = 0;
+    int endColumn = 0;
+};
+
+struct LanguageReference {
+    std::string symbolId;
+    std::string name;
+    std::string sourceFile;
+    int line = 0;
+    int column = 0;
+    std::string role = "identifier";
 };
 
 
@@ -68,11 +119,30 @@ public:
         return builtinRegistry_;
     }
 
+    const std::vector<LanguageSymbol>& languageSymbols() const noexcept {
+        return languageSymbols_;
+    }
+
+    const std::vector<LanguageReference>& languageReferences() const noexcept {
+        return languageReferences_;
+    }
+
+    const std::vector<LanguageScope>& languageScopes() const noexcept {
+        return languageScopes_;
+    }
+
+    const std::vector<LanguageExpression>& languageExpressions() const noexcept {
+        return languageExpressions_;
+    }
+
 
 private:
 
 
-    void enterScope();
+    void enterScope(
+        const std::vector<zplus::ast::Stmt>* statements = nullptr,
+        const zplus::ast::Location* anchor = nullptr
+    );
 
     void exitScope();
 
@@ -390,6 +460,7 @@ private:
         >;
 
     std::vector<Scope> scopes_;
+    std::vector<std::size_t> scopeIds_;
     std::vector<std::unordered_map<std::string, Type>> genericTypeScopes_;
     std::vector<std::vector<GenericTypeParameter>> genericParameterScopes_;
 
@@ -419,6 +490,10 @@ private:
 
     std::vector<zplus::Diagnostic> errors_;
     std::vector<zplus::Diagnostic> warnings_;
+    std::vector<LanguageSymbol> languageSymbols_;
+    std::vector<LanguageReference> languageReferences_;
+    std::vector<LanguageScope> languageScopes_;
+    std::vector<LanguageExpression> languageExpressions_;
     BuiltinRegistry builtinRegistry_;
 
 
@@ -436,6 +511,7 @@ private:
     bool currentInterruptFunction_ = false;
 
     std::size_t nextBindingId_ = 0;
+    std::size_t nextScopeId_ = 0;
 
     std::string currentModuleName_;
     std::size_t unsafeDepth_ = 0;

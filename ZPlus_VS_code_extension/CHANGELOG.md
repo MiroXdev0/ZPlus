@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.5
+## 1.4.1
 
 - Verified extension checks, diagnostics, compiler discovery, and run/build commands against Z+ compiler 1.4.0; no compiler compatibility range is claimed.
 - Updated release version metadata and packaged the extension as a local VSIX.

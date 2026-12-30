@@ -2,11 +2,11 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(ZPlus
-    VERSION 1.4.1
+    VERSION 1.4.2
     LANGUAGES CXX
 )
 
-set(ZPLUS_VERSION "${PROJECT_VERSION}-lowlevel-beta")
+set(ZPLUS_VERSION "${PROJECT_VERSION}")
 set(ZPLUS_OFFICIAL_WEBSITE_URL "https://z-plus-lang.vercel.app/")
 set(ZPLUS_PREVIOUS_WEBSITE_URL "https://z-plus-flax.vercel.app/")
 set(ZPLUS_COMPILER_REPOSITORY_URL "https://github.com/MiroXdev0/ZPlus")
@@ -681,7 +681,7 @@ if(BUILD_TESTING)
 
     add_test(NAME zp_version COMMAND zp version)
     set_tests_properties(zp_version PROPERTIES
-        PASS_REGULAR_EXPRESSION "Z[+] Compiler 1\\.4\\.1-lowlevel-beta"
+        PASS_REGULAR_EXPRESSION "Z[+] Compiler 1\\.4\\.2"
     )
     add_test(NAME zpbuild_version COMMAND zpbuild version)
     set_tests_properties(zpbuild_version PROPERTIES
