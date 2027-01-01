@@ -1,6 +1,6 @@
 # Z+ Windows installer
 
-> Archived Z+ 1.1.2 native GUI installer workflow. The current Z+ 4.x.x and new versions
+> Archived Z+ 1.1.2 native GUI installer workflow. The current Z+ 1.4.x and new versions
 > Windows release installers are built with Inno Setup; see
 > [installer/inno/README.md](../inno/README.md). The version-locked 1.1.2
 > workflow and release files below are retained for historical builds.
