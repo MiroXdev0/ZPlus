@@ -50,6 +50,16 @@ and executes the ELF on Linux. An optional Windows QEMU test boots a
 kernel-style ELF using the repository's Limine assets without modifying the
 checked-in ISO. Windows does not execute ELF natively.
 
-Cross-object named global data is not supported by the current language/native
-IR path. Aggregate-by-value C ABI arguments and results are also unsupported
-and are diagnosed rather than emitted using an incorrect layout.
+Windows Z+ COFF objects emit `.zpabi` metadata for struct layouts and function
+signatures. Before linking, `zp link` checks available metadata for conflicting
+struct layouts, duplicate exports, imported/exported signature mismatches, and
+calling-convention mismatches. Ordinary C objects without `.zpabi` remain
+accepted; their declarations must match the actual C ABI. Z+ declarations can
+use `as "external_symbol"` to name a foreign struct or function symbol.
+
+Windows x64 supports the tested subset of aggregate-by-value C ABI parameters
+and returns, including packed/aligned structs, fixed-array fields, nested
+aggregates, mixed arguments, and callbacks. Executable CTest fixtures compile
+the C side independently with MSVC. C varargs and general C header parsing
+remain unsupported. Cross-object named global data is not supported by the
+current language/native IR path.

@@ -1,0 +1,96 @@
+start {
+    struct Inner native {
+        value: u32
+    } end struct
+
+    struct Box native {
+        tag: u8
+        inner: Inner
+        next: u16*
+        matrix: u16[2][3]
+    } end struct
+
+    struct Tiny3 native {
+        a: u8
+        b: u8
+        c: u8
+    } end struct
+
+    struct Tiny5 native {
+        a: u32
+        b: u8
+    } end struct
+
+    struct Tiny6 native {
+        a: u16
+        b: u32
+    } end struct
+
+    struct Tiny7 native {
+        a: u32
+        b: u16
+        c: u8
+    } end struct
+
+    fn consume(value: Box): u32 {
+        unsafe {
+            value.tag = 100
+            value.inner.value = 55
+            value.matrix[1][2] = 77
+            value.next = ptrCast<u16*>(__zp_ptr_from_usize(0))
+            return value.inner.value
+        }
+    } end fn
+
+    fn consume3(value: Tiny3): u32 {
+        value.a = 9
+        return u32(value.a) + u32(value.b) + u32(value.c)
+    } end fn
+
+    fn consume5(value: Tiny5): u32 {
+        value.a = 9
+        return value.a + u32(value.b)
+    } end fn
+
+    fn consume6(value: Tiny6): u32 {
+        value.a = 9
+        return u32(value.a) + value.b
+    } end fn
+
+    fn consume7(value: Tiny7): u32 {
+        value.a = 9
+        return value.a + u32(value.b) + u32(value.c)
+    } end fn
+
+    unsafe {
+        let storage: u8* = __zp_raw_alloc(sizeof<Box>() + sizeof<u16>())
+        let source: Box* = ptrCast<Box*>(storage)
+        let values: u16* = ptrCast<u16*>(storage + sizeof<Box>())
+        values[0] = 91
+        source->tag = 7
+        source->inner.value = 30
+        source->next = values
+        source->matrix[1][2] = 4660
+
+        let first: Box = *source
+        say(consume(first))
+        say(first.tag)
+        say(first.inner.value)
+        say(first.next[0])
+        say(first.matrix[1][2])
+
+        let tiny3: Tiny3 = Tiny3(1, 2, 3)
+        say(consume3(tiny3))
+        say(tiny3.a)
+        let tiny5: Tiny5 = Tiny5(1, 5)
+        say(consume5(tiny5))
+        say(tiny5.a)
+        let tiny6: Tiny6 = Tiny6(1, 5)
+        say(consume6(tiny6))
+        say(tiny6.a)
+        let tiny7: Tiny7 = Tiny7(1, 5, 7)
+        say(consume7(tiny7))
+        say(tiny7.a)
+        __zp_raw_free(storage)
+    }
+} stop

@@ -1,0 +1,10 @@
+start {
+    let value: i32 = 7
+    unsafe {
+        let pointer: i32* = &value
+        let alias: i32* = &*pointer
+        *alias = 42
+        say(*pointer)
+        say(value)
+    }
+} stop

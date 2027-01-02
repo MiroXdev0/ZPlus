@@ -4,6 +4,7 @@
 #include "ObjectFile.hpp"
 #include "PEWriter.hpp"
 #include "X64CodeGenerator.hpp"
+#include "../../ir/MemoryLayout.hpp"
 
 #include <fstream>
 #include <algorithm>
@@ -454,6 +455,81 @@ void NativeCodeGenerator::writeObjectFile(
             static_cast<std::int64_t>(fixup.targetDataOffset)
         });
     }
+    {
+        std::string abiMetadata("ZPABI1\n");
+        const zplus::ir::MemoryLayoutCalculator layout(module);
+        for (const zplus::ir::StructType& structure : module.structTypes) {
+            if (!structure.nativeLayout) continue;
+            const zplus::semantic::Type type =
+                zplus::semantic::Type::custom(structure.name);
+            const zplus::ir::AggregateLayout aggregate = layout.layoutOf(type);
+            abiMetadata += "STRUCT name=" + structure.name +
+                " external=" + (structure.isExtern
+                                    ? (structure.externalName.empty()
+                                           ? structure.name
+                                           : structure.externalName)
+                                    : "-") +
+                " size=" + std::to_string(aggregate.size) +
+                " align=" + std::to_string(aggregate.alignment) +
+                " packed=" + (structure.packed ? "1" : "0") +
+                " explicit=" + std::to_string(structure.explicitAlignment) + "\n";
+            for (std::size_t index = 0;
+                 index < structure.fields.size(); ++index) {
+                abiMetadata += "FIELD struct=" + structure.name +
+                    " name=" + structure.fields[index].name +
+                    " offset=" + std::to_string(aggregate.fieldOffsets[index]) +
+                    " size=" + std::to_string(aggregate.fieldSizes[index]) +
+                    " align=" + std::to_string(aggregate.fieldAlignments[index]) +
+                    " type=" + zplus::semantic::typeName(
+                        structure.fields[index].type) +
+                    "\n";
+            }
+        }
+        for (const zplus::ir::Function& function : module.functions) {
+            if (function.name.empty()) continue;
+            const char* callingConvention =
+                function.callingConvention ==
+                        zplus::semantic::CallingConvention::MicrosoftX64
+                    ? "microsoft"
+                    : function.callingConvention ==
+                            zplus::semantic::CallingConvention::SystemVAMD64
+                        ? "systemv"
+                        : "target";
+            abiMetadata += "FUNCTION name=" +
+                exportedSymbolName(function.name) +
+                " external_name=" +
+                (function.externalName.empty()
+                     ? "-"
+                     : function.externalName) +
+                " external=" + (function.external ? "1" : "0") +
+                " calling=" + callingConvention +
+                " return=" + zplus::semantic::typeName(function.returnType);
+            abiMetadata += " params=";
+            for (std::size_t index = 0;
+                 index < function.parameters.size(); ++index) {
+                if (index != 0) abiMetadata += ",";
+                abiMetadata += zplus::semantic::typeName(
+                    function.parameters[index].type);
+            }
+            abiMetadata += "\n";
+        }
+        ObjectSection abi;
+        abi.name = ".zpabi";
+        abi.kind = ObjectSectionKind::ReadOnlyData;
+        abi.alignment = 1;
+        abi.data.assign(abiMetadata.begin(), abiMetadata.end());
+        abi.data.push_back('\0');
+        object.sections.push_back(std::move(abi));
+        object.symbols.push_back({
+            "__zpabi_metadata",
+            ".zpabi",
+            0,
+            ObjectSymbolVisibility::Local,
+            ObjectSymbolBinding::Local,
+            ObjectSymbolType::Object,
+            abiMetadata.size() + 1
+        });
+    }
     object.sections.push_back(std::move(text));
     if (!image.data.empty()) {
         ObjectSection data;
@@ -563,7 +639,9 @@ void NativeCodeGenerator::writeObjectFile(
                 function.name + "'");
         }
         object.symbols.push_back({
-            exportedSymbolName(function.name),
+            !function.externalName.empty()
+                ? function.externalName
+                : exportedSymbolName(function.name),
             ".text",
             generated->offset,
             visibility,

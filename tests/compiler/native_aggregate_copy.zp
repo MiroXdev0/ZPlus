@@ -1,0 +1,73 @@
+start {
+    struct Inner native {
+        flag: boolean
+        value: u32
+        next: u16*
+    } end struct
+
+    struct Outer native {
+        tag: u8
+        inner: Inner
+        matrix: u16[2][3]
+    } end struct
+
+    struct ManagedCell {
+        value: i32 = 3
+    } end struct
+
+    unsafe {
+        let storage: u8* = __zp_raw_alloc(sizeof<Outer>() * usize(4) + usize(128))
+        let source: Outer* = ptrCast<Outer*>(storage)
+        let destination: Outer* = source + 1
+        let rows: Outer* = ptrCast<Outer*>(storage + sizeof<Outer>() * usize(2))
+        let next: u16* = ptrCast<u16*>(storage + sizeof<Outer>() * usize(4))
+
+        next[0] = 91
+        source->tag = 7
+        source->inner.flag = true
+        source->inner.value = 305419896
+        source->inner.next = next
+        source->matrix[1][2] = 4660
+
+        *destination = *source
+        say(destination->tag)
+        say(destination->inner.flag)
+        say(destination->inner.value)
+        say(destination->inner.next[0])
+        say(destination->matrix[1][2])
+
+        source->inner.value = 55
+        destination->inner = source->inner
+        say(destination->inner.value)
+
+        source->matrix[1][2] = 77
+        destination->matrix = source->matrix
+        say(destination->matrix[1][2])
+
+        let sourceHolder: Outer** = &source
+        let destinationHolder: Outer** = &destination
+        **destinationHolder = **sourceHolder
+        say(destination->inner.value)
+
+        rows[0] = *source
+        rows[1] = rows[0]
+        say(rows[1].inner.value)
+
+        let managedItems: ManagedCell[] = [ManagedCell(), ManagedCell()]
+        let managedItemsPointer: ManagedCell[]* = &managedItems
+        managedItemsPointer[0][1].value = 88
+        say(managedItems[1].value)
+
+        let unalignedSource: Inner* = ptrCast<Inner*>(storage + sizeof<Outer>() * usize(4) + usize(64))
+        let unalignedDestination: Inner* = ptrCast<Inner*>(storage + sizeof<Outer>() * usize(4) + usize(65))
+        unalignedSource->flag = true
+        unalignedSource->value = 1234
+        unalignedSource->next = next
+        *unalignedDestination = *unalignedSource
+        say(unalignedDestination->flag)
+        say(unalignedDestination->value)
+        say(unalignedDestination->next[0])
+
+        __zp_raw_free(storage)
+    }
+} stop

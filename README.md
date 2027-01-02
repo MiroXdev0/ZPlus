@@ -4,7 +4,16 @@ Z+ is a statically typed programming language and toolchain implemented in C++20
 
 ## Language and tools
 
-Z+ supports typed variables, functions, control flow, arrays, structs, classes, enums, nullable types, and constrained generics. `int` is signed 64-bit; `number` is IEEE-754 binary64. Native backend coverage differs from interpreter coverage; see the [backend guide](./docs/BACKEND.md).
+Z+ supports typed variables, functions, control flow, arrays, structs, classes, enums, nullable types, and constrained generics. `int` is signed 64-bit; `number` is IEEE-754 binary64.
+
+The Windows x64 native backend is actively developed and increasingly
+capable. Its tested coverage includes typed IR verification and optimization,
+unsafe typed-pointer operations, native-layout aggregate copying and by-value
+calls, precise liveness-based GC roots, C callbacks and aggregate interop, and
+cross-object ABI metadata. Native support is not yet complete and does not
+imply full interpreter parity. The latest recorded Windows Debug run passed
+**68/68 CTests**; see the [backend guide](./docs/BACKEND.md) for verified
+coverage and limitations.
 
 The compiler is `zp`. [ZPBuild](./docs/ZBUILD.md) (`zpbuild`) builds configured projects and runs their tests; [ZPM](./docs/ZPM.md) (`zpm`) manages packages and dependencies. `zbuild` is a compatibility executable for ZPBuild.
 
@@ -74,7 +83,7 @@ Import modules with `use "helpers.zh" as helpers` or `use zp.math as math`. The 
 
 - [Syntax reference](./docs/syntax.md), [module guide](./MODULES.md), and [standard library](./stdlib/README.md)
 - [Examples](./examples/) and [test fixtures](./tests/)
-- [Backend support](./docs/BACKEND.md), [freestanding target](./docs/FREESTANDING.md), [ZGraphics](./ZPGraphics/README.md), [audio](./docs/AUDIO.md), and [physics](./docs/PHYSICS.md)
+- [Backend support](./docs/BACKEND.md), [native backend architecture](./docs/NATIVE_BACKEND_ARCHITECTURE.md), [native GC roots](./docs/NATIVE_GC_ROOTS.md), [freestanding target](./docs/FREESTANDING.md), [ZGraphics](./ZPGraphics/README.md), [audio](./docs/AUDIO.md), and [physics](./docs/PHYSICS.md)
 - [VS Code extension](./ZPlus_VS_code_extension/README.md) (separate from the compiler)
 - [Contributing guide](./CONTRIBUTING.md) and [security reporting](./SECURITY.md)
 

@@ -387,6 +387,10 @@ private:
         const zplus::ast::ArrayExpression& expression
     );
 
+    Type typeOfTuple(
+        const zplus::ast::TupleExpression& expression
+    );
+
     std::optional<std::size_t> nativeSizeOf(const Type& type);
 
 

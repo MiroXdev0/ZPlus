@@ -5,7 +5,7 @@ use "game/game_state.zh" as game_state
 use "systems/input.zh" as input
 use "systems/collision.zh" as collision
 
-start {
+fn main(): void {
 
     let app = graphics.createWindow("{{PROJECT_NAME}}", 720, 420)
     graphics.background(app, "#18202B")
@@ -23,8 +23,7 @@ start {
         graphics.update(app)
         if graphics.keyPressed(app, 27) {
             graphics.close(app)
-        } else {
-        } end if
+        }
 
         if graphics.isOpen(app) {
             playerX = player.moveX(app, playerX, input.horizontal(app))
@@ -32,18 +31,16 @@ start {
             if not collected and collision.overlaps(playerX, playerY, 28, 28, coinX, coinY, 20, 20) {
                 collected = true
                 score += 1
-            } else {
-            } end if
+            }
 
             graphics.clear(app)
             world.draw(app)
             if not collected {
                 graphics.circle(app, coinX + 10, coinY + 10, 10, "#FACC15", true, 1)
-            } else {
-            } end if
+            }
+            
             player.draw(app, playerX, playerY)
             game_state.drawHud(app, score)
-        } else {
-        } end if
-    } end while
-} stop
+        }
+    }
+}

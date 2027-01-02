@@ -1,0 +1,26 @@
+start {
+    struct Inner {
+        value: i32 = 1
+    } end struct
+
+    struct Outer {
+        inner: Inner
+    } end struct
+
+    let outer: Outer = Outer(Inner())
+    let nested: i32[][] = [[i32(1), i32(2)], [i32(3), i32(4)]]
+
+    unsafe {
+        let outerPointer: Outer* = &outer
+        outerPointer->inner.value = 42
+        say(outer.inner.value)
+
+        let outerPointerHolder: Outer** = &outerPointer
+        (**outerPointerHolder).inner.value = 51
+        say(outer.inner.value)
+
+        let nestedPointer: i32[][]* = &nested
+        nestedPointer[0][1][0] = 77
+        say(nested[1][0])
+    }
+} stop

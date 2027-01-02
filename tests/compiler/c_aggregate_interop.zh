@@ -1,0 +1,245 @@
+pub struct CAggregate1 native {
+    a: u8
+} end struct
+
+pub struct CAggregate2 native {
+    a: u16
+} end struct
+
+pub struct CAggregate3 native {
+    a: u8
+    b: u16
+} end struct
+
+pub struct CAggregate4 native {
+    a: u32
+} end struct
+
+pub struct CAggregate5 native {
+    a: u32
+    b: u8
+} end struct
+
+pub struct CAggregate6 native {
+    a: u16
+    b: u32
+} end struct
+
+pub struct CAggregate7 native {
+    a: u32
+    b: u16
+    c: u8
+} end struct
+
+pub struct CAggregate8 native {
+    a: u64
+} end struct
+
+pub struct CAggregate9 native {
+    values: u8[9]
+} end struct
+
+pub struct CAggregate10 native {
+    values: u8[10]
+} end struct
+
+pub struct CAggregate11 native {
+    values: u8[11]
+} end struct
+
+pub struct CAggregate12 native {
+    values: u8[12]
+} end struct
+
+pub struct CAggregate13 native {
+    values: u8[13]
+} end struct
+
+pub struct CAggregate14 native {
+    values: u8[14]
+} end struct
+
+pub struct CAggregate15 native {
+    values: u8[15]
+} end struct
+
+pub struct CAggregate16 native {
+    values: u8[16]
+} end struct
+
+pub struct CAggregate24 native {
+    values: u64[3]
+} end struct
+
+pub struct CAggregate32 native {
+    values: u64[4]
+} end struct
+
+pub struct CAggregate64 native {
+    values: u64[8]
+} end struct
+
+pub struct CAggregate128 native {
+    values: u64[16]
+} end struct
+
+pub extern(microsoft) struct CInner native {
+    a: u32
+    b: u32
+} end struct
+
+pub extern(microsoft) struct CNested native {
+    inner: CInner
+    tail: u64
+} end struct
+
+pub extern(microsoft) struct CPointer native {
+    address: u64*
+    value: u32
+} end struct
+
+pub extern(microsoft) struct CPacked packed native {
+    a: u32
+    b: u8
+} end struct
+
+pub extern(microsoft) struct CAligned align(16) native {
+    a: u64
+} end struct
+
+pub extern(microsoft) struct CMixed native {
+    count: u32
+    ratio: number
+} end struct
+
+pub struct CArray9 native {
+    values: u8[9]
+} end struct
+
+pub struct CArray24 native {
+    values: u64[3]
+} end struct
+
+pub extern(microsoft) fn c_make_aggregate1(): CAggregate1
+pub extern(microsoft) fn c_make_aggregate2(): CAggregate2
+pub extern(microsoft) fn c_make_aggregate3(): CAggregate3
+pub extern(microsoft) fn c_make_aggregate4(): CAggregate4
+pub extern(microsoft) fn c_make_aggregate5(): CAggregate5
+pub extern(microsoft) fn c_make_aggregate6(): CAggregate6
+pub extern(microsoft) fn c_make_aggregate7(): CAggregate7
+pub extern(microsoft) fn c_make_aggregate8(): CAggregate8
+pub extern(microsoft) fn c_make_aggregate9(): CAggregate9
+pub extern(microsoft) fn c_make_aggregate10(): CAggregate10
+pub extern(microsoft) fn c_make_aggregate11(): CAggregate11
+pub extern(microsoft) fn c_make_aggregate12(): CAggregate12
+pub extern(microsoft) fn c_make_aggregate13(): CAggregate13
+pub extern(microsoft) fn c_make_aggregate14(): CAggregate14
+pub extern(microsoft) fn c_make_aggregate15(): CAggregate15
+pub extern(microsoft) fn c_make_aggregate16(): CAggregate16
+pub extern(microsoft) fn c_make_aggregate24(): CAggregate24
+pub extern(microsoft) fn c_make_aggregate32(): CAggregate32
+pub extern(microsoft) fn c_make_aggregate64(): CAggregate64
+pub extern(microsoft) fn c_make_aggregate128(): CAggregate128
+pub extern(microsoft) fn c_make_nested(): CNested
+pub extern(microsoft) fn c_make_pointer(value: u32): CPointer
+pub extern(microsoft) fn c_make_packed(): CPacked
+pub extern(microsoft) fn c_take_packed(value: CPacked, extra: i32): CPacked
+pub extern(microsoft) fn c_make_aligned(): CAligned
+pub extern(microsoft) fn c_take_aligned(value: CAligned, extra: i32): CAligned
+pub extern(microsoft) fn c_make_mixed(): CMixed
+pub extern(microsoft) fn c_take_mixed(value: CMixed, extra: i32, scale: number): CMixed
+pub extern(microsoft) fn c_from_zplus_mixed_field(): CMixed
+pub extern(microsoft) fn c_take_aggregate8(value: CAggregate8,
+                                       extra: i32,
+                                       scale: number,
+                                       tail: i32): CAggregate8
+pub extern(microsoft) fn c_take_aggregate24(value: CAggregate24,
+                                        extra: i32,
+                                        scale: number): CAggregate24
+pub extern(microsoft) fn c_take_array9(value: CArray9,
+                                       extra: i32,
+                                       scale: number,
+                                       tail: i32): i32
+pub extern(microsoft) fn c_take_nested(value: CNested,
+                                       extra: i32,
+                                       scale: number,
+                                       tail: i32): CNested
+pub extern(microsoft) fn c_take_pointer(value: CPointer,
+                                        extra: i32,
+                                        other: CPointer): CPointer
+pub extern(microsoft) fn c_take_many_mixed(first: CAggregate5,
+                                      extra: i32,
+                                      scale: number,
+                                      tail: i32,
+                                      wide: CArray24,
+                                      array: CArray9,
+                                      nested: CNested,
+                                      pointer: CPointer): CAggregate24
+pub extern(microsoft) fn c_from_zplus(): CAggregate8
+pub extern(microsoft) fn c_large_from_zplus(): CAggregate24
+pub extern(microsoft) fn c_from_zplus1(): CAggregate1
+pub extern(microsoft) fn c_from_zplus5(): CAggregate5
+pub extern(microsoft) fn c_from_zplus_many_mixed(): CAggregate24
+pub extern(microsoft) fn c_apply_aggregate8(callback: fn(CAggregate8): CAggregate8,
+                                       value: CAggregate8): CAggregate8
+pub extern(microsoft) fn c_apply_aggregate24(callback: fn(CAggregate24): CAggregate24,
+                                         value: CAggregate24): CAggregate24
+pub extern(microsoft) fn c_apply_mixed(
+    callback: fn(CAggregate5, i32, number, i32, CArray24, CArray9, CNested, CPointer): CAggregate24,
+    first: CAggregate5,
+    extra: i32,
+    scale: number,
+    tail: i32,
+    wide: CArray24,
+    array: CArray9,
+    nested: CNested,
+    pointer: CPointer): CAggregate24
+
+pub fn zplus_make_aggregate8(): CAggregate8 {
+    return CAggregate8(101)
+} end fn
+
+pub fn zplus_make_aggregate1(): CAggregate1 {
+    return CAggregate1(51)
+} end fn
+
+pub fn zplus_make_aggregate5(): CAggregate5 {
+    return CAggregate5(61, 62)
+} end fn
+
+pub fn zplus_make_aggregate24(): CAggregate24 {
+    return CAggregate24([301, 302, 303])
+} end fn
+
+pub fn zplus_callback_aggregate8(value: CAggregate8): CAggregate8 {
+    let result: CAggregate8 = value
+    result.a = result.a + 1
+    return result
+} end fn
+
+pub fn zplus_callback_aggregate24(value: CAggregate24): CAggregate24 {
+    let result: CAggregate24 = value
+    result.values[0] = result.values[0] + 1
+    result.values[1] = result.values[1] + 2
+    result.values[2] = result.values[2] + 3
+    return result
+} end fn
+
+pub fn zplus_take_mixed(first: CAggregate5,
+                        extra: i32,
+                        scale: number,
+                        tail: i32,
+                        wide: CArray24,
+                        array: CArray9,
+                        nested: CNested,
+                        pointer: CPointer): CAggregate24 {
+    let result: CAggregate24 = CAggregate24([0, 0, 0])
+    result.values[0] = u64(first.a) + u64(extra) + wide.values[0]
+    result.values[1] = u64(first.b) + u64(scale) + u64(array.values[8]) + u64(nested.inner.a) + u64(pointer.value)
+    result.values[2] = u64(tail) + wide.values[2] + nested.tail
+    return result
+} end fn
+
+pub fn zplus_make_mixed(): CMixed {
+    return CMixed(140, 1.5)
+} end fn

@@ -1,0 +1,11 @@
+start {
+    struct Box native {
+        value: u32
+    } end struct
+
+    fn consume(value: Box): u32 {
+        return value.value
+    } end fn
+
+    say(consume(7))
+} stop

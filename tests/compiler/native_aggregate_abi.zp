@@ -1,0 +1,102 @@
+fn identityPair(value: Pair): Pair {
+    return value
+} end fn
+
+start {
+    struct Pair native {
+        left: u32
+        right: u32
+    } end struct
+
+    struct Mixed native {
+        count: u32
+        ratio: number
+    } end struct
+
+    struct Inner native {
+        small: u16
+        flag: boolean
+    } end struct
+
+    struct Wide native {
+        inner: Inner
+        values: u32[2]
+        address: u64*
+    } end struct
+
+    fn updatePair(prefix: u32, pair: Pair, factor: number,
+                  suffix: u32): Pair {
+        unsafe {
+            let result: Pair = pair
+            result.left = result.left + prefix
+            result.right = result.right + suffix
+            if factor == 2.0 {
+                result.right = result.right + 1
+            } end if
+            return result
+        }
+    } end fn
+
+    fn transformMixed(first: u64, value: Mixed, scale: number,
+                      last: u32): Mixed {
+        unsafe {
+            let result: Mixed = value
+            result.count = result.count + u32(first) + last
+            result.ratio = result.ratio * scale
+            return result
+        }
+    } end fn
+
+    fn makeWide(seed: u32): Wide {
+        unsafe {
+            let storage: u8* = __zp_raw_alloc(sizeof<Wide>())
+            let result: Wide* = ptrCast<Wide*>(storage)
+            result->inner.small = 7
+            result->inner.flag = true
+            result->values[0] = seed
+            result->values[1] = seed + 1
+            result->address = null
+            let copy: Wide = *result
+            __zp_raw_free(storage)
+            return copy
+        }
+    } end fn
+
+    fn inspectWide(seed: u64, value: Wide, tail: u64): u64 {
+        unsafe {
+            value.inner.small = value.inner.small + 2
+            value.values[1] = value.values[1] + 3
+            return seed + u64(value.inner.small) + u64(value.values[0]) + u64(value.values[1]) + tail
+        }
+    } end fn
+
+    unsafe {
+        let original: Pair = Pair(10, 20)
+        let changed: Pair = updatePair(3, original, 2.0, 5)
+        say(original.left)
+        say(original.right)
+        say(changed.left)
+        say(changed.right)
+
+        let mixed: Mixed = Mixed(8, 1.5)
+        let mixedResult: Mixed = transformMixed(4, mixed, 2.0, 3)
+        say(mixedResult.count)
+        say(mixedResult.ratio)
+        say(mixed.count)
+        say(mixed.ratio)
+
+        let wide: Wide = makeWide(30)
+        say(wide.inner.small)
+        say(wide.inner.flag)
+        say(wide.values[0])
+        say(wide.values[1])
+        say(inspectWide(1, wide, 2))
+        say(wide.inner.small)
+        say(wide.values[1])
+
+        let callback: fn(Pair): Pair = identityPair
+        let copied: Pair = callback(changed)
+        say(copied.left)
+        say(copied.right)
+    }
+} stop

@@ -1,0 +1,6 @@
+start {
+    unsafe {
+        let value: i32 = 7
+        let pointer: u8* = &value
+    }
+} stop

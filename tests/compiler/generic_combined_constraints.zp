@@ -1,0 +1,12 @@
+start {
+    fn commutes<T: number & equatable>(left: T, right: T): boolean {
+        return left + right == right + left
+    } end fn
+
+    fn nested<U: numeric & equality>(value: U): boolean {
+        return commutes<U>(value, value)
+    } end fn
+
+    say(commutes<i32>(12, 30))
+    say(nested<number>(2.5))
+} stop

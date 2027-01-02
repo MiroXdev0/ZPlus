@@ -1,0 +1,59 @@
+start {
+    struct Inner native {
+        value: u32
+        flag: boolean
+    } end struct
+
+    struct Box native {
+        tag: u8
+        inner: Inner
+        next: u16*
+        matrix: u16[2][3]
+    } end struct
+
+    unsafe {
+        let storage: u8* = __zp_raw_alloc(sizeof<Box>() + sizeof<u16>())
+        let source: Box* = ptrCast<Box*>(storage)
+        let values: u16* = ptrCast<u16*>(storage + sizeof<Box>())
+        values[0] = 91
+        source->tag = 7
+        source->inner.value = 30
+        source->inner.flag = true
+        source->next = values
+        source->matrix[1][2] = 4660
+
+        let first: Box = *source
+        say(first.tag)
+        say(first.inner.value)
+        say(first.inner.flag)
+        say(first.next[0])
+        say(first.matrix[1][2])
+
+        let second: Box = first
+        second.tag = 9
+        second.inner.value = 55
+        second.matrix[1][2] = 77
+        say(first.tag)
+        say(second.tag)
+        say(first.inner.value)
+        say(second.inner.value)
+        say(first.matrix[1][2])
+        say(second.matrix[1][2])
+
+        let firstAddress: Box* = &first
+        firstAddress->inner.value = 101
+        let nestedField: u32* = &first.inner.value
+        *nestedField = 202
+        say(first.inner.value)
+
+        second = first
+        second.tag = 11
+        say(first.tag)
+        say(second.tag)
+
+        let constructed: Inner = Inner(17, false)
+        say(constructed.value)
+        say(constructed.flag)
+        __zp_raw_free(storage)
+    }
+} stop

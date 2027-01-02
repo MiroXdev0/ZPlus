@@ -387,6 +387,7 @@ struct Function {
     std::size_t requiredParameterCount = 0;
 
     bool external = false;
+    std::string externalName;
     zplus::semantic::CallingConvention callingConvention =
         zplus::semantic::CallingConvention::Target;
 
@@ -455,6 +456,8 @@ struct StructType {
     bool packed = false;
     bool nativeLayout = false;
     std::size_t explicitAlignment = 0;
+    bool isExtern = false;
+    std::string externalName;
 };
 
 struct GlobalVariableMetadata {
@@ -830,6 +833,36 @@ private:
         BasicBlock*& currentBlock
     ) const;
 
+    bool hasInlineAggregateLayout(
+        const Module& module,
+        const zplus::semantic::Type& type
+    ) const;
+
+    Value buildAggregateSourceAddress(
+        const zplus::ast::Expression& expression,
+        Module& module,
+        Function& function,
+        BasicBlock*& currentBlock
+    ) const;
+
+    void emitAggregateCopy(
+        const Module& module,
+        const zplus::semantic::Type& type,
+        const Value& destination,
+        const Value& source,
+        const zplus::ast::Location& location,
+        BasicBlock*& currentBlock
+    ) const;
+
+    Value buildNativeStructValue(
+        const StructType& structure,
+        const zplus::semantic::Type& type,
+        const std::vector<Value>& fields,
+        Module& module,
+        BasicBlock*& currentBlock,
+        const zplus::ast::Location& location
+    ) const;
+
     Value buildConditional(
         const zplus::ast::ConditionalExpression& expression,
         Module& module,
@@ -867,6 +900,13 @@ private:
 
     Value buildArray(
         const zplus::ast::ArrayExpression& expression,
+        Module& module,
+        Function& function,
+        BasicBlock*& currentBlock
+    ) const;
+
+    Value buildTuple(
+        const zplus::ast::TupleExpression& expression,
         Module& module,
         Function& function,
         BasicBlock*& currentBlock

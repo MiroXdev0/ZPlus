@@ -1,0 +1,19 @@
+fn swap<A, B>(value: (A, B)): (B, A) {
+    return (value[1], value[0])
+}
+
+fn main(): void {
+    let pair: (int, string) = (42, "answer")
+    let nested: ((int, string), (boolean, number)) =
+        (pair, (true, 2.5))
+    let swapped = swap(pair)
+    let mutable = (1, "item")
+    mutable[0] = 7
+
+    say(pair[0])
+    say(pair[1])
+    say(nested[1][0])
+    say(swapped[0])
+    say(swapped[1])
+    say(mutable[0])
+}

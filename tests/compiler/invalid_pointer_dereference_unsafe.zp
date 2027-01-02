@@ -1,0 +1,4 @@
+start {
+    let pointer: i32* = null
+    let value: i32 = *pointer
+} stop

@@ -1,0 +1,5 @@
+pub struct CrossAliasBox as "C_CrossAliasBox" native {
+    value: u32
+} end struct
+
+pub extern(microsoft) fn crossMakeAlias as "C_crossMakeAlias"(): CrossAliasBox

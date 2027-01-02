@@ -1,0 +1,46 @@
+start {
+    struct Inner native {
+        value: u32
+    } end struct
+
+    struct Box native {
+        tag: u8
+        inner: Inner
+        next: u16*
+        matrix: u16[2][3]
+    } end struct
+
+    fn create(): Box {
+        unsafe {
+            let storage: u8* = __zp_raw_alloc(8)
+            let values: u16* = ptrCast<u16*>(storage)
+            values[0] = 91
+            return Box(7, Inner(30), values,
+                       [[0, 0, 0], [0, 0, 4660]])
+        }
+    } end fn
+
+    unsafe {
+        let storage: u8* = __zp_raw_alloc(sizeof<Box>() + sizeof<u16>())
+        let source: Box* = ptrCast<Box*>(storage)
+        let values: u16* = ptrCast<u16*>(storage + sizeof<Box>())
+        values[0] = 91
+        source->tag = 7
+        source->inner.value = 30
+        source->next = values
+        source->matrix[1][2] = 4660
+        let first: Box = *source
+        let returned: Box = create()
+        say(returned.tag)
+        say(returned.inner.value)
+        say(returned.next[0])
+        say(returned.matrix[1][2])
+        returned.tag = 55
+        say(first.tag)
+        say(first.inner.value)
+        say(first.next[0])
+        say(first.matrix[1][2])
+        __zp_raw_free(ptrCast<u8*>(returned.next))
+        __zp_raw_free(storage)
+    }
+} stop

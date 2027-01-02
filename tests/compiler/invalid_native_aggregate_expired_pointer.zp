@@ -1,0 +1,17 @@
+start {
+    struct Box native {
+        value: u32
+    } end struct
+
+    fn escapedPointer(): Box* {
+        let value: Box = Box(7)
+        unsafe {
+            return &value
+        }
+    } end fn
+
+    unsafe {
+        let pointer: Box* = escapedPointer()
+        say(pointer->value)
+    }
+} stop

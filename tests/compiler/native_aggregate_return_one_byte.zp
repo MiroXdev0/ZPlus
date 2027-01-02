@@ -1,0 +1,17 @@
+start {
+    struct Tiny native {
+        value: u8
+    } end struct
+
+    fn make(): Tiny {
+        return Tiny(1)
+    } end fn
+
+    let first: Tiny = make()
+    let second: Tiny = make()
+    say(first.value)
+    say(second.value)
+    first.value = 9
+    say(first.value)
+    say(second.value)
+} stop

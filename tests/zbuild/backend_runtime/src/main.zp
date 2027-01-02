@@ -1,7 +1,7 @@
 use zp.sqlite as sqlite
 use zp.json as json
 
-start {
+fn main(): void {
 
     let database = sqlite.open(":memory:")
     sqlite.execute(database, "CREATE TABLE events (message TEXT)", "[]")
@@ -19,4 +19,4 @@ start {
     } else {
         printz("zbuild-terminal-input-failed\n")
     } end if
-} stop
+}

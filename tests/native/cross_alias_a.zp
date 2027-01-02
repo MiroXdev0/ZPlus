@@ -1,0 +1,9 @@
+start {
+    pub struct CrossAliasBox native {
+        value: u32
+    } end struct
+
+    pub fn crossMakeAlias as "C_crossMakeAlias"(): CrossAliasBox {
+        return CrossAliasBox(77)
+    } end fn
+} stop

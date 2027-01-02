@@ -33,6 +33,25 @@ bool hasTypeParameter(const Type& type) {
     return type.returnType && hasTypeParameter(*type.returnType);
 }
 
+bool satisfiesConstraint(const Type& type, TypeConstraint constraint) {
+    if (type.kind == TypeKind::TypeParameter) {
+        return std::find(type.constraints.begin(), type.constraints.end(),
+                         constraint) != type.constraints.end();
+    }
+    if (constraint == TypeConstraint::Numeric) {
+        return type.kind == TypeKind::Number || isIntegerType(type.kind);
+    }
+    return type.kind == TypeKind::Number || isIntegerType(type.kind) ||
+        type.kind == TypeKind::String ||
+        type.kind == TypeKind::Character ||
+        type.kind == TypeKind::Boolean ||
+        type.kind == TypeKind::Null ||
+        type.kind == TypeKind::Custom ||
+        type.kind == TypeKind::Array ||
+        type.kind == TypeKind::Tuple ||
+        type.kind == TypeKind::Pointer;
+}
+
 constexpr std::int64_t kMaxExactEnumValue = 9007199254740991LL;
 
 bool parseEnumInteger(
@@ -505,6 +524,17 @@ Type Analyzer::resolveType(
                                    *type.fixedArrayLength)
                 : Type::array(resolveType(*type.elementType));
 
+        case zplus::ast::Type::Kind::Tuple: {
+            std::vector<Type> elements;
+            elements.reserve(type.arguments.size());
+            for (const auto& argument : type.arguments) {
+                elements.push_back(argument
+                    ? resolveType(*argument)
+                    : Type::unknown());
+            }
+            return Type::tuple(std::move(elements));
+        }
+
         case zplus::ast::Type::Kind::Optional:
             if (!type.elementType) {
                 return Type(TypeKind::Optional);
@@ -547,17 +577,25 @@ void Analyzer::pushGenericTypeParameters(
     orderedParameters.reserve(parameters.size());
     for (const auto& parameter : parameters) {
         std::vector<TypeConstraint> constraints;
-        if (parameter.constraint == "number" ||
-            parameter.constraint == "numeric") {
-            constraints.push_back(TypeConstraint::Numeric);
-        } else if (parameter.constraint == "equatable" ||
-                   parameter.constraint == "equality") {
-            constraints.push_back(TypeConstraint::Equatable);
-        } else if (!parameter.constraint.empty()) {
-            error(parameter.location,
-                  "unknown generic constraint '" + parameter.constraint +
-                      "'; supported constraints are 'number' and 'equatable'",
-                  zplus::DiagnosticCategory::Type);
+        for (const std::string& constraintName : parameter.constraints) {
+            std::optional<TypeConstraint> constraint;
+            if (constraintName == "number" || constraintName == "numeric") {
+                constraint = TypeConstraint::Numeric;
+            } else if (constraintName == "equatable" ||
+                       constraintName == "equality") {
+                constraint = TypeConstraint::Equatable;
+            }
+            if (!constraint) {
+                error(parameter.location,
+                      "unknown generic constraint '" + constraintName +
+                          "'; supported constraints are 'number' and 'equatable'",
+                      zplus::DiagnosticCategory::Type);
+                continue;
+            }
+            if (std::find(constraints.begin(), constraints.end(), *constraint) ==
+                constraints.end()) {
+                constraints.push_back(*constraint);
+            }
         }
 
         parameter.bindingName = owner + "$type$" + parameter.name;
@@ -1875,18 +1913,20 @@ void Analyzer::analyzeTry(
 void Analyzer::analyzeDefer(
     const zplus::ast::DeferStatement& statement
 ) {
-    if (statement.body.size() != 1 || !statement.body.front()) {
-        error(statement, "defer blocks must contain exactly one function call");
-        return;
-    }
-    const auto* expressionStatement =
-        as<zplus::ast::ExpressionStatement>(statement.body.front().get());
-    const auto* call = expressionStatement && expressionStatement->expression
-        ? as<zplus::ast::CallExpression>(expressionStatement->expression.get())
-        : nullptr;
-    if (!call || !as<zplus::ast::Identifier>(call->callee.get())) {
-        error(statement, "defer blocks currently require one direct function call");
-        return;
+    for (const auto& deferredStatement : statement.body) {
+        const auto* expressionStatement = deferredStatement
+            ? as<zplus::ast::ExpressionStatement>(deferredStatement.get())
+            : nullptr;
+        const auto* call = expressionStatement && expressionStatement->expression
+            ? as<zplus::ast::CallExpression>(expressionStatement->expression.get())
+            : nullptr;
+        if (!call || !as<zplus::ast::Identifier>(call->callee.get())) {
+            const std::string message =
+                "defer blocks accept only direct named function-call statements";
+            if (deferredStatement) error(*deferredStatement, message);
+            else error(statement, message);
+            return;
+        }
     }
     enterScope(&statement.body, &statement.location);
     analyzeBlock(statement.body);
@@ -2101,6 +2141,17 @@ void Analyzer::analyzeVariable(
             ? expressionType(*statement.initializer)
             : Type::unknown();
     expectedExpressionType_ = previousExpectedType;
+
+    if (statement.isGlobal && declaredType.kind == TypeKind::Custom) {
+        const auto declaration = structDeclarations_.find(declaredType.name);
+        if (declaration != structDeclarations_.end() &&
+            declaration->second && declaration->second->nativeLayout) {
+            error(statement,
+                  "native-layout structs cannot be stored as global values; "
+                  "use pointer-backed storage",
+                  zplus::DiagnosticCategory::Type);
+        }
+    }
 
     if (
         statement.initializer &&
@@ -2698,28 +2749,6 @@ void Analyzer::analyzeFunction(
                 *statement.returnType
             )
             : Type::voidType();
-
-    const auto isNativeAggregateValue = [this](const Type& type) {
-        if (type.kind != TypeKind::Custom) return false;
-        if (const auto found = structDeclarations_.find(type.name);
-            found != structDeclarations_.end()) {
-            return found->second && found->second->nativeLayout;
-        }
-        return false;
-    };
-    for (const auto& parameter : statement.parameters) {
-        if (parameter && parameter->type &&
-            isNativeAggregateValue(resolveType(*parameter->type))) {
-            error(*parameter,
-                  "native-layout structs cannot be passed by value; use a pointer",
-                  zplus::DiagnosticCategory::Type);
-        }
-    }
-    if (isNativeAggregateValue(currentReturnType_)) {
-        error(statement,
-              "native-layout structs cannot be returned by value; use a pointer",
-              zplus::DiagnosticCategory::Type);
-    }
 
     if (statement.isInterrupt) {
         const auto hasHardwareErrorCode = [](std::uint16_t vector) {
@@ -3442,6 +3471,13 @@ Type Analyzer::expressionType(
         result = typeOfArray(
             *node
         );
+    } else if (
+        const auto* node =
+            as<zplus::ast::TupleExpression>(
+                &expression
+            )
+    ) {
+        result = typeOfTuple(*node);
     } else {
         error(expression, "unsupported expression");
         result = Type::unknown();
@@ -3821,9 +3857,7 @@ Type Analyzer::typeOfUnary(
                 error(expression, "address-of requires an operand");
                 return Type::unknown();
             }
-            if (expression.operand->kind != zplus::ast::NodeKind::Identifier &&
-                expression.operand->kind != zplus::ast::NodeKind::MemberExpression &&
-                expression.operand->kind != zplus::ast::NodeKind::IndexExpression) {
+            if (!isValidAssignmentTarget(*expression.operand)) {
                 error(expression, "address-of requires an addressable l-value",
                       zplus::DiagnosticCategory::Type);
                 return Type::unknown();
@@ -3881,6 +3915,8 @@ std::optional<std::size_t> Analyzer::nativeSizeOf(const Type& type) {
         structure.packed = declaration->packed;
         structure.nativeLayout = declaration->nativeLayout;
         structure.explicitAlignment = declaration->explicitAlignment;
+        structure.isExtern = declaration->isExtern;
+        structure.externalName = declaration->externalName;
         if (declaration->resolvedType) {
             for (const Type& argument : declaration->resolvedType->arguments) {
                 if (argument.kind == TypeKind::TypeParameter) {
@@ -4643,6 +4679,11 @@ Type Analyzer::typeOfLambda(
                 for (const auto& element : array->elements) {
                     if (element) scanNode(*element);
                 }
+            } else if (const auto* tuple =
+                           dynamic_cast<const zplus::ast::TupleExpression*>(&node)) {
+                for (const auto& element : tuple->elements) {
+                    if (element) scanNode(*element);
+                }
             } else if (const auto* statement =
                            dynamic_cast<const zplus::ast::ExpressionStatement*>(&node)) {
                 if (statement->expression) scanNode(*statement->expression);
@@ -4824,6 +4865,8 @@ Type Analyzer::typeOfCall(
             structure.packed = declaration->packed;
             structure.nativeLayout = declaration->nativeLayout;
             structure.explicitAlignment = declaration->explicitAlignment;
+            structure.isExtern = declaration->isExtern;
+            structure.externalName = declaration->externalName;
             if (declaration->resolvedType) {
                 for (const Type& argument : declaration->resolvedType->arguments) {
                     if (argument.kind == TypeKind::TypeParameter) {
@@ -5000,8 +5043,8 @@ Type Analyzer::typeOfCall(
                     const std::optional<Type> previousExpectedType =
                         expectedExpressionType_;
                     if (isIntegerType(expected.kind) ||
-                        (array && array->elements.empty() &&
-                         expected.kind == TypeKind::Array)) {
+                        (expected.kind == TypeKind::Array &&
+                         (array || expected.fixedArrayLength))) {
                         expectedExpressionType_ = expected;
                     }
                     argumentTypes.push_back(expressionType(*argument));
@@ -5052,13 +5095,6 @@ Type Analyzer::typeOfCall(
                 error(expression,
                       "struct '" + declaration.name + "' is private to module '" +
                           declaration.moduleName + "'",
-                      zplus::DiagnosticCategory::Type);
-                return Type::unknown();
-            }
-            if (declaration.nativeLayout) {
-                error(expression,
-                      "native-layout structs cannot be constructed by value; "
-                      "allocate storage and use a pointer",
                       zplus::DiagnosticCategory::Type);
                 return Type::unknown();
             }
@@ -5583,27 +5619,10 @@ Type Analyzer::typeOfCall(
                 const auto& parameter = genericParameters[index];
                 bool satisfiesConstraints = true;
                 for (const TypeConstraint constraint : parameter.constraints) {
-                    if (argument.kind == TypeKind::TypeParameter) {
-                        satisfiesConstraints =
-                            std::find(argument.constraints.begin(),
-                                      argument.constraints.end(),
-                                      constraint) != argument.constraints.end();
-                    } else if (constraint == TypeConstraint::Numeric) {
-                        satisfiesConstraints =
-                            argument.kind == TypeKind::Number ||
-                            argument.kind == TypeKind::Int;
-                    } else {
-                        satisfiesConstraints =
-                            argument.kind == TypeKind::Number ||
-                            argument.kind == TypeKind::String ||
-                            argument.kind == TypeKind::Character ||
-                            argument.kind == TypeKind::Boolean ||
-                            argument.kind == TypeKind::Null ||
-                            argument.kind == TypeKind::Custom ||
-                            argument.kind == TypeKind::Array ||
-                            argument.kind == TypeKind::Pointer;
+                    if (!satisfiesConstraint(argument, constraint)) {
+                        satisfiesConstraints = false;
+                        break;
                     }
-                    if (!satisfiesConstraints) break;
                 }
                 if (!satisfiesConstraints) {
                     error(*expression.explicitTypeArguments[index],
@@ -6082,6 +6101,34 @@ Type Analyzer::typeOfIndex(
         );
     }
 
+    if (objectType.kind == TypeKind::Tuple) {
+        const auto* literal = as<zplus::ast::Literal>(expression.index.get());
+        std::size_t tupleIndex = 0;
+        bool constantIndex = literal &&
+            literal->kind == zplus::ast::Literal::Kind::Number &&
+            !literal->value.empty();
+        if (constantIndex) {
+            const char* begin = literal->value.data();
+            const char* end = begin + literal->value.size();
+            const auto parsed = std::from_chars(begin, end, tupleIndex);
+            constantIndex = parsed.ec == std::errc{} && parsed.ptr == end;
+        }
+        if (!constantIndex) {
+            error(*expression.index,
+                  "tuple index must be a nonnegative integer literal",
+                  zplus::DiagnosticCategory::Type);
+            return Type::unknown();
+        }
+        if (tupleIndex >= objectType.arguments.size()) {
+            error(*expression.index,
+                  "tuple index " + std::to_string(tupleIndex) +
+                      " is out of range for " + typeName(objectType),
+                  zplus::DiagnosticCategory::Type);
+            return Type::unknown();
+        }
+        return objectType.arguments[tupleIndex];
+    }
+
     if (
         objectType.kind ==
         TypeKind::Array
@@ -6146,6 +6193,10 @@ Type Analyzer::typeOfArray(
         );
     }
 
+    const Type* expected = expectedExpressionType_ &&
+        expectedExpressionType_->kind == TypeKind::Array
+        ? &*expectedExpressionType_
+        : nullptr;
     Type elementType = Type::unknown();
     bool hasConcreteElement = false;
     bool hasUnknownElement = false;
@@ -6159,12 +6210,8 @@ Type Analyzer::typeOfArray(
 
         const std::optional<Type> previousExpectedType =
             expectedExpressionType_;
-        if (expectedExpressionType_ &&
-            expectedExpressionType_->kind == TypeKind::Array &&
-            expectedExpressionType_->elementType &&
-            isIntegerType(expectedExpressionType_->elementType->kind)) {
-            expectedExpressionType_ =
-                *expectedExpressionType_->elementType;
+        if (expected && expected->elementType) {
+            expectedExpressionType_ = *expected->elementType;
         }
         Type currentType = expressionType(*element);
         expectedExpressionType_ = previousExpectedType;
@@ -6194,9 +6241,66 @@ Type Analyzer::typeOfArray(
         }
     }
 
+    if (expected && expected->fixedArrayLength &&
+        expression.elements.size() == *expected->fixedArrayLength &&
+        hasConcreteElement &&
+        expected->elementType &&
+        typesEqual(*expected->elementType, elementType)) {
+        return *expected;
+    }
     return Type::array(
         hasUnknownElement ? Type::unknown() : std::move(elementType)
     );
+}
+
+Type Analyzer::typeOfTuple(
+    const zplus::ast::TupleExpression& expression
+) {
+    if (currentInterruptFunction_) {
+        error(expression,
+              "interrupt handlers cannot allocate managed tuples",
+              zplus::DiagnosticCategory::Semantic);
+        return Type::unknown();
+    }
+
+    const Type* expected = expectedExpressionType_ &&
+        expectedExpressionType_->kind == TypeKind::Tuple
+        ? &*expectedExpressionType_
+        : nullptr;
+    if (expected && expected->arguments.size() != expression.elements.size()) {
+        error(expression,
+              "tuple has " + std::to_string(expression.elements.size()) +
+                  " elements but the expected type has " +
+                  std::to_string(expected->arguments.size()),
+              zplus::DiagnosticCategory::Type);
+    }
+
+    std::vector<Type> elementTypes;
+    elementTypes.reserve(expression.elements.size());
+    for (std::size_t index = 0; index < expression.elements.size(); ++index) {
+        const auto& element = expression.elements[index];
+        if (!element) {
+            elementTypes.push_back(Type::unknown());
+            continue;
+        }
+        const std::optional<Type> previousExpected = expectedExpressionType_;
+        if (expected && index < expected->arguments.size()) {
+            expectedExpressionType_ = expected->arguments[index];
+        }
+        Type elementType = expressionType(*element);
+        expectedExpressionType_ = previousExpected;
+        if (expected && index < expected->arguments.size() &&
+            !isAssignable(expected->arguments[index], elementType) &&
+            !isUnknown(elementType)) {
+            error(*element,
+                  "tuple element " + std::to_string(index + 1) +
+                      " has type '" + typeName(elementType) +
+                      "', expected '" + typeName(expected->arguments[index]) + "'",
+                  zplus::DiagnosticCategory::Type);
+        }
+        elementTypes.push_back(std::move(elementType));
+    }
+    return Type::tuple(std::move(elementTypes));
 }
 
 

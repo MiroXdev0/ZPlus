@@ -107,7 +107,10 @@ InstructionLiveness instructionLiveness(const Instruction& instruction) {
              index += 2) {
             use(index);
         }
-    } else if (opcode == Opcode::Call || opcode == Opcode::DeferPush) {
+    } else if (opcode == Opcode::Call) {
+        use(0);
+        useAll(1);
+    } else if (opcode == Opcode::DeferPush) {
         useAll(1);
     } else if (opcode == Opcode::CallIndirect) {
         useAll();

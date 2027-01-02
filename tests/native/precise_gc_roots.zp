@@ -1,0 +1,146 @@
+use zp.memory.management
+
+start {
+
+struct RootBundle {
+    primary: string
+    nested: string[]
+} end struct
+
+struct PointerBundle {
+    slot: string*
+} end struct
+
+fn churn(count: number) {
+    for (let index: number = 0; index < count; index++) {
+        let noise: string = to_string(index)
+    } end for
+} end fn
+
+fn holdAcrossRecursion(value: string, depth: number): string {
+    if depth <= 0 {
+        churn(400)
+        memory.collect()
+        return value
+    } end if
+    return holdAcrossRecursion(value, depth - 1)
+} end fn
+
+fn returnAfterCollection(value: string): string {
+    churn(400)
+    memory.collect()
+    return value
+} end fn
+
+fn readAfterCollection(pointer: string*): string {
+    churn(400)
+    memory.collect()
+    unsafe {
+        return *pointer
+    }
+} end fn
+
+fn readAfterCollectionIndirect(pointer: string**): string {
+    churn(400)
+    memory.collect()
+    unsafe {
+        return **pointer
+    }
+} end fn
+
+fn createGarbage() {
+    let discarded: string = "unreachable" + to_string(19)
+} end fn
+
+fn deferManagedRoot() {
+    let value: string = "deferred" + to_string(7)
+    defer {
+        say(value)
+    } end defer
+    value = "reassigned"
+    churn(100)
+    memory.collect()
+} end fn
+
+    let unique: string = "aggregate-only" + to_string(73)
+    let nested: string[] = [unique]
+    let bundle: RootBundle = RootBundle(unique, nested)
+    unique = "reassigned"
+    nested = []
+
+    let captured: string = "closure-only" + to_string(91)
+    let readCaptured: fn(): string =
+        fn(): string {
+            return captured
+        } end fn
+    captured = "reassigned"
+
+    let pointerTarget: string = "pointer-root" + to_string(28)
+    unsafe {
+        let pointer: string* = &pointerTarget
+        pointerTarget = "pointer-reassigned"
+        if readAfterCollection(pointer) == "pointer-reassigned" {
+            say("addressed local roots survived collection")
+        } else {
+            say("addressed local roots were lost")
+        } end if
+        if readAfterCollectionIndirect(&pointer) == "pointer-reassigned" {
+            say("nested address roots survived collection")
+        } else {
+            say("nested address roots were lost")
+        } end if
+        let indirectTarget: string = "indirect-pointer-root" + to_string(34)
+        let indirectPointer: string* = &pointerTarget
+        let indirectPointerLocation: string** = &indirectPointer
+        *indirectPointerLocation = &indirectTarget
+        churn(400)
+        memory.collect()
+        if **indirectPointerLocation == "indirect-pointer-root34" {
+            say("indirect pointer assignment roots survived collection")
+        } else {
+            say("indirect pointer assignment roots were lost")
+        } end if
+        let aggregatePointerTarget: string =
+            "aggregate-pointer-root" + to_string(12)
+        let aggregatePointer: string* = &aggregatePointerTarget
+        let pointerBundle: PointerBundle =
+            PointerBundle(aggregatePointer)
+        aggregatePointer = null
+        churn(400)
+        memory.collect()
+        if *pointerBundle.slot == "aggregate-pointer-root12" {
+            say("managed aggregate pointer root survived collection")
+        } else {
+            say("managed aggregate pointer root was lost")
+        } end if
+    }
+
+    let recursive: string = holdAcrossRecursion(bundle.primary, 4)
+    let returned: string = returnAfterCollection(readCaptured())
+    memory.collect()
+    if recursive == "aggregate-only73" and bundle.nested[0] == "aggregate-only73" {
+        say("aggregate references survived collection")
+    } else {
+        say("aggregate references were lost")
+    } end if
+    if recursive == "aggregate-only73" {
+        say("recursive roots survived collection")
+    } else {
+        say("recursive roots were lost")
+    } end if
+    if returned == "closure-only91" {
+        say("closure and return roots survived collection")
+    } else {
+        say("closure and return roots were lost")
+    } end if
+
+    let beforeGarbage: number = memory.heapObjects()
+    createGarbage()
+    memory.collect()
+    if memory.heapObjects() == beforeGarbage {
+        say("dead roots were reclaimed")
+    } else {
+        say("dead roots were retained")
+    } end if
+    deferManagedRoot()
+} stop

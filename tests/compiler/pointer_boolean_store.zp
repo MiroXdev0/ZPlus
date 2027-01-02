@@ -1,0 +1,12 @@
+start {
+    unsafe {
+        let bytes: u8* = __zp_raw_alloc(8)
+        bytes[1] = 77
+        let flag: *boolean = ptrCast<*boolean>(bytes)
+        let flagHolder: **boolean = &flag
+        *flag = true
+        say(**flagHolder)
+        say(bytes[1])
+        __zp_raw_free(bytes)
+    }
+} stop

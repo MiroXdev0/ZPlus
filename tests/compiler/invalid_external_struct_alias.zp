@@ -1,0 +1,3 @@
+extern(microsoft) struct Foreign as value {
+    field: u32
+} end struct

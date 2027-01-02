@@ -1,0 +1,5 @@
+start {
+    fn invalid<T: number &>(value: T): T {
+        return value
+    } end fn
+} stop

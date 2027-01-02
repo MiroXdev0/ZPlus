@@ -1,0 +1,62 @@
+start {
+    struct Tiny native {
+        value: u32
+    } end struct
+
+    fn choose(flag: boolean): Tiny {
+        if flag {
+            return Tiny(11)
+        } end if
+        return Tiny(22)
+    } end fn
+
+    fn recurse(n: u32): Tiny {
+        if n == 0 {
+            return Tiny(7)
+        } end if
+        return recurse(n - 1)
+    } end fn
+
+    fn identity(value: Tiny): Tiny {
+        return value
+    } end fn
+
+    fn wrap(value: Tiny): Tiny {
+        return identity(value)
+    } end fn
+
+    fn combine(left: Tiny, right: Tiny): Tiny {
+        let result: Tiny = left
+        result.value = right.value
+        return result
+    } end fn
+
+    fn genericIdentity<T>(value: T): T {
+        return value
+    } end fn
+
+    let original: Tiny = Tiny(1)
+    let changed: Tiny = identity(original)
+    changed.value = 99
+    say(original.value)
+    say(changed.value)
+    let chosenTrue: Tiny = choose(true)
+    let chosenFalse: Tiny = choose(false)
+    say(chosenTrue.value)
+    say(chosenFalse.value)
+    let recursive: Tiny = recurse(4)
+    say(recursive.value)
+    let passed: Tiny = wrap(identity(Tiny(33)))
+    let wrapped: Tiny = wrap(Tiny(33))
+    let combined: Tiny = combine(Tiny(44), Tiny(55))
+    let identified: Tiny = identity(Tiny(66))
+    say(passed.value)
+    say(wrapped.value)
+    say(combined.value)
+    say(identified.value)
+    let generic: Tiny = genericIdentity<Tiny>(Tiny(77))
+    say(generic.value)
+    let indirect: fn(Tiny): Tiny = identity
+    let indirectResult: Tiny = indirect(Tiny(88))
+    say(indirectResult.value)
+} stop

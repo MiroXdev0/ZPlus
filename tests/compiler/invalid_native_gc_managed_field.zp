@@ -1,0 +1,8 @@
+start {
+    struct NativeText native {
+        value: string
+    } end struct
+
+    let text: NativeText = NativeText("managed")
+    say(text.value)
+} stop

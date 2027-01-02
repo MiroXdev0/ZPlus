@@ -201,8 +201,71 @@ set(collection_output "2\n8\nlast\n4\ntrue\n1\ntrue\ntrue\ntrue\n42\n7\n42\n0\n"
 set(string_output "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n")
 
 run_check("tests/compiler/generics_smoke.zp")
+run_check("tests/compiler/generic_combined_constraints.zp")
+run_check("tests/compiler/tuples.zp")
 run_check("tests/compiler/pointer_dereference.zp")
 run_success("tests/compiler/pointer_dereference.zp" "42\n255\n2.5\n")
+run_check("tests/compiler/pointer_assignment_reassignment.zp")
+run_success("tests/compiler/pointer_assignment_reassignment.zp"
+    "7\n9\n11\n13\n13\n")
+run_check("tests/compiler/pointer_dereference_address.zp")
+run_success("tests/compiler/pointer_dereference_address.zp" "42\n42\n")
+run_check("tests/compiler/pointer_boolean_store.zp")
+run_success("tests/compiler/pointer_boolean_store.zp" "true\n77\n")
+run_check("tests/compiler/pointer_address_lvalues.zp")
+run_success("tests/compiler/pointer_address_lvalues.zp" "99\n42\n")
+run_check("tests/compiler/managed_aggregate_pointer_alias.zp")
+run_success("tests/compiler/managed_aggregate_pointer_alias.zp"
+    "42\n51\n77\n")
+run_check("tests/compiler/native_aggregate_copy.zp")
+run_success("tests/compiler/native_aggregate_copy.zp"
+    "7\ntrue\n305419896\n91\n4660\n55\n77\n55\n55\n88\ntrue\n1234\n91\n")
+expect_runtime_error("tests/compiler/invalid_managed_array_pointer_bounds.zp"
+    "out of bounds for array of length 1")
+run_check("tests/compiler/native_aggregate_local_values.zp")
+run_success("tests/compiler/native_aggregate_local_values.zp"
+    "7\n30\ntrue\n91\n4660\n7\n9\n30\n55\n4660\n77\n202\n7\n11\n17\nfalse\n")
+run_check("tests/compiler/native_aggregate_parameter_by_value.zp")
+run_success("tests/compiler/native_aggregate_parameter_by_value.zp"
+    "55\n7\n30\n91\n4660\n14\n1\n14\n1\n14\n1\n21\n1\n")
+expect_check_error(
+    "tests/compiler/invalid_native_aggregate_parameter_mismatch.zp"
+    "argument 1 has type 'number', expected 'Box'")
+run_check("tests/compiler/native_aggregate_return_by_value.zp")
+run_success("tests/compiler/native_aggregate_return_by_value.zp"
+    "7\n30\n91\n4660\n7\n30\n91\n4660\n")
+run_check("tests/compiler/native_aggregate_return_one_byte.zp")
+run_success("tests/compiler/native_aggregate_return_one_byte.zp"
+    "1\n1\n9\n1\n")
+run_check("tests/compiler/native_aggregate_return_sizes.zp")
+set(native_aggregate_return_sizes_output
+    "1\n2\n3\n4\n5\n4\n5\n6\n6\n7\n7\n8\n9\n8\n10\n11\n12\n9\n10\n10\n11\n11\n12\n13\n12\n13\n13\n14\n15\n14\n15\n16\n15\n16\n17\n18\n16\n17\n")
+run_success("tests/compiler/native_aggregate_return_sizes.zp"
+    "${native_aggregate_return_sizes_output}")
+run_check("tests/compiler/native_aggregate_return_paths.zp")
+run_success("tests/compiler/native_aggregate_return_paths.zp"
+    "1\n99\n11\n22\n7\n33\n33\n55\n66\n77\n88\n")
+expect_check_error(
+    "tests/compiler/invalid_native_aggregate_return_type.zp"
+    "function 'create' returns 'Box' but this return provides 'number'")
+expect_check_error(
+    "tests/compiler/invalid_c_aggregate_parameter.zp"
+    "'struct' declarations must be inside")
+expect_check_error(
+    "tests/compiler/invalid_c_aggregate_return.zp"
+    "'struct' declarations must be inside")
+expect_check_error(
+    "tests/compiler/invalid_foreign_struct_scope.zp"
+    "'extern struct' declarations are only allowed at module scope")
+expect_check_error(
+    "tests/compiler/invalid_foreign_struct_alignment.zp"
+    "struct alignment must be a representable positive power of two")
+expect_check_error(
+    "tests/compiler/invalid_external_function_alias.zp"
+    "external function name must be a string literal")
+expect_check_error(
+    "tests/compiler/invalid_external_struct_alias.zp"
+    "external struct name must be a string literal")
 run_check("tests/compiler/extern_function.zp")
 run_check("tests/compiler/function_pointer_basic.zp")
 run_success("tests/compiler/function_pointer_basic.zp" "42\n43\n45\n")
@@ -367,8 +430,7 @@ expect_check_error("tests/compiler/invalid_interrupt_exception.zp"
     "interrupt handlers cannot throw or use exception handling")
 expect_check_error("tests/compiler/managed_layout_query.zp"
     "does not have a native memory layout")
-expect_check_error("tests/compiler/invalid_native_layout_value_abi.zp"
-    "native-layout structs cannot be passed by value; use a pointer")
+run_check("tests/compiler/native_aggregate_parameter_void.zp")
 expect_runtime_error("tests/compiler/raw_allocation_invalid_alignment.zp"
     "aligned allocation alignment must be a positive power of two")
 expect_runtime_error("tests/compiler/raw_allocation_double_free.zp"
@@ -387,12 +449,33 @@ expect_runtime_error(
 expect_runtime_error(
     "tests/compiler/pointer_expired_slot_dereference.zp"
     "interpreter cannot dereference a pointer outside a live runtime value slot")
+expect_runtime_error(
+    "tests/compiler/invalid_native_aggregate_expired_pointer.zp"
+    "interpreter memory operation uses an address outside a live value slot")
+expect_runtime_error(
+    "tests/compiler/invalid_native_aggregate_pointer_bounds.zp"
+    "interpreter pointer access is outside live native aggregate storage")
 expect_check_error(
     "tests/compiler/invalid_pointer_cast_unsafe.zp"
     "raw pointer casts require an 'unsafe' block")
 expect_check_error(
     "tests/compiler/invalid_pointer_cast_source.zp"
     "ptrCast source must be a pointer or integer address")
+expect_check_error(
+    "tests/compiler/invalid_address_of_non_lvalue.zp"
+    "address-of requires an addressable l-value")
+expect_check_error(
+    "tests/compiler/invalid_dereference_non_pointer.zp"
+    "dereference operand must be a raw pointer")
+expect_check_error(
+    "tests/compiler/invalid_pointer_assignment.zp"
+    "cannot initialize 'pointer' with type 'i32\\*'; expected 'u8\\*'")
+expect_check_error(
+    "tests/compiler/invalid_pointer_reassignment.zp"
+    "cannot assign 'u8\\*' to 'i32\\*'")
+expect_check_error(
+    "tests/compiler/invalid_pointer_dereference_unsafe.zp"
+    "raw pointer dereference requires an 'unsafe' block")
 expect_check_error(
     "tests/compiler/invalid_atomic_load_order.zp"
     "__zp_atomic_load_u64 has an invalid load memory order 2")
@@ -409,12 +492,26 @@ run_success("tests/compiler/correctness_definite_assignment_valid.zp" "15\n7\n")
 run_check("tests/compiler/correctness_return_valid.zp")
 run_success("tests/compiler/correctness_return_valid.zp" "10\n30\n")
 run_success("tests/compiler/generics_smoke.zp" "${generic_output}")
+run_success("tests/compiler/generic_combined_constraints.zp" "true\ntrue\n")
+run_success("tests/compiler/tuples.zp" "42\nanswer\ntrue\nanswer\n42\n7\n")
 run_success("tests/compiler/generic_collections.zp" "${collection_output}")
 run_success("tests/compiler/string_subsystem.zp" "${string_output}")
 run_success("tests/compiler/explicit_generic_empty_array.zp" "0\n")
 expect_check_error(
     "tests/compiler/invalid_generic_call.zp"
     "conflicts with parameter type|does not satisfy constraints|cannot infer generic type parameter")
+expect_check_error(
+    "tests/compiler/invalid_generic_combined_constraint.zp"
+    "does not satisfy constraints")
+expect_check_error(
+    "tests/compiler/invalid_generic_constraint_syntax.zp"
+    "expected a generic constraint after ':' or '&'")
+expect_check_error(
+    "tests/compiler/invalid_tuple_element_type.zp"
+    "tuple element 1 has type 'boolean', expected 'number'")
+expect_check_error(
+    "tests/compiler/invalid_tuple_index.zp"
+    "tuple index 2 is out of range")
 expect_check_error(
     "tests/compiler/invalid_generic_call.zp"
     "constructor argument for field 1 of 'Box'.*expected 'number'")
@@ -625,9 +722,44 @@ if(HOST_WINDOWS)
         "true\ntrue\n77\ntrue\n80\ntrue\nfalse\ntrue\ntrue\ntrue\n")
     expect_native_runtime_error("tests/compiler/raw_allocation_double_free.zp"
         "free pointer is not a live Z[+] allocation")
+    expect_native_runtime_error(
+        "tests/compiler/invalid_managed_array_pointer_bounds.zp"
+        "out of bounds for array of length 1")
     run_native(
         "tests/compiler/pointer_dereference.zp"
         "42\n255\n2.5\n")
+    run_native(
+        "tests/compiler/pointer_assignment_reassignment.zp"
+        "7\n9\n11\n13\n13\n")
+    run_native(
+        "tests/compiler/pointer_dereference_address.zp"
+        "42\n42\n")
+    run_native(
+        "tests/compiler/pointer_boolean_store.zp"
+        "true\n77\n")
+    run_native(
+        "tests/compiler/pointer_address_lvalues.zp"
+        "99\n42\n")
+    run_native(
+        "tests/compiler/managed_aggregate_pointer_alias.zp"
+        "42\n51\n77\n")
+    run_native("tests/compiler/native_aggregate_copy.zp"
+        "7\ntrue\n305419896\n91\n4660\n55\n77\n55\n55\n88\ntrue\n1234\n91\n")
+    run_native("tests/compiler/native_aggregate_local_values.zp"
+        "7\n30\ntrue\n91\n4660\n7\n9\n30\n55\n4660\n77\n202\n7\n11\n17\nfalse\n")
+    run_native("tests/compiler/native_aggregate_parameter_by_value.zp"
+        "55\n7\n30\n91\n4660\n14\n1\n14\n1\n14\n1\n21\n1\n")
+    run_native("tests/compiler/native_aggregate_return_by_value.zp"
+        "7\n30\n91\n4660\n7\n30\n91\n4660\n")
+    run_native("tests/compiler/native_aggregate_return_one_byte.zp"
+        "1\n1\n9\n1\n")
+    run_native("tests/compiler/native_aggregate_return_sizes.zp"
+        "${native_aggregate_return_sizes_output}")
+    run_native("tests/compiler/native_aggregate_return_paths.zp"
+        "1\n99\n11\n22\n7\n33\n33\n55\n66\n77\n88\n")
+    expect_native_runtime_error(
+        "tests/compiler/invalid_managed_array_pointer_bounds.zp"
+        "out of bounds for array of length 1")
     run_native(
         "tests/compiler/pointer_arithmetic.zp"
         "33\n33\n1\n-1\nfalse\nfalse\ntrue\ntrue\ntrue\n")
@@ -663,6 +795,8 @@ if(HOST_WINDOWS)
         "tests/compiler/method_default_parameters.zp"
         "method\noverridden\n")
     run_native("tests/compiler/generics_smoke.zp" "${generic_output}")
+    run_native("tests/compiler/generic_combined_constraints.zp" "true\ntrue\n")
+    run_native("tests/compiler/tuples.zp" "42\nanswer\ntrue\nanswer\n42\n7\n")
     run_native("tests/compiler/generic_collections.zp" "${collection_output}")
     run_native("tests/compiler/string_subsystem.zp" "${string_output}")
     run_native("tests/compiler/correctness_definite_assignment_valid.zp" "15\n7\n")
@@ -674,6 +808,12 @@ if(HOST_WINDOWS)
     expect_native_build_error(
         "tests/compiler/closure_escape.zp"
         "native backend: returning closures from functions is unsupported")
+    expect_native_build_error(
+        "tests/compiler/invalid_native_gc_managed_field.zp"
+        "precise GC roots for managed fields inside native-layout aggregate")
+    expect_native_build_error(
+        "tests/compiler/invalid_native_gc_pointer_field.zp"
+        "precise GC roots for managed fields inside native-layout aggregate")
     expect_native_build_error(
         "tests/compiler/closure_nested_scope.zp"
         "native backend: closures in nested scopes are unsupported")
@@ -699,6 +839,36 @@ if(HOST_WINDOWS)
     expect_native_runtime_error(
         "tests/compiler/invalid_string_builder_index.zp"
         "StringBuilder insertion index is outside the parts")
+endif()
+
+if(HOST_LINUX)
+    run_native(
+        "tests/compiler/pointer_dereference.zp"
+        "42\n255\n2.5\n")
+    run_native(
+        "tests/compiler/pointer_assignment_reassignment.zp"
+        "7\n9\n11\n13\n13\n")
+    run_native(
+        "tests/compiler/pointer_dereference_address.zp"
+        "42\n42\n")
+    run_native(
+        "tests/compiler/pointer_boolean_store.zp"
+        "true\n77\n")
+    run_native(
+        "tests/compiler/pointer_address_lvalues.zp"
+        "99\n42\n")
+    run_native(
+        "tests/compiler/managed_aggregate_pointer_alias.zp"
+        "42\n51\n77\n")
+    run_native("tests/compiler/native_aggregate_copy.zp"
+        "7\ntrue\n305419896\n91\n4660\n55\n77\n55\n55\n88\ntrue\n1234\n91\n")
+    run_native("tests/compiler/native_aggregate_local_values.zp"
+        "7\n30\ntrue\n91\n4660\n7\n9\n30\n55\n4660\n77\n202\n7\n11\n17\nfalse\n")
+    run_native(
+        "tests/compiler/pointer_arithmetic.zp"
+        "33\n33\n1\n-1\nfalse\nfalse\ntrue\ntrue\ntrue\n")
+    run_native("tests/compiler/aggregate_layout.zp"
+        "1\n8\n8\n4\n4\n5\n1\n1\n16\n16\n12\n2\n32\n16\n16\n40\n4\n16\n24\n8\n8\n7\n9\n305419896\n21\n287454020\n4660\n2\ntrue\n")
 endif()
 
 expect_check_error(

@@ -308,7 +308,7 @@ start {
 
 Z+ has exceptions, not implicit `Result` propagation. `throw value` raises a value; runtime handlers expose an `Error` object with a `message` member. `try { ... } catch name { ... }` catches exceptions from its body. A catch variable name is required and exposes an `Error` value. Parentheses around the name are also accepted: `catch (name) { ... }`. A new `throw` in a catch propagates outward. Uncaught exceptions become runtime errors.
 
-`defer { directFunctionCall(...) }` schedules one direct named function call for scope exit, including normal return and error unwinding. Current semantic rules require exactly one direct function call in a defer body; arbitrary cleanup statements and indirect calls are rejected. Deferred calls run in last-in, first-out order. A deferred failure can replace/propagate over an earlier failure according to runtime unwinding.
+`defer { directFunctionCall(...) }` schedules direct named function calls for scope exit, including normal return, loop-control exits, and error unwinding. A defer body may contain multiple call statements; arguments are evaluated when the defer is registered and the calls run in last-in, first-out order. Other statements and indirect calls are rejected. A deferred failure can replace or propagate over an earlier failure according to runtime unwinding.
 
 ```zp
 fn fail(): void {
@@ -378,7 +378,7 @@ Z+ checks types before IR execution. An initializer usually determines a local's
 
 ### Generics and constraints
 
-Functions, structs, and classes can declare type parameters: `fn identity<T>(value: T): T`. Type arguments can be inferred from call arguments, or provided explicitly as `identity<string>("x")`. Constraints currently recognized are `number` (also spelled `numeric`) and `equatable` (also `equality`). `number` constrains a generic to numeric types; `equatable` constrains values usable by equality. Other constraint names are rejected during semantic analysis. Constraints are not user-defined protocols or trait implementations.
+Functions, structs, and classes can declare type parameters: `fn identity<T>(value: T): T`. Type arguments can be inferred from call arguments, or provided explicitly as `identity<string>("x")`. Constraints currently recognized are `number` (also spelled `numeric`) and `equatable` (also `equality`). Combine constraints with `&`, as in `T: number & equatable`. Every listed constraint must be satisfied, including when a constrained type parameter is passed to another generic function. `number` constrains a generic to numeric types; `equatable` constrains values usable by equality. Other constraint names are rejected during semantic analysis. Constraints are not user-defined protocols or trait implementations.
 
 ```zp
 fn same<T: equatable>(left: T, right: T): bool {
@@ -408,7 +408,11 @@ start {
 } stop
 ```
 
-Fields without defaults are required in constructor calls. Struct declarations are allowed at program scope, including in the top-level `start` body, but not inside an ordinary function body. Layout modifiers are available for native interop (see the reference); native-layout structs cannot be constructed by value in ordinary Z+ code and have stricter use rules.
+Fields without defaults are required in constructor calls. Struct declarations are allowed at program scope, including in the top-level `start` body, but not inside an ordinary function body. Layout modifiers are available for native interop (see the reference). The Windows x64 native backend supports native-layout struct construction, copying, field access, address-taking for local values, and tested by-value parameters and returns. Native-layout globals remain unsupported. The interpreter supports native-layout local storage through tracked byte storage and pointer provenance.
+
+### Tuples
+
+Tuple values use parenthesized comma-separated expressions, and tuple types use the same shape: `(int, string)`. Tuples contain two or more elements, may nest, and use constant zero-based indexing such as `pair[0]`. Tuple element types are checked independently, including through generic function parameters and return values. Tuple storage uses the managed aggregate runtime, so tuple values can be copied, returned, and passed by value.
 
 ### Enums
 
@@ -456,7 +460,7 @@ Field and method access is checked against visibility. Class behavior and method
 
 ### Pointers, references, and unsafe code
 
-Pointer types append `*` (`u8*`, `int**`). Prefix `&value` takes an address and prefix `*pointer` dereferences it. Pointer indexing and pointer arithmetic are recognized; member access through a pointer uses `->`. Pointer casts and raw address manipulation require an `unsafe { ... }` block. `unsafe` marks a lexical block, not a proof of safety. Interpreter-supported accesses validate known allocation/slot boundaries, but cannot make arbitrary addresses safe. Native pointer lifetimes, mapping, alignment, and provenance remain the programmer's responsibility.
+Pointer types accept prefix or suffix stars (`*u8`, `u8*`, `**int`, `int**`). Prefix `&value` takes an address and prefix `*pointer` dereferences it. Pointer indexing and pointer arithmetic are recognized; member access through a pointer uses `->`. Pointer casts and raw address manipulation require an `unsafe { ... }` block. `unsafe` marks a lexical block, not a proof of safety. Interpreter-supported accesses validate known allocation/slot boundaries, but cannot make arbitrary addresses safe. Native pointer lifetimes, mapping, alignment, and provenance remain the programmer's responsibility.
 
 ```zp
 fn main(): void {
@@ -474,9 +478,21 @@ Restrictions include no general automatic reference borrowing/lifetime system, a
 
 `extern fn` declares a function implemented outside Z+; it has no Z+ body. The optional ABI is `extern(systemv) fn ...` or `extern(microsoft) fn ...`; otherwise the target ABI is selected. `extern let`/`extern const` declare module-level foreign globals. ABI compatibility, supported types, link inputs, and platform availability are native-linker concerns.
 
+An imported or exported declaration may use `as "external_symbol"` after the Z+ name:
+
+```zp
+extern(microsoft) fn localName as "C_externalName"(value: u32): u32
+
+pub extern(microsoft) fn exportedName as "C_exportedName"(): u32
+
+extern(microsoft) struct ForeignName as "C_ForeignName" native {
+    value: u32
+} end struct
+```
+
 `interrupt fn` and `interrupt(N) fn` mark an interrupt handler. This is specialized freestanding/native syntax: handlers must be module-scope, non-generic, return `void`, and accept either no parameters or the required `u64` hardware error code for the specified vector. They cannot use exceptions, hosted services, managed values, or ordinary calls. Vector values range from 0 through 255. This is not a portable hosted feature.
 
-`struct Name native`, `struct Name packed`, `struct Name align(N)`, and field `field: Type align(N)` request native layout/alignment. `N` must be a positive representable power of two. These forms are for ABI/data-layout work, not ordinary record construction; a native-layout struct cannot be constructed by value. `packed` changes layout and can create unaligned accesses.
+`struct Name native`, `struct Name packed`, `struct Name align(N)`, and field `field: Type align(N)` request native layout/alignment. `N` must be a positive representable power of two. Windows x64 supports local native-layout values, copies, and tested aggregate parameters/returns under its native ABI; native-layout globals remain unsupported. Interpreter locals use tracked storage, with pointer dereferences restricted to addresses whose provenance and lifetime can be established. `packed` changes layout and can create unaligned accesses.
 
 ## 10. Complete syntax reference
 
@@ -492,15 +508,16 @@ function      := [ "pub" ] "fn" identifier [ generic-parameters ] parameters
                  [ ":" type | "->" type ] block
 parameters    := "(" [ parameter { "," parameter } ] ")"
 parameter     := identifier [ ":" type ] [ "=" expression ]
-type          := primitive | identifier [ "<" type-list ">" ]
+type          := { "*" } type-base { "[" [ integer-literal ] "]" } [ "?" ] { "*" }
+type-base     := primitive | identifier [ "<" type-list ">" ]
                | "fn" "(" [ type-list ] ")" ":" type
-               | type "[" [ integer-literal ] "]" [ "?" ] { "*" }
+               | "(" type-list ")"
 generic-parameters := "<" identifier [ ":" constraint ]
                       { "," identifier [ ":" constraint ] } ">"
 constraint    := "number" | "numeric" | "equatable" | "equality"
 ```
 
-`->` function results are accepted as legacy syntax and produce a deprecation warning; write `: Type`. A colon result annotation requires a braced function body. Some parser branches accept omitted parameter annotations, but semantic checking may reject them outside inference-capable contexts. Type suffixes are ordered as parsed: array suffixes, optional marker, then pointer stars. Generic type and call arguments support nested `>>` closing tokens.
+`->` function results are accepted as legacy syntax and produce a deprecation warning; write `: Type`. A colon result annotation requires a braced function body. Some parser branches accept omitted parameter annotations, but semantic checking may reject them outside inference-capable contexts. Pointer stars may prefix a type or follow the existing array and optional suffixes. Generic type and call arguments support nested `>>` closing tokens.
 
 Top-level declaration statements also include `let`/`const`, `struct`, `class`, `enum`, `namespace`, `use`, `import`, `export`, `extern`, and interrupt declarations. `pub` may precede supported functions, variables, structs, classes, and enums. `export declaration` is recognized for module exports, with supported declaration kinds determined by module analysis.
 

@@ -776,6 +776,21 @@ Parser::parseStatement() {
                 consume(TokenType::RightParen,
                         "expected ')' after extern calling convention");
             }
+            if (check(TokenType::Struct)) {
+                if (!blockSyntaxStack_.empty()) {
+                    errorAt(externToken,
+                            "'extern struct' declarations are only allowed at module scope");
+                    return nullptr;
+                }
+                auto declaration = parseStruct();
+                if (auto* structure =
+                        dynamic_cast<zplus::ast::StructDeclaration*>(declaration.get())) {
+                    structure->isExtern = true;
+                    structure->externalName = structure->name;
+                    structure->nativeLayout = true;
+                }
+                return declaration;
+            }
             if (check(TokenType::Let) || check(TokenType::Const)) {
                 if (!blockSyntaxStack_.empty()) {
                     errorAt(externToken,
@@ -1575,6 +1590,13 @@ Parser::parseFunction() {
         current().line, current().column, current().sourceFile);
 
     advance();
+    if (match(TokenType::As)) {
+        if (!check(TokenType::String)) {
+            error("external function name must be a string literal after 'as'");
+        } else {
+            function->externalName = advance().value;
+        }
+    }
 
     function->genericParameters = parseGenericParameters();
     function->parameters =
@@ -1599,6 +1621,7 @@ Parser::parseFunction() {
                 peek(1).type == TokenType::BooleanType ||
                 peek(1).type == TokenType::VoidType ||
                 peek(1).type == TokenType::Identifier ||
+                peek(1).type == TokenType::LeftParen ||
                 peek(1).type == TokenType::Fn)) {
         advance();
         function->returnType = parseType();
@@ -3538,16 +3561,34 @@ Parser::parsePrimary() {
 
 
     if (match(TokenType::LeftParen)) {
+        const Token opening = previous();
+        if (check(TokenType::RightParen)) {
+            errorAt(current(), "empty tuple expressions are not supported");
+            advance();
+            return nullptr;
+        }
+        auto first = parseExpression();
+        if (!first) return nullptr;
+        if (!match(TokenType::Comma)) {
+            consume(TokenType::RightParen, "expected ')' after expression");
+            return first;
+        }
 
-        auto expression =
-            parseExpression();
-
-        consume(
-            TokenType::RightParen,
-            "expected ')' after expression"
-        );
-
-        return expression;
+        auto tuple = std::make_unique<zplus::ast::TupleExpression>();
+        setLocation(*tuple, opening);
+        tuple->elements.push_back(std::move(first));
+        while (!isAtEnd() && !check(TokenType::RightParen)) {
+            auto element = parseExpression();
+            if (!element) return nullptr;
+            tuple->elements.push_back(std::move(element));
+            if (!match(TokenType::Comma)) break;
+        }
+        consume(TokenType::RightParen, "expected ')' after tuple expression");
+        if (tuple->elements.size() < 2) {
+            errorAt(opening, "tuple expressions require at least two elements");
+            return nullptr;
+        }
+        return tuple;
     }
 
 
@@ -3626,6 +3667,8 @@ bool Parser::isTypeToken(
         case TokenType::BooleanType:
         case TokenType::VoidType:
         case TokenType::Identifier:
+        case TokenType::LeftParen:
+        case TokenType::Star:
             return true;
 
         default:
@@ -3636,12 +3679,53 @@ bool Parser::isTypeToken(
 std::unique_ptr<zplus::ast::Type>
 Parser::parseType() {
 
+    if (match(TokenType::Star)) {
+        const Token pointerToken = previous();
+        auto elementType = parseType();
+        if (!elementType) return nullptr;
+        auto pointerType = std::make_unique<zplus::ast::Type>(
+            zplus::ast::Type::Kind::Pointer,
+            zplus::ast::Location{
+                pointerToken.line,
+                pointerToken.column,
+                pointerToken.sourceFile});
+        pointerType->elementType = std::move(elementType);
+        return pointerType;
+    }
+
     const Token token =
         current();
 
     std::unique_ptr<zplus::ast::Type> type;
 
     switch (token.type) {
+
+        case TokenType::LeftParen: {
+            advance();
+            auto first = parseType();
+            if (!first) return nullptr;
+            if (!match(TokenType::Comma)) {
+                consume(TokenType::RightParen,
+                        "expected ')' after parenthesized type");
+                type = std::move(first);
+                break;
+            }
+            type = std::make_unique<zplus::ast::Type>(
+                zplus::ast::Type::Kind::Tuple,
+                zplus::ast::Location{token.line, token.column, token.sourceFile});
+            type->arguments.push_back(std::move(first));
+            do {
+                auto element = parseType();
+                if (!element) return nullptr;
+                type->arguments.push_back(std::move(element));
+            } while (match(TokenType::Comma));
+            consume(TokenType::RightParen, "expected ')' after tuple type");
+            if (type->arguments.size() < 2) {
+                errorAt(token, "tuple types require at least two elements");
+                return nullptr;
+            }
+            break;
+        }
 
         case TokenType::Fn: {
             advance();
@@ -3886,16 +3970,18 @@ Parser::parseGenericParameters() {
         };
         advance();
         if (match(TokenType::Colon)) {
-            if (check(TokenType::NumberType)) {
-                parameter.constraint = "number";
-                advance();
-            } else if (check(TokenType::Identifier)) {
-                parameter.constraint = current().value;
-                advance();
-            } else {
-                error("expected a generic constraint after ':'");
-                return parameters;
-            }
+            do {
+                if (check(TokenType::NumberType)) {
+                    parameter.constraints.push_back("number");
+                    advance();
+                } else if (check(TokenType::Identifier)) {
+                    parameter.constraints.push_back(current().value);
+                    advance();
+                } else {
+                    error("expected a generic constraint after ':' or '&'");
+                    return parameters;
+                }
+            } while (match(TokenType::BitAnd));
         }
         parameters.push_back(std::move(parameter));
     } while (match(TokenType::Comma));
@@ -4222,6 +4308,13 @@ Parser::parseStruct() {
         current().line, current().column, current().sourceFile);
 
     advance();
+    if (match(TokenType::As)) {
+        if (!check(TokenType::String)) {
+            error("external struct name must be a string literal after 'as'");
+        } else {
+            declaration->externalName = advance().value;
+        }
+    }
 
     declaration->genericParameters = parseGenericParameters();
     const auto parseAlignment = [this](std::size_t& output,

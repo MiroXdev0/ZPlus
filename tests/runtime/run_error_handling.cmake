@@ -43,6 +43,58 @@ if(NOT run_result EQUAL 0 OR NOT "${run_output}" STREQUAL "${expected}")
     message(FATAL_ERROR "error-handling output mismatch (${run_result})\nexpected:\n${expected}\nactual:\n${run_output}${run_error}")
 endif()
 
+set(multiple_defer_program "${SOURCE_DIR}/tests/runtime/defer_multiple_calls.zp")
+set(multiple_defer_expected
+    "body\ninner-second\ninner-first\nloop-second\nloop-first\nloop-second\nloop-first\nreturn-second\nreturn-first\n9\nouter-second\nouter-first\n")
+execute_process(
+    COMMAND "${ZP}" check "${multiple_defer_program}"
+    RESULT_VARIABLE multiple_defer_check_result
+    OUTPUT_VARIABLE multiple_defer_check_output
+    ERROR_VARIABLE multiple_defer_check_error
+    TIMEOUT 20
+)
+if(NOT multiple_defer_check_result EQUAL 0)
+    message(FATAL_ERROR
+        "multiple-call defer program failed checking\n${multiple_defer_check_output}${multiple_defer_check_error}")
+endif()
+execute_process(
+    COMMAND "${ZP}" run "${multiple_defer_program}"
+    RESULT_VARIABLE multiple_defer_run_result
+    OUTPUT_VARIABLE multiple_defer_run_output
+    ERROR_VARIABLE multiple_defer_run_error
+    TIMEOUT 20
+)
+if(NOT multiple_defer_run_result EQUAL 0 OR
+   NOT "${multiple_defer_run_output}" STREQUAL "${multiple_defer_expected}")
+    message(FATAL_ERROR
+        "multiple-call defer interpreter mismatch\nexpected:\n${multiple_defer_expected}\nactual:\n${multiple_defer_run_output}${multiple_defer_run_error}")
+endif()
+set(multiple_defer_executable "${WORK_DIR}/defer_multiple_calls.exe")
+execute_process(
+    COMMAND "${ZP}" build "${multiple_defer_program}" -o "${multiple_defer_executable}"
+    RESULT_VARIABLE multiple_defer_build_result
+    OUTPUT_VARIABLE multiple_defer_build_output
+    ERROR_VARIABLE multiple_defer_build_error
+    TIMEOUT 40
+)
+if(NOT multiple_defer_build_result EQUAL 0)
+    message(FATAL_ERROR
+        "multiple-call defer native build failed\n${multiple_defer_build_output}${multiple_defer_build_error}")
+endif()
+execute_process(
+    COMMAND "${multiple_defer_executable}"
+    RESULT_VARIABLE multiple_defer_native_result
+    OUTPUT_VARIABLE multiple_defer_native_output
+    ERROR_VARIABLE multiple_defer_native_error
+    TIMEOUT 30
+)
+file(REMOVE "${multiple_defer_executable}")
+if(NOT multiple_defer_native_result EQUAL 0 OR
+   NOT "${multiple_defer_native_output}" STREQUAL "${multiple_defer_expected}")
+    message(FATAL_ERROR
+        "multiple-call defer native mismatch\nexpected:\n${multiple_defer_expected}\nactual:\n${multiple_defer_native_output}${multiple_defer_native_error}")
+endif()
+
 execute_process(
     COMMAND "${ZP}" run "${SOURCE_DIR}/tests/runtime/unhandled_throw.zp"
     RESULT_VARIABLE unhandled_result

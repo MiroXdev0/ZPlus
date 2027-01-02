@@ -82,14 +82,22 @@ unmanaged 64-bit slots.
 
 ## GC roots
 
-Windows generated functions call `zpg_pushRootsMasked` and
-`zpg_popRoots` around managed-frame lifetime. Each frame range has a
-per-slot mask. Managed values are cleared after their final IR use where the
-generator can identify that lifetime.
+Windows generated functions register a stack-slot range with
+`zpg_pushRootsMasked` for the managed frame lifetime and pop it on return.
+Before collection-capable safepoints, IR liveness updates the frame's typed
+mask to describe live managed homes and supported pointer chains. Managed
+references stay in home slots across calls; dead managed slots are cleared.
+Runtime helpers that retain input handles across allocation use temporary
+roots. The Windows collector is non-moving, so roots do not need pointer
+updates after marking.
 
-This is a conservative frame-root mechanism, not precise stack-map GC.
-It does not prove that every register or transient value is scanned during
-allocation. Runtime helper calls that can collect receive temporary roots.
+This is precise safepoint root tracking for supported native locations, not a
+general register map. Managed references held only in untracked foreign memory
+must use the foreign root APIs; arbitrary integers and raw pointers are never
+treated as managed roots. Managed-reference fields inside native-layout
+aggregates and other root layouts the compiler cannot classify are rejected.
+See [`NATIVE_GC_ROOTS.md`](./NATIVE_GC_ROOTS.md) for the safepoint, pointer
+provenance, tokenized registration, and lifetime contracts.
 
 Linux collection currently traces managed strings, arrays, and structs through
 root slots and nested array/struct fields. It is not a precise stack-map

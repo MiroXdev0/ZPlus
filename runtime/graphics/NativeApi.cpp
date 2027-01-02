@@ -32,6 +32,7 @@
 #include <malloc.h>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <numeric>
 #include <random>
 #include <sstream>
@@ -75,6 +76,7 @@ struct ManagedNativeString {
 
 struct ManagedNativeArray {
     std::vector<std::uintptr_t> elements;
+    std::vector<std::uint8_t> referenceMask;
     std::size_t managedBytes = 0;
     bool marked = false;
 };
@@ -82,6 +84,7 @@ struct ManagedNativeArray {
 struct ManagedNativeStruct {
     std::size_t typeId = 0;
     std::vector<std::uintptr_t> fields;
+    std::vector<std::uint8_t> referenceMask;
     std::size_t managedBytes = 0;
     bool marked = false;
 };
@@ -89,6 +92,7 @@ struct ManagedNativeStruct {
 struct ManagedNativeClosure {
     std::size_t functionIndex = 0;
     std::vector<std::uintptr_t> captures;
+    std::vector<std::uint8_t> referenceMask;
     std::size_t managedBytes = 0;
     bool marked = false;
 };
@@ -108,6 +112,9 @@ std::unordered_map<ManagedNativeStruct*, std::unique_ptr<ManagedNativeStruct>>
 std::unordered_map<ManagedNativeClosure*, std::unique_ptr<ManagedNativeClosure>>
     managedClosures;
 std::vector<RootRange> managedRoots;
+std::unordered_map<std::uintptr_t, RootRange> tokenizedManagedRoots;
+std::uintptr_t nextManagedRootToken = 1;
+bool managedRootTokensExhausted = false;
 std::size_t managedBytes = 0;
 std::size_t collectionCount = 0;
 std::size_t minimumCollectionThreshold = 64 * 1024;
@@ -121,6 +128,48 @@ constexpr std::uintptr_t managedClosureTag = 4;
 constexpr std::uintptr_t managedTagMask = 7;
 constexpr std::size_t minimumThreshold = 1024;
 constexpr std::size_t maximumThreshold = 1ULL << 40;
+constexpr std::int64_t rootRegistrationSucceeded = 0;
+constexpr std::int64_t rootRegistrationInvalidArgument = 1;
+constexpr std::int64_t rootRegistrationInvalidToken = 2;
+constexpr std::int64_t rootRegistrationTokenExhausted = 3;
+constexpr std::int64_t rootRegistrationAllocationFailure = 4;
+constexpr std::int64_t rootRegistrationInternalError = 5;
+
+std::int64_t registerManagedRootRange(
+    const std::uintptr_t* slots,
+    const std::uint8_t* mask,
+    std::size_t count,
+    bool masked,
+    std::uintptr_t* token
+) noexcept {
+    if (!token) return rootRegistrationInvalidArgument;
+    *token = 0;
+    if ((count != 0 && !slots) || (masked && count != 0 && !mask)) {
+        return rootRegistrationInvalidArgument;
+    }
+    if (managedRootTokensExhausted) {
+        return rootRegistrationTokenExhausted;
+    }
+
+    const std::uintptr_t candidate = nextManagedRootToken;
+    try {
+        const auto [_, inserted] = tokenizedManagedRoots.emplace(
+            candidate, RootRange{slots, count, masked ? mask : nullptr});
+        if (!inserted) return rootRegistrationInternalError;
+    } catch (const std::bad_alloc&) {
+        return rootRegistrationAllocationFailure;
+    } catch (const std::length_error&) {
+        return rootRegistrationAllocationFailure;
+    }
+
+    if (candidate == std::numeric_limits<std::uintptr_t>::max()) {
+        managedRootTokensExhausted = true;
+    } else {
+        nextManagedRootToken = candidate + 1;
+    }
+    *token = candidate;
+    return rootRegistrationSucceeded;
+}
 
 std::size_t checkedManagedAdd(std::size_t left, std::size_t right) {
     if (right > std::numeric_limits<std::size_t>::max() - left) {
@@ -178,6 +227,24 @@ void markManagedValue(
     }
 }
 
+void markManagedRoot(
+    std::uintptr_t value,
+    std::uint8_t rootKind,
+    std::vector<ManagedNativeArray*>& pendingArrays,
+    std::vector<ManagedNativeStruct*>& pendingStructs,
+    std::vector<ManagedNativeClosure*>& pendingClosures
+) {
+    while (rootKind > 1) {
+        if (value == 0) return;
+        value = *reinterpret_cast<const std::uintptr_t*>(value);
+        --rootKind;
+    }
+    if (rootKind == 1) {
+        markManagedValue(
+            value, pendingArrays, pendingStructs, pendingClosures);
+    }
+}
+
 std::size_t collectManagedObjects() {
     std::vector<ManagedNativeArray*> pendingArrays;
     std::vector<ManagedNativeStruct*> pendingStructs;
@@ -189,35 +256,55 @@ std::size_t collectManagedObjects() {
         for (auto& [_, object] : managedStrings) object->marked = false;
     };
     try {
-        for (const RootRange& range : managedRoots) {
+        const auto markRange = [&](const RootRange& range) {
             for (std::size_t i = 0; i < range.count; ++i) {
-                if (range.mask && range.mask[i] == 0) continue;
-                markManagedValue(
-                    range.slots[i], pendingArrays, pendingStructs, pendingClosures);
+                const std::uint8_t rootKind =
+                    range.mask ? range.mask[i] : 1;
+                markManagedRoot(
+                    range.slots[i], rootKind, pendingArrays,
+                    pendingStructs, pendingClosures);
             }
+        };
+        for (const RootRange& range : managedRoots) {
+            markRange(range);
+        }
+        for (const auto& [_, range] : tokenizedManagedRoots) {
+            markRange(range);
         }
         while (!pendingArrays.empty() || !pendingStructs.empty() ||
                !pendingClosures.empty()) {
             if (!pendingArrays.empty()) {
                 ManagedNativeArray* array = pendingArrays.back();
                 pendingArrays.pop_back();
-                for (const std::uintptr_t element : array->elements) {
-                    markManagedValue(
-                        element, pendingArrays, pendingStructs, pendingClosures);
+                for (std::size_t index = 0;
+                     index < array->elements.size();
+                     ++index) {
+                    markManagedRoot(
+                        array->elements[index],
+                        array->referenceMask[index], pendingArrays,
+                        pendingStructs, pendingClosures);
                 }
             } else if (!pendingStructs.empty()) {
                 ManagedNativeStruct* structure = pendingStructs.back();
                 pendingStructs.pop_back();
-                for (const std::uintptr_t field : structure->fields) {
-                    markManagedValue(
-                        field, pendingArrays, pendingStructs, pendingClosures);
+                for (std::size_t index = 0;
+                     index < structure->fields.size();
+                     ++index) {
+                    markManagedRoot(
+                        structure->fields[index],
+                        structure->referenceMask[index], pendingArrays,
+                        pendingStructs, pendingClosures);
                 }
             } else {
                 ManagedNativeClosure* closure = pendingClosures.back();
                 pendingClosures.pop_back();
-                for (const std::uintptr_t capture : closure->captures) {
-                    markManagedValue(
-                        capture, pendingArrays, pendingStructs, pendingClosures);
+                for (std::size_t index = 0;
+                     index < closure->captures.size();
+                     ++index) {
+                    markManagedRoot(
+                        closure->captures[index],
+                        closure->referenceMask[index], pendingArrays,
+                        pendingStructs, pendingClosures);
                 }
             }
         }
@@ -291,8 +378,12 @@ const char* allocateManagedString(T&& value) {
 
 class TemporaryRootScope {
 public:
-    TemporaryRootScope(const std::uintptr_t* values, std::size_t count) {
-        managedRoots.push_back({values, count});
+    TemporaryRootScope(
+        const std::uintptr_t* values,
+        std::size_t count,
+        const std::uint8_t* mask = nullptr
+    ) {
+        managedRoots.push_back({values, count, mask});
     }
 
     ~TemporaryRootScope() {
@@ -305,12 +396,16 @@ public:
 
 std::uintptr_t allocateManagedArray(
     const std::uintptr_t* elements,
-    std::size_t count
+    std::size_t count,
+    const std::uint8_t* referenceMask
 ) {
     if (count != 0 && !elements) {
         throw std::invalid_argument("array elements must not be null");
     }
-    TemporaryRootScope roots(elements, count);
+    if (count != 0 && !referenceMask) {
+        throw std::invalid_argument("array reference mask must not be null");
+    }
+    TemporaryRootScope roots(elements, count, referenceMask);
     if (managedBytes >= nextCollectionThreshold) {
         collectManagedObjects();
     }
@@ -321,10 +416,14 @@ std::uintptr_t allocateManagedArray(
     }
     if (count != 0) {
         object->elements.assign(elements, elements + count);
+        object->referenceMask.assign(referenceMask, referenceMask + count);
+        object->referenceMask.reserve(object->elements.capacity());
     }
     object->managedBytes = checkedManagedStorage(
         sizeof(ManagedNativeArray), object->elements.capacity(),
         sizeof(std::uintptr_t));
+    object->managedBytes = checkedManagedAdd(
+        object->managedBytes, object->referenceMask.capacity());
     const std::size_t allocatedBytes = object->managedBytes;
     const std::size_t updatedManagedBytes =
         checkedManagedAdd(managedBytes, allocatedBytes);
@@ -340,12 +439,16 @@ std::uintptr_t allocateManagedArray(
 std::uintptr_t allocateManagedClosure(
     std::size_t functionIndex,
     const std::uintptr_t* captures,
-    std::size_t count
+    std::size_t count,
+    const std::uint8_t* referenceMask
 ) {
     if (count != 0 && !captures) {
         throw std::invalid_argument("closure captures must not be null");
     }
-    TemporaryRootScope roots(captures, count);
+    if (count != 0 && !referenceMask) {
+        throw std::invalid_argument("closure reference mask must not be null");
+    }
+    TemporaryRootScope roots(captures, count, referenceMask);
     if (managedBytes >= nextCollectionThreshold) {
         collectManagedObjects();
     }
@@ -357,10 +460,14 @@ std::uintptr_t allocateManagedClosure(
     }
     if (count != 0) {
         object->captures.assign(captures, captures + count);
+        object->referenceMask.assign(referenceMask, referenceMask + count);
+        object->referenceMask.reserve(object->captures.capacity());
     }
     object->managedBytes = checkedManagedStorage(
         sizeof(ManagedNativeClosure), object->captures.capacity(),
         sizeof(std::uintptr_t));
+    object->managedBytes = checkedManagedAdd(
+        object->managedBytes, object->referenceMask.capacity());
     const std::size_t allocatedBytes = object->managedBytes;
     const std::size_t updatedManagedBytes =
         checkedManagedAdd(managedBytes, allocatedBytes);
@@ -445,15 +552,18 @@ void ensureArrayCapacity(ManagedNativeArray& array, std::size_t required) {
     expanded.reserve(newCapacity);
     const std::size_t newBytes = checkedManagedStorage(
         sizeof(ManagedNativeArray), expanded.capacity(), sizeof(std::uintptr_t));
-    if (newBytes > array.managedBytes &&
-        newBytes - array.managedBytes >
+    array.referenceMask.reserve(newCapacity);
+    const std::size_t accountedBytes = checkedManagedAdd(
+        newBytes, array.referenceMask.capacity());
+    if (accountedBytes > array.managedBytes &&
+        accountedBytes - array.managedBytes >
             std::numeric_limits<std::size_t>::max() - managedBytes) {
         throw std::overflow_error("managed heap byte count overflow");
     }
     expanded.insert(expanded.end(), array.elements.begin(), array.elements.end());
     array.elements.swap(expanded);
-    managedBytes += newBytes - array.managedBytes;
-    array.managedBytes = newBytes;
+    managedBytes += accountedBytes - array.managedBytes;
+    array.managedBytes = accountedBytes;
 }
 
 bool managedValuesEqual(std::uintptr_t left, std::uintptr_t right) {
@@ -571,13 +681,16 @@ std::int64_t encodeNativeNumber(double value) {
 
 std::int64_t createManagedStringArray(const std::vector<std::string>& values) {
     std::vector<std::uintptr_t> handles(values.size(), 0);
-    TemporaryRootScope roots(handles.data(), handles.size());
+    std::vector<std::uint8_t> referenceMask(values.size(), 1);
+    TemporaryRootScope roots(
+        handles.data(), handles.size(), referenceMask.data());
     for (std::size_t index = 0; index < values.size(); ++index) {
         handles[index] = reinterpret_cast<std::uintptr_t>(
             allocateManagedResult(values[index])) | managedStringTag;
     }
     return static_cast<std::int64_t>(
-        allocateManagedArray(handles.data(), handles.size()));
+        allocateManagedArray(
+            handles.data(), handles.size(), referenceMask.data()));
 }
 
 std::vector<std::string> processCommandLineArguments() {
@@ -636,8 +749,10 @@ std::int64_t createNumberArray(const std::vector<double>& values) {
     for (const double value : values) {
         slots.push_back(static_cast<std::uintptr_t>(encodeNativeNumber(value)));
     }
+    std::vector<std::uint8_t> referenceMask(slots.size(), 0);
     return static_cast<std::int64_t>(
-        allocateManagedArray(slots.data(), slots.size()));
+        allocateManagedArray(
+            slots.data(), slots.size(), referenceMask.data()));
 }
 
 Application& graphics() {
@@ -2323,6 +2438,32 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_pushRootsMasked(
     });
 }
 
+ZPLUS_GRAPHICS_API std::int64_t zpg_registerRoots(
+    const std::uintptr_t* slots,
+    std::size_t count,
+    std::uintptr_t* token
+) noexcept {
+    return registerManagedRootRange(slots, nullptr, count, false, token);
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_registerRootsMasked(
+    const std::uintptr_t* slots,
+    const std::uint8_t* mask,
+    std::size_t count,
+    std::uintptr_t* token
+) noexcept {
+    return registerManagedRootRange(slots, mask, count, true, token);
+}
+
+ZPLUS_GRAPHICS_API std::int64_t zpg_unregisterRoots(
+    std::uintptr_t token
+) noexcept {
+    if (token == 0) return rootRegistrationInvalidToken;
+    return tokenizedManagedRoots.erase(token) == 1
+        ? rootRegistrationSucceeded
+        : rootRegistrationInvalidToken;
+}
+
 ZPLUS_GRAPHICS_API std::int64_t zpg_popRoots() noexcept {
     return guardVoid([&] {
         if (managedRoots.empty()) {
@@ -2334,20 +2475,23 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_popRoots() noexcept {
 
 ZPLUS_GRAPHICS_API std::uintptr_t zpg_arrayCreate(
     const std::uintptr_t* elements,
-    std::size_t count
+    std::size_t count,
+    const std::uint8_t* referenceMask
 ) noexcept {
     return guard<std::uintptr_t>([&] {
-        return allocateManagedArray(elements, count);
+        return allocateManagedArray(elements, count, referenceMask);
     });
 }
 
 ZPLUS_GRAPHICS_API std::uintptr_t zpg_closureCreate(
     std::size_t functionIndex,
     const std::uintptr_t* captures,
-    std::size_t count
+    std::size_t count,
+    const std::uint8_t* referenceMask
 ) noexcept {
     return guard<std::uintptr_t>([&] {
-        return allocateManagedClosure(functionIndex, captures, count);
+        return allocateManagedClosure(
+            functionIndex, captures, count, referenceMask);
     });
 }
 
@@ -2396,7 +2540,8 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_invalidFunctionCall(
 ZPLUS_GRAPHICS_API std::uintptr_t zpg_structCreate(
     std::uintptr_t typeId,
     const std::uintptr_t* fields,
-    std::size_t count
+    std::size_t count,
+    const std::uint8_t* referenceMask
 ) noexcept {
     return guard<std::uintptr_t>([&] {
         if (typeId == 0) {
@@ -2405,7 +2550,10 @@ ZPLUS_GRAPHICS_API std::uintptr_t zpg_structCreate(
         if (count != 0 && !fields) {
             throw std::invalid_argument("struct fields must not be null");
         }
-        TemporaryRootScope roots(fields, count);
+        if (count != 0 && !referenceMask) {
+            throw std::invalid_argument("struct reference mask must not be null");
+        }
+        TemporaryRootScope roots(fields, count, referenceMask);
         if (count > (std::numeric_limits<std::size_t>::max() -
                      sizeof(ManagedNativeStruct)) / sizeof(std::uintptr_t)) {
             throw std::length_error("struct allocation size overflow");
@@ -2415,10 +2563,16 @@ ZPLUS_GRAPHICS_API std::uintptr_t zpg_structCreate(
         }
         auto object = std::make_unique<ManagedNativeStruct>();
         object->typeId = typeId;
-        if (count != 0) object->fields.assign(fields, fields + count);
+        if (count != 0) {
+            object->fields.assign(fields, fields + count);
+            object->referenceMask.assign(referenceMask, referenceMask + count);
+            object->referenceMask.reserve(object->fields.capacity());
+        }
         object->managedBytes = checkedManagedStorage(
             sizeof(ManagedNativeStruct), object->fields.capacity(),
             sizeof(std::uintptr_t));
+        object->managedBytes = checkedManagedAdd(
+            object->managedBytes, object->referenceMask.capacity());
         const std::size_t allocatedBytes = object->managedBytes;
         const std::size_t updatedManagedBytes =
             checkedManagedAdd(managedBytes, allocatedBytes);
@@ -2449,16 +2603,25 @@ ZPLUS_GRAPHICS_API std::uintptr_t zpg_structGet(
 ZPLUS_GRAPHICS_API std::int64_t zpg_structSet(
     std::uintptr_t structure,
     std::uintptr_t fieldIndex,
-    std::uintptr_t value
+    std::uintptr_t value,
+    std::uintptr_t referenceKind
 ) noexcept {
     return guardVoid([&] {
-        std::uintptr_t roots[] = {structure, value};
-        TemporaryRootScope temporaryRoots(roots, 2);
+        if (referenceKind >
+            std::numeric_limits<std::uint8_t>::max()) {
+            throw std::invalid_argument("invalid managed reference kind");
+        }
+        const std::uintptr_t roots[] = {structure, value};
+        const std::uint8_t rootMask[] = {
+            1, static_cast<std::uint8_t>(referenceKind)};
+        TemporaryRootScope temporaryRoots(roots, 2, rootMask);
         ManagedNativeStruct& object = checkedStruct(structure);
         if (fieldIndex >= object.fields.size()) {
             throw std::out_of_range("struct field index is out of bounds");
         }
         object.fields[fieldIndex] = value;
+        object.referenceMask[fieldIndex] =
+            static_cast<std::uint8_t>(referenceKind);
     });
 }
 
@@ -2494,13 +2657,22 @@ ZPLUS_GRAPHICS_API std::uintptr_t zpg_arrayGet(
 ZPLUS_GRAPHICS_API std::int64_t zpg_arraySet(
     std::uintptr_t array,
     std::int64_t index,
-    std::uintptr_t value
+    std::uintptr_t value,
+    std::uintptr_t referenceKind
 ) noexcept {
     return guardVoid([&] {
+        if (referenceKind >
+            std::numeric_limits<std::uint8_t>::max()) {
+            throw std::invalid_argument("invalid managed reference kind");
+        }
         ManagedNativeArray& object = checkedArray(array);
         const auto checkedIndex = checkedNativeInteger(
             decodeNativeNumber(index), "array index");
-        object.elements[checkedArrayIndex(checkedIndex, object)] = value;
+        const std::size_t elementIndex =
+            checkedArrayIndex(checkedIndex, object);
+        object.elements[elementIndex] = value;
+        object.referenceMask[elementIndex] =
+            static_cast<std::uint8_t>(referenceKind);
     });
 }
 
@@ -2519,11 +2691,18 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_arrayLength(
 
 ZPLUS_GRAPHICS_API std::int64_t zpg_arrayPush(
     std::uintptr_t array,
-    std::uintptr_t value
+    std::uintptr_t value,
+    std::uintptr_t referenceKind
 ) noexcept {
     return guardVoid([&] {
-        std::uintptr_t roots[] = {array, value};
-        TemporaryRootScope temporaryRoots(roots, 2);
+        if (referenceKind >
+            std::numeric_limits<std::uint8_t>::max()) {
+            throw std::invalid_argument("invalid managed reference kind");
+        }
+        const std::uintptr_t roots[] = {array, value};
+        const std::uint8_t rootMask[] = {
+            1, static_cast<std::uint8_t>(referenceKind)};
+        TemporaryRootScope temporaryRoots(roots, 2, rootMask);
         ManagedNativeArray& object = checkedArray(array);
         if (object.elements.size() == object.elements.max_size()) {
             throw std::length_error("array capacity overflow");
@@ -2535,6 +2714,8 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_arrayPush(
         }
         ensureArrayCapacity(object, required);
         object.elements.push_back(value);
+        object.referenceMask.push_back(
+            static_cast<std::uint8_t>(referenceKind));
     });
 }
 
@@ -2548,6 +2729,7 @@ ZPLUS_GRAPHICS_API std::uintptr_t zpg_arrayPop(
         }
         const std::uintptr_t value = object.elements.back();
         object.elements.pop_back();
+        object.referenceMask.pop_back();
         return value;
     });
 }
@@ -2556,18 +2738,27 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_arrayClear(
     std::uintptr_t array
 ) noexcept {
     return guardVoid([&] {
-        checkedArray(array).elements.clear();
+        ManagedNativeArray& object = checkedArray(array);
+        object.elements.clear();
+        object.referenceMask.clear();
     });
 }
 
 ZPLUS_GRAPHICS_API std::int64_t zpg_arrayInsert(
     std::uintptr_t array,
     std::int64_t index,
-    std::uintptr_t value
+    std::uintptr_t value,
+    std::uintptr_t referenceKind
 ) noexcept {
     return guardVoid([&] {
-        std::uintptr_t roots[] = {array, value};
-        TemporaryRootScope temporaryRoots(roots, 2);
+        if (referenceKind >
+            std::numeric_limits<std::uint8_t>::max()) {
+            throw std::invalid_argument("invalid managed reference kind");
+        }
+        const std::uintptr_t roots[] = {array, value};
+        const std::uint8_t rootMask[] = {
+            1, static_cast<std::uint8_t>(referenceKind)};
+        TemporaryRootScope temporaryRoots(roots, 2, rootMask);
         ManagedNativeArray& object = checkedArray(array);
         const auto checkedIndex = checkedNativeInteger(
             decodeNativeNumber(index), "array insertion index");
@@ -2584,6 +2775,10 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_arrayInsert(
         object.elements.insert(
             object.elements.begin() + static_cast<std::ptrdiff_t>(insertionIndex),
             value);
+        object.referenceMask.insert(
+            object.referenceMask.begin() +
+                static_cast<std::ptrdiff_t>(insertionIndex),
+            static_cast<std::uint8_t>(referenceKind));
     });
 }
 
@@ -2600,6 +2795,9 @@ ZPLUS_GRAPHICS_API std::uintptr_t zpg_arrayRemove(
             object.elements.begin() + static_cast<std::ptrdiff_t>(removalIndex);
         const std::uintptr_t value = *element;
         object.elements.erase(element);
+        object.referenceMask.erase(
+            object.referenceMask.begin() +
+            static_cast<std::ptrdiff_t>(removalIndex));
         return value;
     });
 }
@@ -3124,6 +3322,9 @@ ZPLUS_GRAPHICS_API std::int64_t zpg_stdlib_random_shuffle(
             const auto selected = static_cast<std::size_t>(
                 zplus::stdlib::randomInteger(0, static_cast<std::int64_t>(index - 1)));
             std::swap(values.elements[index - 1], values.elements[selected]);
+            std::swap(
+                values.referenceMask[index - 1],
+                values.referenceMask[selected]);
         }
         return static_cast<std::int64_t>(handle);
     });

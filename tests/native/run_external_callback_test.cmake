@@ -57,8 +57,8 @@ execute_process(
     ERROR_VARIABLE run_error
     TIMEOUT 15
 )
-if(NOT run_status EQUAL 0 OR NOT run_output STREQUAL "42\n15\n15.125\n42\n")
+if(NOT run_status EQUAL 0 OR NOT run_output STREQUAL "integer payload was not traced\nC root registration passed\n42\n15\n15.125\n42\n1\ncallback-root\nforeign pointer return passed\nforeign pointer write passed\n1\nforeign root removal passed\nforeign indirect root passed\ntokenized foreign roots passed\n")
     message(FATAL_ERROR
         "external callback execution failed (${run_status})\n"
-        "expected: [42\\n15\\n15.125\\n42\\n]\nactual: [${run_output}]\\n${run_error}")
+        "expected: [integer payload was not traced\\nC root registration passed\\n42\\n15\\n15.125\\n42\\n1\\ncallback-root\\nforeign pointer return passed\\nforeign pointer write passed\\n1\\nforeign root removal passed\\nforeign indirect root passed\\ntokenized foreign roots passed\\n]\nactual: [${run_output}]\\n${run_error}")
 endif()

@@ -77,13 +77,14 @@ bool satisfiesConstraint(const Type& type, TypeConstraint constraint) {
     if (constraint == TypeConstraint::Numeric) {
         return type.kind == TypeKind::Number || isIntegerType(type.kind);
     }
-    return type.kind == TypeKind::Number ||
+    return type.kind == TypeKind::Number || isIntegerType(type.kind) ||
         type.kind == TypeKind::String ||
         type.kind == TypeKind::Character ||
         type.kind == TypeKind::Boolean ||
         type.kind == TypeKind::Null ||
         type.kind == TypeKind::Custom ||
         type.kind == TypeKind::Array ||
+        type.kind == TypeKind::Tuple ||
         type.kind == TypeKind::Pointer;
 }
 
@@ -140,6 +141,16 @@ bool unifyImpl(
         }
         return true;
     }
+    if (pattern.kind == TypeKind::Tuple) {
+        if (pattern.arguments.size() != actual.arguments.size()) return false;
+        for (std::size_t i = 0; i < pattern.arguments.size(); ++i) {
+            if (!unifyImpl(pattern.arguments[i], actual.arguments[i],
+                           substitutions, resolving)) {
+                return false;
+            }
+        }
+        return true;
+    }
     if (pattern.kind == TypeKind::Function) {
         if (pattern.parameters.size() != actual.parameters.size() ||
             pattern.requiredParameterCount != actual.requiredParameterCount ||
@@ -179,6 +190,12 @@ Type Type::custom(std::string typeName, std::vector<Type> typeArguments) {
     Type type(TypeKind::Custom);
     type.name = std::move(typeName);
     type.arguments = std::move(typeArguments);
+    return type;
+}
+
+Type Type::tuple(std::vector<Type> elements) {
+    Type type(TypeKind::Tuple);
+    type.arguments = std::move(elements);
     return type;
 }
 
@@ -359,6 +376,14 @@ std::string typeName(const Type& type) {
                 (type.fixedArrayLength
                     ? "[" + std::to_string(*type.fixedArrayLength) + "]"
                     : "[]");
+        case TypeKind::Tuple: {
+            std::string result = "(";
+            for (std::size_t i = 0; i < type.arguments.size(); ++i) {
+                if (i != 0) result += ", ";
+                result += typeName(type.arguments[i]);
+            }
+            return result + ")";
+        }
         case TypeKind::Optional:
             return (type.elementType ? typeName(*type.elementType) : "unknown") + "?";
         case TypeKind::Pointer:
@@ -389,6 +414,13 @@ bool typesEqual(const Type& left, const Type& right) {
         if (left.name != right.name || left.arguments.size() != right.arguments.size()) {
             return false;
         }
+        for (std::size_t i = 0; i < left.arguments.size(); ++i) {
+            if (!typesEqual(left.arguments[i], right.arguments[i])) return false;
+        }
+        return true;
+    }
+    if (left.kind == TypeKind::Tuple) {
+        if (left.arguments.size() != right.arguments.size()) return false;
         for (std::size_t i = 0; i < left.arguments.size(); ++i) {
             if (!typesEqual(left.arguments[i], right.arguments[i])) return false;
         }

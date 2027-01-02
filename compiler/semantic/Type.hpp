@@ -20,6 +20,7 @@ enum class TypeKind {
     Null,
     Optional,
     Array,
+    Tuple,
     Pointer,
     I8,
     I16,
@@ -87,6 +88,7 @@ struct Type {
         std::vector<TypeConstraint> constraints = {}
     );
     static Type custom(std::string name, std::vector<Type> arguments = {});
+    static Type tuple(std::vector<Type> elements);
     static Type array(const Type& element);
     static Type array(Type&& element);
     static Type fixedArray(const Type& element, std::size_t length);

@@ -1,0 +1,5 @@
+start {
+    unsafe {
+        let pointer: i32* = &(1 + 2)
+    }
+} stop

@@ -1,0 +1,8 @@
+struct NativeValue native {
+    value: u32
+} end struct
+
+extern(microsoft) fn c_make(): NativeValue;
+
+start {
+} stop

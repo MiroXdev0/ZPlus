@@ -1,0 +1,9 @@
+start {
+    struct Box native {
+        value: u32
+    } end struct
+
+    fn create(): Box {
+        return 7
+    } end fn
+} stop

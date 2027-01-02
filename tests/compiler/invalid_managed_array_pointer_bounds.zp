@@ -1,0 +1,11 @@
+start {
+    struct ManagedCell {
+        value: i32 = 3
+    } end struct
+
+    let managedItems: ManagedCell[] = [ManagedCell()]
+    unsafe {
+        let managedItemsPointer: ManagedCell[]* = &managedItems
+        managedItemsPointer[0][1].value = 88
+    }
+} stop

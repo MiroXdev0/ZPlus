@@ -1,0 +1,3 @@
+extern(microsoft) struct InvalidForeign align(3) {
+    value: u32
+} end struct

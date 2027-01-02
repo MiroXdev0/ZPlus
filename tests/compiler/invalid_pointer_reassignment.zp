@@ -1,0 +1,8 @@
+start {
+    unsafe {
+        let value: i32 = 7
+        let pointer: i32* = &value
+        let byte: u8 = 1
+        pointer = &byte
+    }
+} stop

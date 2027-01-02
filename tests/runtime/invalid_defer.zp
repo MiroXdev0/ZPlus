@@ -1,6 +1,5 @@
 start {
     defer {
-        say("first")
-        say("second")
+        let value: number = 1
     } end defer
 } stop

@@ -1,0 +1,1 @@
+extern(microsoft) fn aliased as value(): u32

@@ -42,6 +42,36 @@ bool hasKnownType(const Type& type) {
     return type.kind != zplus::semantic::TypeKind::Unknown;
 }
 
+bool isNativeAggregateAddressStore(
+    const Module& module,
+    const Type& destination,
+    const Type& source
+) {
+    if (destination.kind != zplus::semantic::TypeKind::Custom ||
+        source.kind != zplus::semantic::TypeKind::Pointer ||
+        !source.elementType ||
+        !zplus::semantic::typesEqual(destination, *source.elementType)) {
+        return false;
+    }
+    const StructType* structure = module.findStructType(destination.name);
+    return structure && structure->nativeLayout;
+}
+
+bool isNativeAggregateAddress(
+    const Module& module,
+    const Type& expected,
+    const Type& actual
+) {
+    if (expected.kind != zplus::semantic::TypeKind::Custom ||
+        actual.kind != zplus::semantic::TypeKind::Pointer ||
+        !actual.elementType ||
+        !zplus::semantic::typesEqual(expected, *actual.elementType)) {
+        return false;
+    }
+    const StructType* structure = module.findStructType(expected.name);
+    return structure && structure->nativeLayout;
+}
+
 void requireType(
     const Value& value,
     zplus::semantic::TypeKind expected,
@@ -311,14 +341,21 @@ void verifyInstructionTypes(
              !zplus::semantic::isIntegerType(sourceKind))) {
             report(diagnostics, instruction.location,
                    "pointer_cast requires a pointer result and pointer or "
-                   "integer source");
+                   "integer source; source '" +
+                       instruction.operands[0].name + "' has type '" +
+                       zplus::semantic::typeName(
+                           instruction.operands[0].type) +
+                       "'");
         }
     } else if (instruction.opcode() == Opcode::Store &&
                instruction.operands.size() == 2) {
         if (hasKnownType(instruction.operands[0].type) &&
             hasKnownType(instruction.operands[1].type) &&
             !zplus::semantic::isAssignable(
-                instruction.operands[0].type, instruction.operands[1].type)) {
+                instruction.operands[0].type, instruction.operands[1].type) &&
+            !isNativeAggregateAddressStore(
+                module, instruction.operands[0].type,
+                instruction.operands[1].type)) {
             report(diagnostics, instruction.location,
                    "stored value has an incompatible IR type");
         }
@@ -340,9 +377,28 @@ void verifyInstructionTypes(
         }
     } else if (instruction.opcode() == Opcode::Array) {
         if (instruction.resultType.kind != zplus::semantic::TypeKind::Unknown &&
-            instruction.resultType.kind != zplus::semantic::TypeKind::Array) {
+            instruction.resultType.kind != zplus::semantic::TypeKind::Array &&
+            instruction.resultType.kind != zplus::semantic::TypeKind::Tuple) {
             report(diagnostics, instruction.location,
-                   "array instruction result is not an array type");
+                   "array instruction result is not an array or tuple type");
+        } else if (instruction.resultType.kind ==
+                       zplus::semantic::TypeKind::Tuple &&
+                   instruction.operands.size() !=
+                       instruction.resultType.arguments.size()) {
+            report(diagnostics, instruction.location,
+                   "tuple instruction element count does not match its type");
+        } else if (instruction.resultType.kind ==
+                   zplus::semantic::TypeKind::Tuple) {
+            for (std::size_t index = 0;
+                 index < instruction.operands.size(); ++index) {
+                if (hasKnownType(instruction.operands[index].type) &&
+                    !zplus::semantic::isAssignable(
+                        instruction.resultType.arguments[index],
+                        instruction.operands[index].type)) {
+                    report(diagnostics, instruction.location,
+                           "tuple element operand has an incompatible IR type");
+                }
+            }
         } else if (instruction.resultType.elementType) {
             for (const Value& operand : instruction.operands) {
                 if (hasKnownType(operand.type) &&
@@ -358,15 +414,28 @@ void verifyInstructionTypes(
             requireNumericOperand(1);
             const Type& arrayType = instruction.operands[0].type;
             if (hasKnownType(arrayType) &&
-                arrayType.kind != zplus::semantic::TypeKind::Array) {
+                arrayType.kind != zplus::semantic::TypeKind::Array &&
+                arrayType.kind != zplus::semantic::TypeKind::Tuple) {
                 report(diagnostics, instruction.location,
-                       "index operand is not an array type");
+                       "index operand is not an array or tuple type");
             } else if (arrayType.kind == zplus::semantic::TypeKind::Array &&
                 arrayType.elementType && hasKnownType(instruction.resultType) &&
                 !zplus::semantic::isAssignable(
                     *arrayType.elementType, instruction.resultType)) {
                 report(diagnostics, instruction.location,
                        "index result type does not match the array element type");
+            } else if (arrayType.kind == zplus::semantic::TypeKind::Tuple &&
+                       instruction.operands[1].hasNumericValue &&
+                       instruction.operands[1].numericValue >= 0.0 &&
+                       instruction.operands[1].numericValue <
+                           static_cast<double>(arrayType.arguments.size()) &&
+                       hasKnownType(instruction.resultType) &&
+                       !zplus::semantic::isAssignable(
+                           arrayType.arguments[static_cast<std::size_t>(
+                               instruction.operands[1].numericValue)],
+                           instruction.resultType)) {
+                report(diagnostics, instruction.location,
+                       "tuple index result type does not match the selected element");
             }
         }
     } else if (instruction.opcode() == Opcode::IndexStore &&
@@ -374,15 +443,28 @@ void verifyInstructionTypes(
         requireNumericOperand(1);
         const Type& arrayType = instruction.operands[0].type;
         if (hasKnownType(arrayType) &&
-            arrayType.kind != zplus::semantic::TypeKind::Array) {
+            arrayType.kind != zplus::semantic::TypeKind::Array &&
+            arrayType.kind != zplus::semantic::TypeKind::Tuple) {
             report(diagnostics, instruction.location,
-                   "index_store operand is not an array type");
+                   "index_store operand is not an array or tuple type");
         } else if (arrayType.kind == zplus::semantic::TypeKind::Array &&
             arrayType.elementType && hasKnownType(instruction.operands[2].type) &&
             !zplus::semantic::isAssignable(
                 *arrayType.elementType, instruction.operands[2].type)) {
             report(diagnostics, instruction.location,
                    "indexed value has an incompatible IR type");
+        } else if (arrayType.kind == zplus::semantic::TypeKind::Tuple &&
+                   instruction.operands[1].hasNumericValue &&
+                   instruction.operands[1].numericValue >= 0.0 &&
+                   instruction.operands[1].numericValue <
+                       static_cast<double>(arrayType.arguments.size()) &&
+                   hasKnownType(instruction.operands[2].type) &&
+                   !zplus::semantic::isAssignable(
+                       arrayType.arguments[static_cast<std::size_t>(
+                           instruction.operands[1].numericValue)],
+                       instruction.operands[2].type)) {
+            report(diagnostics, instruction.location,
+                   "tuple element assignment has an incompatible IR type");
         }
     } else if (instruction.opcode() == Opcode::StructNew &&
                !instruction.operands.empty()) {
@@ -479,6 +561,7 @@ void verifyCall(
             const Type& actual = operandType(instruction.operands[index + 1]);
             if (expected.kind != zplus::semantic::TypeKind::Unknown &&
                 actual.kind != zplus::semantic::TypeKind::Unknown &&
+                !isNativeAggregateAddress(module, expected, actual) &&
                 !zplus::semantic::isAssignable(expected, actual)) {
                 report(diagnostics, instruction.location,
                        "argument " + std::to_string(index + 1) +
@@ -491,7 +574,12 @@ void verifyCall(
             !zplus::semantic::isAssignable(
                 target->returnType, instruction.resultType)) {
             report(diagnostics, instruction.location,
-                   "call result type does not match function '" + target->name + "'");
+                   "call result type does not match function '" + target->name +
+                       "'; function return '" +
+                       zplus::semantic::typeName(target->returnType) +
+                       "', instruction result '" +
+                       zplus::semantic::typeName(instruction.resultType) +
+                       "'");
         }
         return;
     }
@@ -742,6 +830,25 @@ std::vector<zplus::Diagnostic> verifyModule(const Module& module) {
                                                instruction.resultType)) {
                             report(diagnostics, instruction.location,
                                    "indirect call result type does not match the function-pointer signature");
+                    } else {
+                        for (std::size_t index = 0;
+                             index < targetType.parameters.size(); ++index) {
+                            const Type& expected = targetType.parameters[index];
+                            const Type& actual = operandType(
+                                instruction.operands[index + 1]);
+                            if (expected.kind !=
+                                    zplus::semantic::TypeKind::Unknown &&
+                                actual.kind !=
+                                    zplus::semantic::TypeKind::Unknown &&
+                                !isNativeAggregateAddress(
+                                    module, expected, actual) &&
+                                !zplus::semantic::isAssignable(expected, actual)) {
+                                report(diagnostics, instruction.location,
+                                       "indirect call argument " +
+                                           std::to_string(index + 1) +
+                                           " has an incompatible IR type");
+                            }
+                        }
                         }
                     }
                 } else if (instruction.opcode() == Opcode::DeferPush) {
@@ -769,8 +876,12 @@ std::vector<zplus::Diagnostic> verifyModule(const Module& module) {
                             zplus::semantic::TypeKind::Unknown &&
                         !zplus::semantic::isAssignable(
                             function.returnType, operandType(instruction.operands.front()))) {
+                        if (!isNativeAggregateAddress(
+                                module, function.returnType,
+                                operandType(instruction.operands.front()))) {
                         report(diagnostics, instruction.location,
                                "return value type does not match function return type");
+                        }
                     }
                 } else if (instruction.opcode() == Opcode::Branch) {
                     if (instruction.operands.size() != 1 ||

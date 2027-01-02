@@ -1,0 +1,20 @@
+start {
+    let first: i32 = 7
+    let second: i32 = 9
+    unsafe {
+        let pointer: i32* = &first
+        say(*pointer)
+        pointer = &second
+        say(*pointer)
+        *pointer = 11
+        say(second)
+
+        let prefixPointer: *i32 = &first
+        prefixPointer = &second
+        *prefixPointer = 13
+        say(second)
+
+        let assigned: i32* = pointer
+        say(*assigned)
+    }
+} stop

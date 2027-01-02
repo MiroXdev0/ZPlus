@@ -599,6 +599,7 @@ if(BUILD_TESTING)
             "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
             "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/generic-test-output"
             "-DHOST_WINDOWS=$<BOOL:${WIN32}>"
+            "-DHOST_LINUX=$<STREQUAL:${CMAKE_SYSTEM_NAME},Linux>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/compiler/run_generic_tests.cmake"
     )
     add_test(
@@ -1073,6 +1074,31 @@ if(BUILD_TESTING)
                 "-DGRAPHICS_RUNTIME_LIB=$<TARGET_LINKER_FILE:zplus_graphics_runtime>"
                 "-DGRAPHICS_RUNTIME_DLL=$<TARGET_FILE:zplus_graphics_runtime>"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/run_external_callback_test.cmake"
+        )
+        add_test(
+            NAME c_aggregate_interop
+            COMMAND ${CMAKE_COMMAND}
+                "-DZP=$<TARGET_FILE:zp>"
+                "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/c-aggregate-interop-test"
+                "-DC_COMPILER=${CMAKE_CXX_COMPILER}"
+                "-DLINKER=${CMAKE_LINKER}"
+                "-DKERNEL32_LIB=${ZPLUS_KERNEL32_LIB}"
+                "-DGRAPHICS_RUNTIME_LIB=$<TARGET_LINKER_FILE:zplus_graphics_runtime>"
+                "-DGRAPHICS_RUNTIME_DLL=$<TARGET_FILE:zplus_graphics_runtime>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/run_c_aggregate_interop_test.cmake"
+        )
+        add_test(
+            NAME cross_object_abi_alias
+            COMMAND ${CMAKE_COMMAND}
+                "-DZP=$<TARGET_FILE:zp>"
+                "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cross-object-abi-test"
+                "-DLINKER=${CMAKE_LINKER}"
+                "-DKERNEL32_LIB=${ZPLUS_KERNEL32_LIB}"
+                "-DGRAPHICS_RUNTIME_LIB=$<TARGET_LINKER_FILE:zplus_graphics_runtime>"
+                "-DGRAPHICS_RUNTIME_DLL=$<TARGET_FILE:zplus_graphics_runtime>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/run_cross_object_abi_test.cmake"
         )
     endif()
     add_test(

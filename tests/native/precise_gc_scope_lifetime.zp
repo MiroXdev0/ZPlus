@@ -1,0 +1,15 @@
+use zp.memory.management
+
+start {
+    let baseline: number = memory.heapObjects()
+    if true {
+        let scoped: string = "scope" + to_string(17)
+        say(scoped)
+    } end if
+    memory.collect()
+    if memory.heapObjects() == baseline {
+        say("inner-scope root released")
+    } else {
+        say("inner-scope root retained")
+    } end if
+} stop

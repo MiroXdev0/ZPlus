@@ -1,0 +1,16 @@
+use zp.memory.management
+
+start {
+    struct NativePointer native {
+        slot: string*
+    } end struct
+
+    let value: string = "managed"
+    let pointer: string* = null
+    unsafe {
+        pointer = &value
+    }
+    let aggregate: NativePointer = NativePointer(pointer)
+    memory.collect()
+    say(aggregate.slot)
+} stop

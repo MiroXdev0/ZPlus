@@ -1,0 +1,19 @@
+start {
+    struct Cell native {
+        value: u32
+    } end struct
+
+    unsafe {
+        let storage: u8* = __zp_raw_alloc(sizeof<Cell>() + 8)
+        let cell: Cell* = ptrCast<Cell*>(storage)
+        let fieldPointer: u32* = &cell->value
+        *fieldPointer = 99
+        say(cell->value)
+
+        let values: u32* = ptrCast<u32*>(storage + sizeof<Cell>())
+        let elementPointer: u32* = &values[1]
+        *elementPointer = 42
+        say(values[1])
+        __zp_raw_free(storage)
+    }
+} stop

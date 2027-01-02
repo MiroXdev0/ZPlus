@@ -1,0 +1,6 @@
+use cross_alias_provider.zh
+
+start {
+    let value: CrossAliasBox = crossMakeAlias()
+    say(value.value)
+} stop

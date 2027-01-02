@@ -694,6 +694,15 @@ if(HOST_WINDOWS)
         0
         "native managed string allocated\nmanaged!?\nglobal string\nnative managed string reclaimed\nglobal string!\nnative collection completed\n1501\np:p\nnative cycle reclaimed\n"
     )
+    run_native_interpreter_parity(
+        precise_gc_roots
+        "addressed local roots survived collection\nnested address roots survived collection\nindirect pointer assignment roots survived collection\nmanaged aggregate pointer root survived collection\naggregate references survived collection\nrecursive roots survived collection\nclosure and return roots survived collection\ndead roots were reclaimed\ndeferred7\n"
+    )
+    run_case(
+        precise_gc_scope_lifetime
+        0
+        "scope17\ninner-scope root released\n"
+    )
     run_native_interpreter_parity(gc_cycles "2\n0\n")
     set(memory_invalid_executable "${WORK_DIR}/memory_invalid_threshold.native")
     execute_process(

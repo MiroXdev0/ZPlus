@@ -1,3 +1,5 @@
+use zp.memory.management
+
 extern(microsoft) fn c_apply_i32(callback: fn(i32, i32): i32,
                                  left: i32,
                                  right: i32): i32;
@@ -12,6 +14,20 @@ extern(microsoft) fn c_apply_f64(callback: fn(number, number): number,
                                  right: number): number;
 extern(microsoft) fn c_apply_u32_ptr(callback: fn(u32*): i32,
                                      pointer: u32*): i32;
+extern(microsoft) fn c_apply_string(callback: fn(string): i32,
+                                    value: string): i32;
+extern(microsoft) fn c_make_numeric_array_with_string_bits(): number[];
+extern(microsoft) fn c_get_gc_slot(): string*;
+extern(microsoft) fn c_replace_gc_slot(slot: string*): i32;
+extern(microsoft) fn c_apply_gc_slot(callback: fn(string*): i32,
+                                     slot: string*): i32;
+extern(microsoft) fn c_release_gc_slot(): i32;
+extern(microsoft) fn c_get_transient_gc_slot(): string*;
+extern(microsoft) fn c_replace_transient_gc_slot(slot: string*): i32;
+extern(microsoft) fn c_run_token_root_tests(
+    callback: fn(string*): i32,
+    nestedCallback: fn(fn(string*): i32, string*): i32
+): i32;
 
 fn add(left: i32, right: i32): i32 {
     return left + right
@@ -31,7 +47,60 @@ fn pointerValue(pointer: u32*): i32 {
     }
 } end fn
 
+fn checkManagedString(value: string): i32 {
+    for (let index: number = 0; index < 1200; index++) {
+        let noise: string = to_string(index)
+    } end for
+    memory.collect()
+    if value == "callback-root" {
+        return 1
+    }
+    return 0
+} end fn
+
+fn checkForeignSlot(slot: string*): i32 {
+    for (let index: number = 0; index < 1200; index++) {
+        let noise: string = to_string(index)
+    } end for
+    memory.collect()
+    unsafe {
+        if *slot == "foreign-updated" {
+            return 1
+        }
+    }
+    return 0
+} end fn
+
+fn checkTokenRoot(slot: string*): i32 {
+    for (let index: number = 0; index < 1200; index++) {
+        let noise: string = to_string(index)
+    } end for
+    memory.collect()
+    unsafe {
+        if *slot == "token-root-a" or *slot == "token-root-b" or *slot == "token-root-c" {
+            return 1
+        }
+    }
+    return 0
+} end fn
+
+fn nestedTokenCallback(
+    callback: fn(string*): i32,
+    slot: string*
+): i32 {
+    return callback(slot)
+} end fn
+
 fn main(): int {
+    let impostor: number[] = c_make_numeric_array_with_string_bits()
+    let impostorAfterAllocation: number = memory.heapObjects()
+    memory.collect()
+    if length(impostor) == 1 and memory.heapObjects() + 1 == impostorAfterAllocation {
+        say("integer payload was not traced")
+    } else {
+        say("integer payload was traced")
+    } end if
+    say("C root registration passed")
     let callback: fn(i32, i32): i32 = add
     say(c_apply_i32(callback, 20, 22))
     let callbackFive: fn(i32, i32, i32, i32, i32): i32 = sumFive
@@ -43,6 +112,41 @@ fn main(): int {
         let value: u32 = 42
         let pointer: u32* = &value
         say(c_apply_u32_ptr(callbackPointer, pointer))
+    }
+    let callbackValue: string = "callback" + "-root"
+    say(c_apply_string(checkManagedString, callbackValue))
+    memory.collect()
+    say(callbackValue)
+    let foreignSlot: string* = c_get_gc_slot()
+    unsafe {
+        if *foreignSlot == "foreign-initial" {
+            say("foreign pointer return passed")
+        }
+        c_replace_gc_slot(foreignSlot)
+        if *foreignSlot == "foreign-updated" {
+            say("foreign pointer write passed")
+        }
+    }
+    let slotCallback: fn(string*): i32 = checkForeignSlot
+    say(c_apply_gc_slot(slotCallback, foreignSlot))
+    let beforeForeignRelease: number = memory.heapObjects()
+    c_release_gc_slot()
+    memory.collect()
+    if memory.heapObjects() < beforeForeignRelease {
+        say("foreign root removal passed")
+    }
+    let transientSlot: string* = c_get_transient_gc_slot()
+    unsafe {
+        c_replace_transient_gc_slot(transientSlot)
+        if *transientSlot == "indirect-only" {
+            say("foreign indirect root passed")
+        }
+    }
+    let tokenRootStatus: i32 = c_run_token_root_tests(checkTokenRoot, nestedTokenCallback)
+    if tokenRootStatus == 0 {
+        say("tokenized foreign roots passed")
+    } else {
+        say(tokenRootStatus)
     }
     return 0
 } end fn

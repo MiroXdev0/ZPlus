@@ -1,0 +1,39 @@
+fn mark(label: string): void {
+    say(label)
+}
+
+fn returnWithDefers(): int {
+    defer {
+        mark("return-first")
+        mark("return-second")
+    }
+    return 9
+}
+
+fn main(): void {
+    defer {
+        mark("outer-first")
+        mark("outer-second")
+    }
+
+    if true {
+        defer {
+            mark("inner-first")
+            mark("inner-second")
+        }
+        mark("body")
+    }
+
+    for (let i: int = 0; i < 2; i++) {
+        defer {
+            mark("loop-first")
+            mark("loop-second")
+        }
+        if i == 0 {
+            continue
+        }
+        break
+    }
+
+    say(returnWithDefers())
+}

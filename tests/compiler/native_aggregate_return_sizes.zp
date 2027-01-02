@@ -1,0 +1,148 @@
+start {
+    struct Tiny1 native {
+        a: u8
+    } end struct
+    struct Tiny2 native {
+        a: u16
+    } end struct
+    struct Tiny3 native {
+        a: u8
+        b: u8
+        c: u8
+    } end struct
+    struct Tiny4 native {
+        a: u32
+    } end struct
+    struct Tiny5 native {
+        a: u32
+        b: u8
+    } end struct
+    struct Tiny6 native {
+        a: u16
+        b: u32
+    } end struct
+    struct Tiny7 native {
+        a: u32
+        b: u16
+        c: u8
+    } end struct
+    struct Tiny8 native {
+        a: u64
+    } end struct
+    struct Large native {
+        a: u32
+        b: u32
+        c: u32
+    } end struct
+    struct Tiny9 native {
+        a: u64
+        b: u8
+    } end struct
+    struct Tiny10 native {
+        a: u64
+        b: u16
+    } end struct
+    struct Tiny11 native {
+        a: u64
+        b: u16
+        c: u8
+    } end struct
+    struct Tiny12 native {
+        a: u64
+        b: u32
+    } end struct
+    struct Tiny13 native {
+        a: u64
+        b: u32
+        c: u8
+    } end struct
+    struct Tiny14 native {
+        a: u64
+        b: u32
+        c: u16
+    } end struct
+    struct Tiny15 native {
+        a: u64
+        b: u32
+        c: u16
+        d: u8
+    } end struct
+    struct Tiny16 native {
+        a: u64
+        b: u64
+    } end struct
+
+    fn make1(): Tiny1 { return Tiny1(1) } end fn
+    fn make2(): Tiny2 { return Tiny2(2) } end fn
+    fn make3(): Tiny3 { return Tiny3(3, 4, 5) } end fn
+    fn make4(): Tiny4 { return Tiny4(4) } end fn
+    fn make5(): Tiny5 { return Tiny5(5, 6) } end fn
+    fn make6(): Tiny6 { return Tiny6(6, 7) } end fn
+    fn make7(): Tiny7 { return Tiny7(7, 8, 9) } end fn
+    fn make8(): Tiny8 { return Tiny8(8) } end fn
+    fn makeLarge(): Large { return Large(10, 11, 12) } end fn
+    fn make9(): Tiny9 { return Tiny9(9, 10) } end fn
+    fn make10(): Tiny10 { return Tiny10(10, 11) } end fn
+    fn make11(): Tiny11 { return Tiny11(11, 12, 13) } end fn
+    fn make12(): Tiny12 { return Tiny12(12, 13) } end fn
+    fn make13(): Tiny13 { return Tiny13(13, 14, 15) } end fn
+    fn make14(): Tiny14 { return Tiny14(14, 15, 16) } end fn
+    fn make15(): Tiny15 { return Tiny15(15, 16, 17, 18) } end fn
+    fn make16(): Tiny16 { return Tiny16(16, 17) } end fn
+
+    let one: Tiny1 = make1()
+    let two: Tiny2 = make2()
+    let three: Tiny3 = make3()
+    let four: Tiny4 = make4()
+    let five: Tiny5 = make5()
+    let six: Tiny6 = make6()
+    let seven: Tiny7 = make7()
+    let eight: Tiny8 = make8()
+    let large: Large = makeLarge()
+    let nine: Tiny9 = make9()
+    let ten: Tiny10 = make10()
+    let eleven: Tiny11 = make11()
+    let twelve: Tiny12 = make12()
+    let thirteen: Tiny13 = make13()
+    let fourteen: Tiny14 = make14()
+    let fifteen: Tiny15 = make15()
+    let sixteen: Tiny16 = make16()
+    say(one.a)
+    say(two.a)
+    say(three.a)
+    say(three.b)
+    say(three.c)
+    say(four.a)
+    say(five.a)
+    say(five.b)
+    say(six.a)
+    say(six.b)
+    say(seven.a)
+    say(seven.b)
+    say(seven.c)
+    say(eight.a)
+    say(large.a)
+    say(large.b)
+    say(large.c)
+    say(nine.a)
+    say(nine.b)
+    say(ten.a)
+    say(ten.b)
+    say(eleven.a)
+    say(eleven.b)
+    say(eleven.c)
+    say(twelve.a)
+    say(twelve.b)
+    say(thirteen.a)
+    say(thirteen.b)
+    say(thirteen.c)
+    say(fourteen.a)
+    say(fourteen.b)
+    say(fourteen.c)
+    say(fifteen.a)
+    say(fifteen.b)
+    say(fifteen.c)
+    say(fifteen.d)
+    say(sixteen.a)
+    say(sixteen.b)
+} stop

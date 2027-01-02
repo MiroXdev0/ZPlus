@@ -6,6 +6,32 @@ Windows x64, native executables use the same APIs through
 `zgraphics_runtime.dll`; the SQLite runtime DLL is staged beside generated
 executables when available.
 
+## Windows x64 native status
+
+The Windows x64 backend has moved beyond scalar-only code generation. Source
+and executable tests cover typed IR verification and optimization, core
+control flow and calls, unsafe typed pointers, native-layout aggregate locals
+and by-value parameters/returns, Windows C ABI calls and callbacks, COFF
+objects, cross-object `.zpabi` validation, and managed-memory collection with
+liveness-derived roots. The interpreter also supports tracked local
+native-layout aggregate storage; native and interpreter representations are
+not identical.
+
+The latest recorded Windows Debug CTest run passed **68/68 tests** in
+**988.00 seconds**. This is a regression result for the tested checkout, not a
+claim of complete language or runtime parity. Native builds reject unsupported
+operations rather than silently switching to interpretation. Linux paths in
+the source and test scripts are not evidence of verified Linux execution.
+
+Important limitations remain: native-layout aggregate globals and native
+aggregates containing managed-reference fields are rejected; some optional,
+dynamic/unknown, closure, and standard-library cases have restricted native
+support; raw pointer bounds and lifetime are not generally checked at runtime;
+and asynchronous callbacks and concurrent native collection are unsupported.
+Native C varargs and general C header parsing are not implemented. See the
+[native architecture](./NATIVE_BACKEND_ARCHITECTURE.md) and
+[GC-root contract](./NATIVE_GC_ROOTS.md) for details.
+
 ## Compiler type and IR contract
 
 Semantic analysis resolves source expressions and declarations to the shared
@@ -74,12 +100,15 @@ references are not allocated to XMM registers or reused stack slots.
 
 This is not a general-purpose register allocator: general-purpose registers,
 values live across blocks or calls, and callee-saved register allocation are
-not implemented. Managed native frames register stack-slot ranges with a
-per-slot mask and clear managed values after their final IR use. Per-instruction
-precise garbage-collector stack maps are not implemented. SIMD, general strength
-reduction, and redundant conversion elimination are also not implemented;
-the IR has no explicit conversion instruction, and Z+ numbers retain floating
-point semantics.
+not implemented. On Windows x64, managed references remain in frame home
+slots. A mutable typed root mask is updated from IR liveness at safepoints, and
+dead managed slots are cleared. This provides precise safepoint root maps for
+supported managed values; it is not a general register map or a per-machine-
+instruction stack-map table. Managed fields inside native-layout aggregate
+storage are rejected when their roots cannot be represented safely. SIMD,
+general strength reduction, and redundant conversion elimination are also not
+implemented; the IR has no explicit conversion instruction, and Z+ numbers
+retain floating point semantics.
 
 ## Modules
 

@@ -67,6 +67,11 @@ struct RuntimePointer {
     // Nonzero only when this value still carries provenance from `&slot`.
     // The address must remain exactly at that slot to be dereferenceable.
     std::uintptr_t slotAddress = 0;
+    std::uintptr_t aggregateBase = 0;
+    std::size_t aggregateSize = 0;
+};
+struct RuntimeNativeAggregateStorage {
+    std::vector<std::uint8_t> bytes;
 };
 using RuntimeArrayPtr = RuntimeArray*;
 using RuntimeStringPtr = RuntimeString*;
@@ -82,7 +87,7 @@ using RuntimeValue =
                  std::string, bool,
                  RuntimeArrayPtr, RuntimeStringPtr,
                  RuntimeStructPtr, RuntimeFunctionPtr, RuntimeClosurePtr,
-                 std::monostate>;
+                 RuntimeNativeAggregateStorage, std::monostate>;
 
 struct RuntimeArray {
     std::vector<RuntimeValue> elements;
@@ -1649,6 +1654,18 @@ static std::vector<std::uint8_t> readRuntimeBytes(
             allocation.begin() + static_cast<std::ptrdiff_t>(offset + count));
     }
     auto [slot, offset] = runtimePointerTable.resolveAddressWithin(address);
+    if (const auto* aggregate =
+            std::get_if<RuntimeNativeAggregateStorage>(&slot)) {
+        if (offset > aggregate->bytes.size() ||
+            count > aggregate->bytes.size() - offset) {
+            throw std::out_of_range(
+                "interpreter memory read extends past live native aggregate storage");
+        }
+        return std::vector<std::uint8_t>(
+            aggregate->bytes.begin() + static_cast<std::ptrdiff_t>(offset),
+            aggregate->bytes.begin() +
+                static_cast<std::ptrdiff_t>(offset + count));
+    }
     const auto [bits, size] = runtimeScalarBits(slot);
     if (offset > size || count > size - offset) {
         throw std::out_of_range(
@@ -1674,6 +1691,18 @@ static void writeRuntimeBytes(
         return;
     }
     auto [slot, offset] = runtimePointerTable.resolveAddressWithin(address);
+    if (auto* aggregate =
+            std::get_if<RuntimeNativeAggregateStorage>(&slot)) {
+        if (offset > aggregate->bytes.size() ||
+            bytes.size() > aggregate->bytes.size() - offset) {
+            throw std::out_of_range(
+                "interpreter memory write extends past live native aggregate storage");
+        }
+        std::copy(bytes.begin(), bytes.end(),
+                  aggregate->bytes.begin() +
+                      static_cast<std::ptrdiff_t>(offset));
+        return;
+    }
     auto [bits, size] = runtimeScalarBits(slot);
     if (offset > size || bytes.size() > size - offset) {
         throw std::out_of_range(
@@ -1702,6 +1731,22 @@ static void writeRuntimeBytes(
     }
 }
 
+static bool isNativeAggregateType(
+    const zplus::ir::Module& module,
+    const zplus::semantic::Type& type
+) {
+    if (type.kind != zplus::semantic::TypeKind::Custom) return false;
+    const auto* structure = module.findStructType(type.name);
+    return structure && structure->nativeLayout;
+}
+
+static std::size_t nativeAggregateSize(
+    const zplus::ir::Module& module,
+    const zplus::semantic::Type& type
+) {
+    return zplus::ir::MemoryLayoutCalculator(module).sizeOf(type);
+}
+
 static std::size_t pointerScalarWidth(const zplus::semantic::Type& type) {
     using zplus::semantic::TypeKind;
     if (zplus::semantic::isIntegerType(type.kind)) {
@@ -1718,6 +1763,40 @@ static RuntimeValue loadPointerValue(
     const zplus::semantic::Type& elementType
 ) {
     const auto* pointer = std::get_if<RuntimePointer>(&pointerValue);
+    if (pointer && pointer->aggregateBase != 0) {
+        const std::size_t width = pointerScalarWidth(elementType);
+        if (width == 0) {
+            throw std::runtime_error(
+                "interpreter native aggregate dereference requires a scalar pointee type");
+        }
+        if (pointer->address < pointer->aggregateBase ||
+            pointer->address - pointer->aggregateBase >
+                pointer->aggregateSize ||
+            width > pointer->aggregateSize -
+                (pointer->address - pointer->aggregateBase)) {
+            throw std::runtime_error(
+                "interpreter pointer access is outside live native aggregate storage");
+        }
+        const auto bytes = readRuntimeBytes(pointer->address, width);
+        std::uint64_t bits = 0;
+        for (std::size_t index = 0; index < bytes.size(); ++index) {
+            bits |= static_cast<std::uint64_t>(bytes[index]) << (index * 8);
+        }
+        if (elementType.kind == zplus::semantic::TypeKind::Number) {
+            return std::bit_cast<double>(bits);
+        }
+        if (elementType.kind == zplus::semantic::TypeKind::Pointer) {
+            return RuntimePointer{static_cast<std::uintptr_t>(bits), 0};
+        }
+        if (elementType.kind == zplus::semantic::TypeKind::Boolean) {
+            if (bits > 1) {
+                throw std::runtime_error(
+                    "native aggregate memory contains an invalid boolean value");
+            }
+            return bits != 0;
+        }
+        return makeFixedInteger(bits, elementType.kind);
+    }
     if (pointer && pointer->slotAddress != 0) {
         if (pointer->address == pointer->slotAddress) {
             return runtimePointerTable.resolve(pointer->slotAddress);
@@ -1762,6 +1841,46 @@ static void storePointerValue(
     const RuntimeValue& value
 ) {
     const auto* pointer = std::get_if<RuntimePointer>(&pointerValue);
+    if (pointer && pointer->aggregateBase != 0) {
+        const std::size_t width = pointerScalarWidth(elementType);
+        if (width == 0) {
+            throw std::runtime_error(
+                "interpreter native aggregate store requires a scalar pointee type");
+        }
+        if (pointer->address < pointer->aggregateBase ||
+            pointer->address - pointer->aggregateBase >
+                pointer->aggregateSize ||
+            width > pointer->aggregateSize -
+                (pointer->address - pointer->aggregateBase)) {
+            throw std::runtime_error(
+                "interpreter pointer write is outside live native aggregate storage");
+        }
+        std::uint64_t bits = 0;
+        if (elementType.kind == zplus::semantic::TypeKind::Number) {
+            bits = std::bit_cast<std::uint64_t>(toNumber(value));
+        } else if (elementType.kind == zplus::semantic::TypeKind::Boolean) {
+            if (!std::holds_alternative<bool>(value)) {
+                throw std::runtime_error(
+                    "boolean pointer store requires a boolean value");
+            }
+            bits = std::get<bool>(value) ? 1 : 0;
+        } else if (elementType.kind == zplus::semantic::TypeKind::Pointer) {
+            bits = rawPointerAddress(value);
+        } else {
+            if (const auto* sourcePointer = std::get_if<RuntimePointer>(&value)) {
+                bits = static_cast<std::uint64_t>(sourcePointer->address);
+            } else {
+                bits = integerBits(value);
+            }
+        }
+        std::vector<std::uint8_t> bytes(width);
+        for (std::size_t index = 0; index < width; ++index) {
+            bytes[index] =
+                static_cast<std::uint8_t>((bits >> (index * 8)) & 0xff);
+        }
+        writeRuntimeBytes(pointer->address, bytes);
+        return;
+    }
     if (pointer && pointer->slotAddress != 0) {
         if (pointer->address == pointer->slotAddress) {
             runtimePointerTable.resolve(pointer->slotAddress) = value;
@@ -4632,11 +4751,43 @@ static ExecutionResult executeFunction(
         }
 
         if (i < arguments.size()) {
-
-            if (parameter.runtimeSlot != zplus::ir::kInvalidRuntimeSlot) {
-                environment.slot(parameter.runtimeSlot) = std::move(arguments[i]);
+            if (isNativeAggregateType(module, parameter.type)) {
+                const std::size_t size =
+                    nativeAggregateSize(module, parameter.type);
+                const RuntimeValue& source = arguments[i];
+                std::vector<std::uint8_t> bytes;
+                if (const auto* aggregate =
+                        std::get_if<RuntimeNativeAggregateStorage>(&source)) {
+                    bytes = aggregate->bytes;
+                } else {
+                    bytes = readRuntimeBytes(rawPointerAddress(source), size);
+                }
+                RuntimeNativeAggregateStorage storage;
+                storage.bytes = bytes;
+                if (parameter.runtimeSlot !=
+                    zplus::ir::kInvalidRuntimeSlot) {
+                    environment.slot(parameter.runtimeSlot) =
+                        std::move(storage);
+                } else {
+                    environment[parameter.name] = std::move(storage);
+                }
+                zplus::ir::Value target{
+                    parameter.name, zplus::ir::Value::Kind::Identifier};
+                target.runtimeSlot = parameter.runtimeSlot;
+                const ResolvedRuntimeStorage destination =
+                    resolveStorage(target, environment);
+                const std::uintptr_t destinationAddress =
+                    runtimePointerTable.addressOf(
+                        *destination.owner, *destination.value);
+                writeRuntimeBytes(destinationAddress, bytes);
             } else {
-                environment[parameter.name] = std::move(arguments[i]);
+                if (parameter.runtimeSlot !=
+                    zplus::ir::kInvalidRuntimeSlot) {
+                    environment.slot(parameter.runtimeSlot) =
+                        std::move(arguments[i]);
+                } else {
+                    environment[parameter.name] = std::move(arguments[i]);
+                }
             }
 
         } else {
@@ -4839,7 +4990,12 @@ static ExecutionResult executeFunction(
                 if (!storage) {
                     throw std::runtime_error("module global storage is unavailable");
                 }
-                storage->slot(binding.runtimeSlot) = 0.0;
+                storage->slot(binding.runtimeSlot) =
+                    isNativeAggregateType(module, binding.type)
+                        ? RuntimeValue(RuntimeNativeAggregateStorage{
+                            std::vector<std::uint8_t>(
+                                nativeAggregateSize(module, binding.type))})
+                        : RuntimeValue(0.0);
                 ++ip;
                 continue;
             }
@@ -4850,10 +5006,16 @@ static ExecutionResult executeFunction(
                     module.globalVariables.end(),
                     name
                 ) != module.globalVariables.end();
+            const RuntimeValue initial =
+                isNativeAggregateType(module, binding.type)
+                    ? RuntimeValue(RuntimeNativeAggregateStorage{
+                        std::vector<std::uint8_t>(
+                            nativeAggregateSize(module, binding.type))})
+                    : RuntimeValue(0.0);
             if (isModuleGlobal) {
-                (*environment.parent)[name] = 0.0;
+                (*environment.parent)[name] = initial;
             } else {
-                environment[name] = 0.0;
+                environment[name] = initial;
             }
 
             ++ip;
@@ -4906,7 +5068,11 @@ static ExecutionResult executeFunction(
                                 *instruction.resultType.elementType);
                         source = RuntimePointer{
                             pointer->address,
-                            samePointeeType ? pointer->slotAddress : 0};
+                            pointer->aggregateBase != 0
+                                ? pointer->slotAddress
+                                : (samePointeeType ? pointer->slotAddress : 0),
+                            pointer->aggregateBase,
+                            pointer->aggregateSize};
                     } else {
                         source = RuntimePointer{rawPointerAddress(source), 0};
                     }
@@ -4933,11 +5099,38 @@ static ExecutionResult executeFunction(
                 );
             }
 
-            storeVariable(
-                environment,
-                instruction.operands[0],
-                resolveValue(instruction.operands[1], environment)
-            );
+            const RuntimeValue value =
+                resolveValue(instruction.operands[1], environment);
+            if (isNativeAggregateType(module, instruction.operands[0].type)) {
+                if (!std::holds_alternative<RuntimePointer>(value)) {
+                    if (const auto* aggregate =
+                            std::get_if<RuntimeNativeAggregateStorage>(&value)) {
+                        const ResolvedRuntimeStorage target =
+                            resolveStorage(instruction.operands[0], environment);
+                        const std::uintptr_t targetAddress =
+                            runtimePointerTable.addressOf(
+                                *target.owner, *target.value);
+                        writeRuntimeBytes(targetAddress, aggregate->bytes);
+                    } else {
+                        throw std::runtime_error(
+                            "native aggregate local store requires pointer-backed "
+                            "or aggregate storage source");
+                    }
+                } else {
+                    const ResolvedRuntimeStorage target =
+                        resolveStorage(instruction.operands[0], environment);
+                    const std::size_t size =
+                        nativeAggregateSize(module, instruction.operands[0].type);
+                    const auto bytes =
+                        readRuntimeBytes(rawPointerAddress(value), size);
+                    writeRuntimeBytes(
+                        runtimePointerTable.addressOf(
+                            *target.owner, *target.value),
+                        bytes);
+                }
+            } else {
+                storeVariable(environment, instruction.operands[0], value);
+            }
 
             ++ip;
             continue;
@@ -5124,14 +5317,25 @@ static ExecutionResult executeFunction(
             }
             const ResolvedRuntimeStorage storage =
                 resolveStorage(instruction.operands[0], environment);
-            storeResult(
-                instruction,
-                RuntimePointer{
-                    runtimePointerTable.addressOf(
-                        *storage.owner, *storage.value),
-                    runtimePointerTable.addressOf(
-                        *storage.owner, *storage.value)},
-                environment);
+            const std::uintptr_t address =
+                runtimePointerTable.addressOf(*storage.owner, *storage.value);
+            RuntimePointer pointer{address, address};
+            const zplus::semantic::Type* aggregateType = nullptr;
+            if (instruction.resultType.kind ==
+                    zplus::semantic::TypeKind::Pointer &&
+                instruction.resultType.elementType) {
+                aggregateType = instruction.resultType.elementType.get();
+            } else if (instruction.operands[0].type.kind ==
+                           zplus::semantic::TypeKind::Custom) {
+                aggregateType = &instruction.operands[0].type;
+            }
+            if (aggregateType &&
+                isNativeAggregateType(module, *aggregateType)) {
+                pointer.aggregateBase = address;
+                pointer.aggregateSize =
+                    nativeAggregateSize(module, *aggregateType);
+            }
+            storeResult(instruction, pointer, environment);
             ++ip;
             continue;
         }
@@ -5246,7 +5450,10 @@ static ExecutionResult executeFunction(
                 storeResult(
                     instruction,
                     RuntimePointer{
-                        address, pointer ? pointer->slotAddress : 0},
+                        address,
+                        pointer ? pointer->slotAddress : 0,
+                        pointer ? pointer->aggregateBase : 0,
+                        pointer ? pointer->aggregateSize : 0},
                     environment);
                 ++ip;
                 continue;
@@ -5331,7 +5538,10 @@ static ExecutionResult executeFunction(
                 storeResult(
                     instruction,
                     RuntimePointer{
-                        address, pointer ? pointer->slotAddress : 0},
+                        address,
+                        pointer ? pointer->slotAddress : 0,
+                        pointer ? pointer->aggregateBase : 0,
+                        pointer ? pointer->aggregateSize : 0},
                     environment);
                 ++ip;
                 continue;
@@ -6311,15 +6521,24 @@ static ExecutionResult executeFunction(
             result.returned = true;
 
 
-            if (
-                !instruction.operands.empty()
-            ) {
-
-                result.value =
-                    resolveValue(
-                        instruction.operands[0],
-                        environment
-                    );
+            if (!instruction.operands.empty()) {
+                RuntimeValue returned =
+                    resolveValue(instruction.operands[0], environment);
+                if (isNativeAggregateType(module, function.returnType)) {
+                    const std::size_t size =
+                        nativeAggregateSize(module, function.returnType);
+                    RuntimeNativeAggregateStorage storage;
+                    if (const auto* aggregate =
+                            std::get_if<RuntimeNativeAggregateStorage>(&returned)) {
+                        storage.bytes = aggregate->bytes;
+                    } else {
+                        storage.bytes =
+                            readRuntimeBytes(rawPointerAddress(returned), size);
+                    }
+                    result.value = std::move(storage);
+                } else {
+                    result.value = std::move(returned);
+                }
             }
 
 

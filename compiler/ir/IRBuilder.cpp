@@ -1305,6 +1305,19 @@ void IRBuilder::buildVariable(
         if (structure && std::all_of(
                 structure->fields.begin(), structure->fields.end(),
                 [](const StructField& field) { return field.hasDefault; })) {
+            if (structure->nativeLayout) {
+                std::vector<Value> defaults;
+                defaults.reserve(structure->fields.size());
+                for (const StructField& field : structure->fields) {
+                    defaults.push_back(field.defaultValue);
+                }
+                Value value = buildNativeStructValue(
+                    *structure, target.type, defaults, module,
+                    currentBlock, statement.location);
+                currentBlock->emit(Instruction{
+                    Opcode::Store, {}, {target, value}});
+                return;
+            }
             Instruction instruction{Opcode::StructNew, nextTemporary()};
             instruction.resultType = target.type;
             instruction.genericTypeArguments = target.type.arguments;
@@ -1481,58 +1494,62 @@ void IRBuilder::buildDefer(
     Function& function,
     BasicBlock*& currentBlock
 ) const {
-    if (!currentBlock || statement.body.size() != 1 || !statement.body.front()) {
-        throw std::runtime_error("defer requires one function call");
-    }
-    const auto* expressionStatement =
-        as<zplus::ast::ExpressionStatement>(statement.body.front().get());
-    const auto* call = expressionStatement && expressionStatement->expression
-        ? as<zplus::ast::CallExpression>(expressionStatement->expression.get())
-        : nullptr;
-    if (!call || !call->callee) {
-        throw std::runtime_error("defer requires one function call");
-    }
+    if (!currentBlock) return;
+    for (const auto& deferredStatement : statement.body) {
+        const auto* expressionStatement = deferredStatement
+            ? as<zplus::ast::ExpressionStatement>(deferredStatement.get())
+            : nullptr;
+        const auto* call = expressionStatement && expressionStatement->expression
+            ? as<zplus::ast::CallExpression>(expressionStatement->expression.get())
+            : nullptr;
+        if (!call || !call->callee) {
+            throw std::runtime_error(
+                "defer accepts only direct named function-call statements");
+        }
 
-    Value callee;
-    if (const auto* identifier =
-            as<zplus::ast::Identifier>(call->callee.get())) {
-        const std::string resolved =
-            identifier->bindingName.empty()
-                ? identifier->name
-                : identifier->bindingName;
-        const std::string functionName = module.resolveFunction(resolved);
-        if (module.findFunction(functionName)) {
-            callee = Value{functionName, Value::Kind::Identifier};
+        Value callee;
+        if (const auto* identifier =
+                as<zplus::ast::Identifier>(call->callee.get())) {
+            const std::string resolved =
+                identifier->bindingName.empty()
+                    ? identifier->name
+                    : identifier->bindingName;
+            const std::string functionName = module.resolveFunction(resolved);
+            if (module.findFunction(functionName)) {
+                callee = Value{functionName, Value::Kind::Identifier};
+            } else {
+                callee = buildExpression(
+                    *call->callee, module, function, currentBlock);
+            }
         } else {
             callee = buildExpression(*call->callee, module, function, currentBlock);
         }
-    } else {
-        callee = buildExpression(*call->callee, module, function, currentBlock);
-    }
-    if (!currentBlock) {
-        throw std::runtime_error("deferred call lost its basic block");
-    }
-    std::vector<Value> operands;
-    operands.reserve(call->arguments.size() + 1);
-    operands.push_back(std::move(callee));
-    for (const auto& argument : call->arguments) {
-        if (!argument) {
-            throw std::runtime_error("deferred call has a missing argument");
-        }
-        operands.push_back(
-            buildExpression(*argument, module, function, currentBlock));
         if (!currentBlock) {
-            throw std::runtime_error("deferred argument lost its basic block");
+            throw std::runtime_error("deferred call lost its basic block");
         }
+
+        std::vector<Value> operands;
+        operands.reserve(call->arguments.size() + 1);
+        operands.push_back(std::move(callee));
+        for (const auto& argument : call->arguments) {
+            if (!argument) {
+                throw std::runtime_error("deferred call has a missing argument");
+            }
+            operands.push_back(
+                buildExpression(*argument, module, function, currentBlock));
+            if (!currentBlock) {
+                throw std::runtime_error("deferred argument lost its basic block");
+            }
+        }
+        Instruction instruction{Opcode::DeferPush, {}, std::move(operands)};
+        instruction.location = deferredStatement->location;
+        if (deferScopeIds_.empty()) {
+            throw std::runtime_error("defer has no enclosing scope");
+        }
+        instruction.scopeId = deferScopeIds_.back();
+        instruction.siteId = nextLabel("defer");
+        currentBlock->emit(std::move(instruction));
     }
-    Instruction instruction{Opcode::DeferPush, {}, std::move(operands)};
-    instruction.location = statement.location;
-    if (deferScopeIds_.empty()) {
-        throw std::runtime_error("defer has no enclosing scope");
-    }
-    instruction.scopeId = deferScopeIds_.back();
-    instruction.siteId = nextLabel("defer");
-    currentBlock->emit(std::move(instruction));
 }
 
 void IRBuilder::buildScopedStatements(
@@ -2240,6 +2257,7 @@ void IRBuilder::buildFunction(
     }
     Function& function = *functionPointer;
     function.interruptVector = statement.interruptVector;
+    function.externalName = statement.externalName;
     if (statement.callingConvention == "systemv") {
         function.callingConvention =
             zplus::semantic::CallingConvention::SystemVAMD64;
@@ -2367,6 +2385,7 @@ void IRBuilder::prepareFunction(
 
     Function& function = module.createFunction(functionName);
     function.location = statement.location;
+    function.externalName = statement.externalName;
     function.isInterrupt = statement.isInterrupt;
     function.interruptVector = statement.interruptVector;
     const zplus::semantic::Type signature = resolvedType(statement);
@@ -2660,6 +2679,8 @@ void IRBuilder::buildStruct(
     type.packed = statement.packed;
     type.nativeLayout = statement.nativeLayout;
     type.explicitAlignment = statement.explicitAlignment;
+    type.isExtern = statement.isExtern;
+    type.externalName = statement.externalName;
     const zplus::semantic::Type declarationType = resolvedType(statement);
     for (const auto& argument : declarationType.arguments) {
         if (argument.kind == zplus::semantic::TypeKind::TypeParameter) {
@@ -2977,6 +2998,8 @@ Value IRBuilder::buildExpression(
         result = buildMember(*member, module, function, currentBlock);
     } else if (const auto* array = as<zplus::ast::ArrayExpression>(&expression)) {
         result = buildArray(*array, module, function, currentBlock);
+    } else if (const auto* tuple = as<zplus::ast::TupleExpression>(&expression)) {
+        result = buildTuple(*tuple, module, function, currentBlock);
     } else {
         throw std::runtime_error("unsupported Z+ AST expression");
     }
@@ -3091,8 +3114,26 @@ Value IRBuilder::buildIdentifier(
         currentBlock->emit(std::move(instruction));
         return Value{result, Value::Kind::Identifier};
     }
-    return Value{module.resolveVariable(binding),
-                 Value::Kind::Identifier};
+    const std::string variableName = module.resolveVariable(binding);
+    if (expression.resolvedType && currentBlock &&
+        expression.resolvedType->kind == zplus::semantic::TypeKind::Custom) {
+        const StructType* structure =
+            module.findStructType(expression.resolvedType->name);
+        if (structure && structure->nativeLayout) {
+            Value address{nextTemporary()};
+            address.type = zplus::semantic::Type::pointer(
+                *expression.resolvedType);
+            Instruction instruction{
+                Opcode::AddressOf, address.name,
+                {Value{variableName, Value::Kind::Identifier}}};
+            instruction.resultType = address.type;
+            instruction.resultTypeIsResolved = true;
+            instruction.location = expression.location;
+            currentBlock->emit(std::move(instruction));
+            return address;
+        }
+    }
+    return Value{variableName, Value::Kind::Identifier};
 }
 
 
@@ -3378,6 +3419,172 @@ Value IRBuilder::buildUnary(
         }
     }
 
+    if (expression.operatorType == zplus::TokenType::BitAnd) {
+        if (const auto* dereference =
+                as<zplus::ast::UnaryExpression>(expression.operand.get());
+            dereference &&
+            dereference->operatorType == zplus::TokenType::Star &&
+            dereference->operand) {
+            return buildExpression(
+                *dereference->operand, module, function, currentBlock);
+        }
+        if (const auto* identifier =
+                as<zplus::ast::Identifier>(expression.operand.get());
+            identifier && expression.operand->resolvedType &&
+            expression.operand->resolvedType->kind ==
+                zplus::semantic::TypeKind::Custom) {
+            const StructType* structure = module.findStructType(
+                expression.operand->resolvedType->name);
+            if (structure && structure->nativeLayout) {
+                return buildExpression(
+                    *expression.operand, module, function, currentBlock);
+            }
+        }
+        if (const auto* indexTarget =
+                as<zplus::ast::IndexExpression>(expression.operand.get());
+            indexTarget && indexTarget->object && indexTarget->index) {
+            const zplus::semantic::Type objectType =
+                indexTarget->object->resolvedType.value_or(
+                    resolvedType(*indexTarget->object));
+            if (objectType.kind == zplus::semantic::TypeKind::Pointer &&
+                objectType.elementType) {
+                Value object = buildExpression(
+                    *indexTarget->object, module, function, currentBlock);
+                Value index = buildExpression(
+                    *indexTarget->index, module, function, currentBlock);
+                if (!currentBlock) {
+                    throw std::runtime_error(
+                        "indexed address-of lost its basic block");
+                }
+                if (index.kind == Value::Kind::Number &&
+                    !zplus::semantic::isIntegerType(index.type.kind) &&
+                    index.hasNumericValue && std::isfinite(index.numericValue) &&
+                    std::floor(index.numericValue) == index.numericValue) {
+                    index.type = zplus::semantic::Type::isize();
+                }
+                const std::string addressName = nextTemporary();
+                Instruction address{Opcode::Add, addressName, {object, index}};
+                address.resultType = object.type;
+                address.resultTypeIsResolved = true;
+                address.location = expression.location;
+                currentBlock->emit(std::move(address));
+                Value result{addressName};
+                result.type = object.type;
+                return result;
+            }
+        }
+
+        if (const auto* memberTarget =
+                as<zplus::ast::MemberExpression>(expression.operand.get());
+            memberTarget && memberTarget->object) {
+            const zplus::semantic::Type objectType =
+                memberTarget->object->resolvedType.value_or(
+                    resolvedType(*memberTarget->object));
+            const zplus::semantic::Type* objectStructType = nullptr;
+            if (objectType.kind == zplus::semantic::TypeKind::Custom) {
+                objectStructType = &objectType;
+            } else if (objectType.kind ==
+                           zplus::semantic::TypeKind::Pointer &&
+                       objectType.elementType &&
+                       objectType.elementType->kind ==
+                           zplus::semantic::TypeKind::Custom) {
+                objectStructType = objectType.elementType.get();
+            }
+            if (objectStructType) {
+                const auto* declaredStructure =
+                    module.findStructType(objectStructType->name);
+                if (declaredStructure && declaredStructure->nativeLayout) {
+                    Value object = buildExpression(
+                        *memberTarget->object, module, function, currentBlock);
+                    if (!currentBlock) {
+                        throw std::runtime_error(
+                            "member address-of lost its basic block");
+                    }
+                    if (object.type.kind !=
+                            zplus::semantic::TypeKind::Pointer ||
+                        !object.type.elementType ||
+                        object.type.elementType->kind !=
+                            zplus::semantic::TypeKind::Custom) {
+                        throw std::runtime_error(
+                            "native aggregate member address requires aggregate storage");
+                    }
+                    const zplus::semantic::Type& structureType =
+                        *object.type.elementType;
+                    const auto* structure =
+                        module.findStructType(structureType.name);
+                    if (!structure || !structure->nativeLayout) {
+                        throw std::runtime_error(
+                            "native aggregate member address has an invalid layout");
+                    }
+                    const auto field = std::find_if(
+                        structure->fields.begin(), structure->fields.end(),
+                        [&](const StructField& candidate) {
+                            return candidate.name == memberTarget->member;
+                        });
+                    if (field == structure->fields.end()) {
+                        throw std::runtime_error(
+                            "native struct '" + structure->name +
+                            "' has no field '" + memberTarget->member + "'");
+                    }
+                    const std::size_t offset = MemoryLayoutCalculator(module)
+                        .offsetOf(structureType, memberTarget->member);
+                    Value bytePointer{nextTemporary()};
+                    bytePointer.type = zplus::semantic::Type::pointer(
+                        zplus::semantic::Type::u8());
+                    Instruction byteCast{
+                        Opcode::PointerCast, bytePointer.name, {object}};
+                    byteCast.resultType = bytePointer.type;
+                    byteCast.resultTypeIsResolved = true;
+                    byteCast.location = expression.location;
+                    currentBlock->emit(std::move(byteCast));
+                    if (offset != 0) {
+                        Value offsetValue{
+                            std::to_string(offset), Value::Kind::Number};
+                        offsetValue.numericValue = static_cast<double>(offset);
+                        offsetValue.hasNumericValue = true;
+                        offsetValue.type = zplus::semantic::Type::usize();
+                        const std::string advancedName = nextTemporary();
+                        Instruction advance{
+                            Opcode::Add, advancedName,
+                            {bytePointer, offsetValue}};
+                        advance.resultType = bytePointer.type;
+                        advance.resultTypeIsResolved = true;
+                        advance.location = expression.location;
+                        currentBlock->emit(std::move(advance));
+                        bytePointer = Value{advancedName};
+                        bytePointer.type = zplus::semantic::Type::pointer(
+                            zplus::semantic::Type::u8());
+                    }
+                    Value result{nextTemporary()};
+                    result.type = zplus::semantic::Type::pointer(field->type);
+                    Instruction fieldCast{
+                        Opcode::PointerCast, result.name, {bytePointer}};
+                    fieldCast.resultType = result.type;
+                    fieldCast.resultTypeIsResolved = true;
+                    fieldCast.location = expression.location;
+                    currentBlock->emit(std::move(fieldCast));
+                    return result;
+                }
+            }
+        }
+    }
+
+    if (expression.operatorType == zplus::TokenType::Star &&
+        expression.resolvedType) {
+        const bool nativeAggregate =
+            expression.resolvedType->kind ==
+                zplus::semantic::TypeKind::Custom &&
+            module.findStructType(expression.resolvedType->name) &&
+            module.findStructType(expression.resolvedType->name)->nativeLayout;
+        if (nativeAggregate) {
+            Value address = buildExpression(
+                *expression.operand, module, function, currentBlock);
+            address.type = zplus::semantic::Type::pointer(
+                *expression.resolvedType);
+            return address;
+        }
+    }
+
     Value operand =
         buildExpression(
             *expression.operand,
@@ -3454,9 +3661,7 @@ Value IRBuilder::buildUnary(
         }
     );
 
-    return Value{
-        result
-    };
+    return Value{result};
 }
 
 
@@ -3730,11 +3935,270 @@ Value IRBuilder::buildBinary(
     instruction.location = expression.location;
     currentBlock->emit(std::move(instruction));
 
-    return Value{
-        result
-    };
+    return Value{result};
 }
 
+
+bool IRBuilder::hasInlineAggregateLayout(
+    const Module& module,
+    const zplus::semantic::Type& type
+) const {
+    if (type.kind == zplus::semantic::TypeKind::Array &&
+        type.fixedArrayLength) {
+        return true;
+    }
+    if (type.kind != zplus::semantic::TypeKind::Custom) return false;
+    const StructType* structure = module.findStructType(type.name);
+    return structure && structure->nativeLayout;
+}
+
+Value IRBuilder::buildAggregateSourceAddress(
+    const zplus::ast::Expression& expression,
+    Module& module,
+    Function& function,
+    BasicBlock*& currentBlock
+) const {
+    const auto* dereference = as<zplus::ast::UnaryExpression>(&expression);
+    Value source;
+    if (dereference && dereference->operatorType == zplus::TokenType::Star &&
+        dereference->operand) {
+        source = buildExpression(
+            *dereference->operand, module, function, currentBlock);
+    } else {
+        source = buildExpression(expression, module, function, currentBlock);
+    }
+    if (!currentBlock) {
+        throw std::runtime_error("aggregate source lost its basic block");
+    }
+    if (source.type.kind != zplus::semantic::TypeKind::Pointer ||
+        !source.type.elementType) {
+        throw std::runtime_error(
+            "native aggregate copies require pointer-backed aggregate storage");
+    }
+    return source;
+}
+
+void IRBuilder::emitAggregateCopy(
+    const Module& module,
+    const zplus::semantic::Type& type,
+    const Value& destination,
+    const Value& source,
+    const zplus::ast::Location& location,
+    BasicBlock*& currentBlock
+) const {
+    if (!currentBlock) {
+        throw std::runtime_error("aggregate copy lost its basic block");
+    }
+    const std::size_t size = MemoryLayoutCalculator(module).sizeOf(type);
+    const zplus::semantic::Type addressType = zplus::semantic::Type::usize();
+    Value destinationAddress{nextTemporary()};
+    destinationAddress.type = addressType;
+    Instruction destinationCast{
+        Opcode::PointerCast, destinationAddress.name, {destination}};
+    destinationCast.resultType = addressType;
+    destinationCast.resultTypeIsResolved = true;
+    destinationCast.location = location;
+    currentBlock->emit(std::move(destinationCast));
+
+    Value sourceAddress{nextTemporary()};
+    sourceAddress.type = addressType;
+    Instruction sourceCast{Opcode::PointerCast, sourceAddress.name, {source}};
+    sourceCast.resultType = addressType;
+    sourceCast.resultTypeIsResolved = true;
+    sourceCast.location = location;
+    currentBlock->emit(std::move(sourceCast));
+
+    Value sizeValue{std::to_string(size), Value::Kind::Number};
+    sizeValue.type = addressType;
+    sizeValue.numericValue = static_cast<double>(size);
+    sizeValue.hasNumericValue = true;
+    Instruction copy{
+        Opcode::Call,
+        {},
+        {Value{"__zp_memmove", Value::Kind::Identifier},
+         destinationAddress, sourceAddress, sizeValue}};
+    copy.location = location;
+    currentBlock->emit(std::move(copy));
+}
+
+Value IRBuilder::buildNativeStructValue(
+    const StructType& structure,
+    const zplus::semantic::Type& type,
+    const std::vector<Value>& fields,
+    Module& module,
+    BasicBlock*& currentBlock,
+    const zplus::ast::Location& location
+) const {
+    if (!structure.nativeLayout || fields.size() != structure.fields.size()) {
+        throw std::runtime_error(
+            "native struct initialization has an invalid field list");
+    }
+    if (!currentBlock) {
+        throw std::runtime_error(
+            "native struct initialization lost its basic block");
+    }
+
+    Value storage{nextTemporary(), Value::Kind::Identifier};
+    storage.type = type;
+    currentBlock->emit(Instruction{Opcode::Alloc, {}, {storage}});
+
+    Value base{nextTemporary()};
+    base.type = zplus::semantic::Type::pointer(type);
+    Instruction address{Opcode::AddressOf, base.name, {storage}};
+    address.resultType = base.type;
+    address.resultTypeIsResolved = true;
+    address.location = location;
+    currentBlock->emit(std::move(address));
+
+    zplus::semantic::TypeSubstitution substitutions;
+    for (std::size_t index = 0;
+         index < structure.genericParameters.size() &&
+         index < type.arguments.size(); ++index) {
+        substitutions.emplace(structure.genericParameters[index].id,
+                              type.arguments[index]);
+    }
+    const MemoryLayoutCalculator layout(module);
+    for (std::size_t index = 0; index < structure.fields.size(); ++index) {
+        const StructField& field = structure.fields[index];
+        const zplus::semantic::Type fieldType = substitutions.empty()
+            ? field.type
+            : zplus::semantic::substitute(field.type, substitutions);
+        const std::size_t offset = layout.offsetOf(type, field.name);
+        Value bytePointer{nextTemporary()};
+        bytePointer.type = zplus::semantic::Type::pointer(
+            zplus::semantic::Type::u8());
+        Instruction byteCast{Opcode::PointerCast, bytePointer.name, {base}};
+        byteCast.resultType = bytePointer.type;
+        byteCast.resultTypeIsResolved = true;
+        byteCast.location = location;
+        currentBlock->emit(std::move(byteCast));
+        if (offset != 0) {
+            Value offsetValue{std::to_string(offset), Value::Kind::Number};
+            offsetValue.numericValue = static_cast<double>(offset);
+            offsetValue.hasNumericValue = true;
+            offsetValue.type = zplus::semantic::Type::usize();
+            Value advanced{nextTemporary()};
+            advanced.type = bytePointer.type;
+            Instruction advance{Opcode::Add, advanced.name,
+                                {bytePointer, offsetValue}};
+            advance.resultType = bytePointer.type;
+            advance.resultTypeIsResolved = true;
+            advance.location = location;
+            currentBlock->emit(std::move(advance));
+            bytePointer = advanced;
+        }
+        Value fieldPointer{nextTemporary()};
+        fieldPointer.type = zplus::semantic::Type::pointer(fieldType);
+        Instruction fieldCast{Opcode::PointerCast, fieldPointer.name,
+                              {bytePointer}};
+        fieldCast.resultType = fieldPointer.type;
+        fieldCast.resultTypeIsResolved = true;
+        fieldCast.location = location;
+        currentBlock->emit(std::move(fieldCast));
+        if (hasInlineAggregateLayout(module, fieldType)) {
+            if (fieldType.kind == zplus::semantic::TypeKind::Array &&
+                fieldType.fixedArrayLength &&
+                fields[index].type.kind ==
+                    zplus::semantic::TypeKind::Array) {
+                std::function<void(const zplus::semantic::Type&,
+                                   const Value&, const Value&)> initialize;
+                initialize =
+                    [&](const zplus::semantic::Type& currentType,
+                        const Value& currentPointer,
+                        const Value& currentSource) {
+                    if (currentType.kind ==
+                            zplus::semantic::TypeKind::Array &&
+                        currentType.fixedArrayLength &&
+                        currentType.elementType) {
+                        const std::size_t elementSize =
+                            MemoryLayoutCalculator(module).sizeOf(
+                                *currentType.elementType);
+                        for (std::size_t elementIndex = 0;
+                             elementIndex < *currentType.fixedArrayLength;
+                             ++elementIndex) {
+                            const std::string elementName = nextTemporary();
+                            Instruction element{
+                                Opcode::Index, elementName,
+                                {currentSource,
+                                 Value{std::to_string(elementIndex),
+                                       Value::Kind::Number}}};
+                            element.resultType = *currentType.elementType;
+                            element.resultTypeIsResolved = true;
+                            element.location = location;
+                            currentBlock->emit(std::move(element));
+                            Value sourceElement{elementName};
+                            sourceElement.type = *currentType.elementType;
+
+                            Value bytePointer{nextTemporary()};
+                            bytePointer.type =
+                                zplus::semantic::Type::pointer(
+                                    zplus::semantic::Type::u8());
+                            Instruction byteCast{
+                                Opcode::PointerCast, bytePointer.name,
+                                {currentPointer}};
+                            byteCast.resultType = bytePointer.type;
+                            byteCast.resultTypeIsResolved = true;
+                            byteCast.location = location;
+                            currentBlock->emit(std::move(byteCast));
+                            Value offsetPointer = bytePointer;
+                            if (elementIndex != 0) {
+                                Value offset{
+                                    std::to_string(elementIndex * elementSize),
+                                    Value::Kind::Number};
+                                offset.numericValue =
+                                    static_cast<double>(
+                                        elementIndex * elementSize);
+                                offset.hasNumericValue = true;
+                                offset.type =
+                                    zplus::semantic::Type::usize();
+                                const std::string advancedName =
+                                    nextTemporary();
+                                Instruction advance{
+                                    Opcode::Add, advancedName,
+                                    {bytePointer, offset}};
+                                advance.resultType = bytePointer.type;
+                                advance.resultTypeIsResolved = true;
+                                advance.location = location;
+                                currentBlock->emit(std::move(advance));
+                                offsetPointer = Value{advancedName};
+                                offsetPointer.type = bytePointer.type;
+                            }
+                            Value elementPointer{nextTemporary()};
+                            elementPointer.type =
+                                zplus::semantic::Type::pointer(
+                                    *currentType.elementType);
+                            Instruction elementCast{
+                                Opcode::PointerCast, elementPointer.name,
+                                {offsetPointer}};
+                            elementCast.resultType = elementPointer.type;
+                            elementCast.resultTypeIsResolved = true;
+                            elementCast.location = location;
+                            currentBlock->emit(std::move(elementCast));
+                            initialize(*currentType.elementType,
+                                       elementPointer, sourceElement);
+                        }
+                        return;
+                    }
+                    Instruction store{
+                        Opcode::StoreIndirect, {},
+                        {currentPointer, currentSource}};
+                    store.location = location;
+                    currentBlock->emit(std::move(store));
+                };
+                initialize(fieldType, fieldPointer, fields[index]);
+            } else {
+                emitAggregateCopy(module, fieldType, fieldPointer,
+                                  fields[index], location, currentBlock);
+            }
+        } else {
+            Instruction store{Opcode::StoreIndirect, {},
+                              {fieldPointer, fields[index]}};
+            store.location = location;
+            currentBlock->emit(std::move(store));
+        }
+    }
+    return base;
+}
 
 Value IRBuilder::buildAssignment(
     const zplus::ast::AssignmentExpression& expression,
@@ -3793,6 +4257,18 @@ Value IRBuilder::buildAssignment(
             currentBlock->emit(std::move(advance));
             Value address{addressName};
             address.type = object.type;
+            if (hasInlineAggregateLayout(module, *object.type.elementType)) {
+                if (expression.operatorType != zplus::TokenType::Equal) {
+                    throw std::runtime_error(
+                        "compound assignment is not defined for native aggregates");
+                }
+                Value source = buildAggregateSourceAddress(
+                    *expression.value, module, function, currentBlock);
+                emitAggregateCopy(
+                    module, *object.type.elementType, address, source,
+                    expression.location, currentBlock);
+                return source;
+            }
             Value assignedValue = buildExpression(
                 *expression.value, module, function, currentBlock);
             if (!currentBlock) {
@@ -3901,6 +4377,20 @@ Value IRBuilder::buildAssignment(
             throw std::runtime_error(
                 "indirect assignment target lost its block");
         }
+        if (pointer.type.kind == zplus::semantic::TypeKind::Pointer &&
+            pointer.type.elementType &&
+            hasInlineAggregateLayout(module, *pointer.type.elementType)) {
+            if (expression.operatorType != zplus::TokenType::Equal) {
+                throw std::runtime_error(
+                    "compound assignment is not defined for native aggregates");
+            }
+            Value source = buildAggregateSourceAddress(
+                *expression.value, module, function, currentBlock);
+            emitAggregateCopy(
+                module, *pointer.type.elementType, pointer, source,
+                expression.location, currentBlock);
+            return source;
+        }
         Value assignedValue = buildExpression(
             *expression.value, module, function, currentBlock);
         if (!currentBlock) {
@@ -3993,7 +4483,8 @@ Value IRBuilder::buildAssignment(
                 throw std::runtime_error("native struct '" + structure->name +
                     "' has no field '" + memberTarget->member + "'");
             }
-            if (field->type.kind == zplus::semantic::TypeKind::Custom) {
+            if (field->type.kind == zplus::semantic::TypeKind::Custom &&
+                !hasInlineAggregateLayout(module, field->type)) {
                 throw std::runtime_error(
                     "assigning a native aggregate field by value is unsupported; "
                     "assign its scalar fields through the aggregate pointer");
@@ -4032,6 +4523,18 @@ Value IRBuilder::buildAssignment(
             currentBlock->emit(std::move(fieldCast));
             Value fieldPointer{fieldPointerName};
             fieldPointer.type = fieldPointerType;
+            if (hasInlineAggregateLayout(module, field->type)) {
+                if (expression.operatorType != zplus::TokenType::Equal) {
+                    throw std::runtime_error(
+                        "compound assignment is not defined for native aggregates");
+                }
+                Value source = buildAggregateSourceAddress(
+                    *expression.value, module, function, currentBlock);
+                emitAggregateCopy(
+                    module, field->type, fieldPointer, source,
+                    expression.location, currentBlock);
+                return source;
+            }
             Value assignedValue = buildExpression(
                 *expression.value, module, function, currentBlock);
             if (!currentBlock) {
@@ -4285,9 +4788,7 @@ Value IRBuilder::buildConditional(
         }
     );
 
-    return Value{
-        result
-    };
+    return Value{result};
 }
 
 
@@ -4470,28 +4971,40 @@ Value IRBuilder::buildCall(
     if (callee.kind == Value::Kind::Identifier) {
         const StructType* structure = module.findStructType(callee.name);
         if (structure) {
-            Instruction instruction{Opcode::StructNew, result};
-            instruction.genericTypeArguments = expression.resolvedTypeArguments;
-            instruction.resultType = resolvedType(expression);
-            Value structType{structure->name};
-            structType.type = instruction.resultType;
-            instruction.operands.push_back(std::move(structType));
+            const zplus::semantic::Type structValueType =
+                resolvedType(expression);
+            std::vector<Value> fieldValues;
+            fieldValues.reserve(structure->fields.size());
             std::size_t argumentIndex = 0;
             for (const auto& field : structure->fields) {
                 if (argumentIndex < expression.arguments.size() &&
                     expression.arguments[argumentIndex]) {
-                    instruction.operands.push_back(buildExpression(
+                    fieldValues.push_back(buildExpression(
                         *expression.arguments[argumentIndex],
                         module, function, currentBlock));
                     ++argumentIndex;
                 } else if (field.hasDefault) {
-                    instruction.operands.push_back(field.defaultValue);
+                    fieldValues.push_back(field.defaultValue);
                 } else {
                     throw std::runtime_error(
                         "missing required constructor argument for struct '" +
                         structure->name + "'");
                 }
             }
+            if (structure->nativeLayout) {
+                return buildNativeStructValue(
+                    *structure, structValueType, fieldValues, module,
+                    currentBlock, expression.location);
+            }
+            Instruction instruction{Opcode::StructNew, result};
+            instruction.genericTypeArguments = expression.resolvedTypeArguments;
+            instruction.resultType = structValueType;
+            Value structType{structure->name};
+            structType.type = instruction.resultType;
+            instruction.operands.push_back(std::move(structType));
+            instruction.operands.insert(instruction.operands.end(),
+                                        fieldValues.begin(),
+                                        fieldValues.end());
             currentBlock->emit(std::move(instruction));
             return Value{result};
         }
@@ -4530,7 +5043,29 @@ Value IRBuilder::buildCall(
     };
     instruction.location = expression.location;
     instruction.genericTypeArguments = expression.resolvedTypeArguments;
-    instruction.resultType = resolvedType(expression);
+    zplus::semantic::Type callType = resolvedType(expression);
+    if (callType.kind == zplus::semantic::TypeKind::TypeParameter &&
+        !expression.resolvedTypeArguments.empty()) {
+        callType = expression.resolvedTypeArguments.front();
+    }
+    if (const Function* target = module.findFunction(callee.name)) {
+        if (target->genericParameters.empty()) {
+            callType = target->returnType;
+        } else {
+            zplus::semantic::TypeSubstitution substitutions;
+            const std::size_t count =
+                std::min(target->genericParameters.size(),
+                         expression.resolvedTypeArguments.size());
+            for (std::size_t index = 0; index < count; ++index) {
+                substitutions.emplace(
+                    target->genericParameters[index].id,
+                    expression.resolvedTypeArguments[index]);
+            }
+            callType =
+                zplus::semantic::substitute(target->returnType, substitutions);
+        }
+    }
+    instruction.resultType = callType;
 
     instruction.operands.push_back(
         callee
@@ -4596,10 +5131,6 @@ Value IRBuilder::buildCall(
         }
     }
 
-    if (const Function* target = module.findFunction(callee.name)) {
-        instruction.resultType = target->returnType;
-    }
-
     instruction.operands.insert(
         instruction.operands.end(),
         arguments.begin(),
@@ -4610,9 +5141,18 @@ Value IRBuilder::buildCall(
         std::move(instruction)
     );
 
-    return Value{
-        result
-    };
+    Value callResult{result};
+    if (callType.kind == zplus::semantic::TypeKind::Custom) {
+        const StructType* structure =
+            module.findStructType(callType.name);
+        if (structure && structure->nativeLayout) {
+            callResult.type =
+                zplus::semantic::Type::pointer(callType);
+            return callResult;
+        }
+    }
+    callResult.type = callType;
+    return callResult;
 }
 
 
@@ -4955,6 +5495,35 @@ Value IRBuilder::buildArray(
     return Value{
         result
     };
+}
+
+Value IRBuilder::buildTuple(
+    const zplus::ast::TupleExpression& expression,
+    Module& module,
+    Function& function,
+    BasicBlock*& currentBlock
+) const {
+    if (!currentBlock) {
+        throw std::runtime_error("tuple expression has no basic block");
+    }
+    Instruction instruction{Opcode::Array, nextTemporary()};
+    for (const auto& element : expression.elements) {
+        if (!element) {
+            throw std::runtime_error("tuple expression has a missing element");
+        }
+        instruction.operands.push_back(
+            buildExpression(*element, module, function, currentBlock));
+        if (!currentBlock) {
+            throw std::runtime_error("tuple element lost its basic block");
+        }
+    }
+    const std::string result = instruction.result;
+    instruction.resultType = resolvedType(expression);
+    instruction.resultTypeIsResolved = true;
+    currentBlock->emit(std::move(instruction));
+    Value value{result};
+    value.type = resolvedType(expression);
+    return value;
 }
 
 } // namespace zplus::ir

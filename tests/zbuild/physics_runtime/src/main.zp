@@ -1,6 +1,6 @@
 use zp.physics
 
-start {
+fn main(): void {
 
     let world = physics.createWorld(0, 0)
     let body = physics.createBody(world, "static", 10, 10)
@@ -11,4 +11,4 @@ start {
         say("ZBuild physics integration failed")
     } end if
     physics.destroyWorld(world)
-} stop
+}

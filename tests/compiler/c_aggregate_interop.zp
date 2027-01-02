@@ -1,0 +1,187 @@
+use c_aggregate_interop.zh
+
+fn main(): int {
+    let one: CAggregate1 = c_make_aggregate1()
+    let two: CAggregate2 = c_make_aggregate2()
+    let three: CAggregate3 = c_make_aggregate3()
+    let four: CAggregate4 = c_make_aggregate4()
+    let five: CAggregate5 = c_make_aggregate5()
+    let six: CAggregate6 = c_make_aggregate6()
+    let seven: CAggregate7 = c_make_aggregate7()
+    let eight: CAggregate8 = c_make_aggregate8()
+    let nine: CAggregate9 = c_make_aggregate9()
+    let ten: CAggregate10 = c_make_aggregate10()
+    let eleven: CAggregate11 = c_make_aggregate11()
+    let twelve: CAggregate12 = c_make_aggregate12()
+    let thirteen: CAggregate13 = c_make_aggregate13()
+    let fourteen: CAggregate14 = c_make_aggregate14()
+    let fifteen: CAggregate15 = c_make_aggregate15()
+    let sixteen: CAggregate16 = c_make_aggregate16()
+    let twenty_four: CAggregate24 = c_make_aggregate24()
+    let thirty_two: CAggregate32 = c_make_aggregate32()
+    let sixty_four: CAggregate64 = c_make_aggregate64()
+    let one_twenty_eight: CAggregate128 = c_make_aggregate128()
+
+    say(one.a)
+    say(two.a)
+    say(three.a)
+    say(three.b)
+    say(four.a)
+    say(five.a)
+    say(five.b)
+    say(six.a)
+    say(six.b)
+    say(seven.a)
+    say(seven.b)
+    say(seven.c)
+    say(eight.a)
+    say(nine.values[0])
+    say(nine.values[8])
+    say(ten.values[0])
+    say(ten.values[9])
+    say(eleven.values[0])
+    say(eleven.values[10])
+    say(twelve.values[0])
+    say(twelve.values[11])
+    say(thirteen.values[0])
+    say(thirteen.values[12])
+    say(fourteen.values[0])
+    say(fourteen.values[13])
+    say(fifteen.values[0])
+    say(fifteen.values[14])
+    say(sixteen.values[0])
+    say(sixteen.values[15])
+    say(twenty_four.values[0])
+    say(twenty_four.values[1])
+    say(twenty_four.values[2])
+    say(thirty_two.values[0])
+    say(thirty_two.values[3])
+    say(sixty_four.values[0])
+    say(sixty_four.values[7])
+    say(one_twenty_eight.values[0])
+    say(one_twenty_eight.values[15])
+
+    let nested: CNested = c_make_nested()
+    say(nested.inner.a)
+    say(nested.inner.b)
+    say(nested.tail)
+
+    unsafe {
+        let pointerResult: CPointer = c_make_pointer(77)
+        say(pointerResult.address != null)
+        say(pointerResult.value)
+    }
+
+    let packed: CPacked = c_make_packed()
+    say(packed.a)
+    say(packed.b)
+    let packedTaken: CPacked = c_take_packed(CPacked(91, 92), 3)
+    say(packedTaken.a)
+    say(packedTaken.b)
+    say(sizeof<CPacked>())
+    say(alignof<CPacked>())
+    say(offsetof<CPacked>("b"))
+
+    let aligned: CAligned = c_make_aligned()
+    say(aligned.a)
+    let alignedTaken: CAligned = c_take_aligned(CAligned(93), 4)
+    say(alignedTaken.a)
+
+    let mixedField: CMixed = c_make_mixed()
+    say(mixedField.count)
+    say(mixedField.ratio)
+    let mixedFieldTaken: CMixed =
+        c_take_mixed(CMixed(10, 1.5), 2, 3.0)
+    say(mixedFieldTaken.count)
+    say(mixedFieldTaken.ratio)
+    let mixedFieldFromZplus: CMixed = c_from_zplus_mixed_field()
+    say(mixedFieldFromZplus.count)
+    say(mixedFieldFromZplus.ratio)
+
+    let takenEight: CAggregate8 = c_take_aggregate8(
+        CAggregate8(10), 7, 2.5, 3)
+    say(takenEight.a)
+
+    let takenTwentyFour: CAggregate24 =
+        c_take_aggregate24(CAggregate24([1, 2, 3]), 4, 3.0)
+    say(takenTwentyFour.values[0])
+    say(takenTwentyFour.values[1])
+    say(takenTwentyFour.values[2])
+
+    let arrayNine: CArray9 = CArray9([1, 2, 3, 4, 5, 6, 7, 8, 9])
+    say(c_take_array9(arrayNine, 1, 2.5, 3))
+
+    let nestedParameter: CNested = CNested(CInner(30, 31), 32)
+    let nestedResult: CNested =
+        c_take_nested(nestedParameter, 2, 3.0, 4)
+    say(nestedResult.inner.a)
+    say(nestedResult.inner.b)
+    say(nestedResult.tail)
+
+    unsafe {
+        let pointerParameter: CPointer = CPointer(ptrCast<u64*>(usize(0)), 10)
+        let pointerOther: CPointer = CPointer(ptrCast<u64*>(usize(0)), 5)
+        let parameterPointerResult: CPointer =
+            c_take_pointer(pointerParameter, 3, pointerOther)
+        say(parameterPointerResult.value)
+    }
+
+    let mixedFirst: CAggregate5 = CAggregate5(70, 71)
+    let mixedWide: CArray24 = CArray24([80, 81, 82])
+    let mixedArray: CArray9 = CArray9([1, 2, 3, 4, 5, 6, 7, 8, 9])
+    let mixedNested: CNested = CNested(CInner(21, 22), 23)
+    unsafe {
+        let mixedPointer: CPointer = CPointer(ptrCast<u64*>(usize(0)), 24)
+        let mixedResult: CAggregate24 =
+            c_take_many_mixed(mixedFirst, 5, 2.0, 7,
+                         mixedWide, mixedArray, mixedNested, mixedPointer)
+        say(mixedResult.values[0])
+        say(mixedResult.values[1])
+        say(mixedResult.values[2])
+
+        let callbackMixed: fn(CAggregate5, i32, number, i32, CArray24, CArray9, CNested, CPointer): CAggregate24 = zplus_take_mixed
+        let callbackMixedResult: CAggregate24 =
+            c_apply_mixed(callbackMixed, mixedFirst, 5, 2.0, 7,
+                          mixedWide, mixedArray, mixedNested, mixedPointer)
+        say(callbackMixedResult.values[0])
+        say(callbackMixedResult.values[1])
+        say(callbackMixedResult.values[2])
+
+        let mixedFromZplus: CAggregate24 = c_from_zplus_many_mixed()
+        say(mixedFromZplus.values[0])
+        say(mixedFromZplus.values[1])
+        say(mixedFromZplus.values[2])
+    }
+
+    let fromZplus: CAggregate8 = c_from_zplus()
+    say(fromZplus.a)
+
+    let fromZplus1: CAggregate1 = c_from_zplus1()
+    say(fromZplus1.a)
+
+    let fromZplus5: CAggregate5 = c_from_zplus5()
+    say(fromZplus5.a)
+    say(fromZplus5.b)
+
+    let largeFromZplus: CAggregate24 = c_large_from_zplus()
+    say(largeFromZplus.values[0])
+    say(largeFromZplus.values[1])
+    say(largeFromZplus.values[2])
+
+    let callbackEight: fn(CAggregate8): CAggregate8 =
+        zplus_callback_aggregate8
+    let callbackEightResult: CAggregate8 =
+        c_apply_aggregate8(callbackEight, CAggregate8(7))
+    say(callbackEightResult.a)
+
+    let callbackTwentyFour: fn(CAggregate24): CAggregate24 =
+        zplus_callback_aggregate24
+    let callbackTwentyFourResult: CAggregate24 =
+        c_apply_aggregate24(callbackTwentyFour,
+                            CAggregate24([10, 20, 30]))
+    say(callbackTwentyFourResult.values[0])
+    say(callbackTwentyFourResult.values[1])
+    say(callbackTwentyFourResult.values[2])
+
+    return 0
+} end fn

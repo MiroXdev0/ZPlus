@@ -157,6 +157,8 @@ constexpr char kRemainderLeftSlot[] = "__zp_remainder_left";
 constexpr char kRemainderRightSlot[] = "__zp_remainder_right";
 constexpr char kFunctionValueSlot[] = "__zp_function_value";
 constexpr char kFunctionIndexSlot[] = "__zp_function_index";
+constexpr char kAggregateSretPointerSlot[] = "__zp_aggregate_sret_pointer";
+constexpr char kAggregateReturnScratchSlot[] = "__zp_aggregate_return_scratch";
 constexpr char kClosureCaptureScratchPrefix[] =
     "__zp_closure_capture_scratch_";
 
@@ -187,6 +189,42 @@ struct SystemVArgumentLocation {
     bool onStack = false;
     std::uint8_t registerIndex = 0;
     std::size_t stackIndex = 0;
+};
+
+enum class SystemVEightbyteClass {
+    NoClass,
+    Integer,
+    Sse
+};
+
+struct SystemVAggregatePiece {
+    SystemVEightbyteClass classification = SystemVEightbyteClass::Integer;
+    std::uint8_t registerIndex = 0;
+    std::size_t byteOffset = 0;
+    std::size_t byteSize = 0;
+};
+
+struct SystemVAggregateClassification {
+    bool memory = false;
+    std::size_t size = 0;
+    std::size_t alignment = 1;
+    std::vector<SystemVEightbyteClass> eightbytes;
+};
+
+struct SystemVPlannedArgument {
+    bool aggregate = false;
+    bool onStack = false;
+    bool floatingPoint = false;
+    std::uint8_t registerIndex = 0;
+    std::size_t stackOffset = 0;
+    std::size_t stackSize = 0;
+    std::vector<SystemVAggregatePiece> pieces;
+};
+
+struct SystemVCallPlan {
+    bool hiddenReturnPointer = false;
+    std::vector<SystemVPlannedArgument> arguments;
+    std::size_t stackSize = 0;
 };
 
 std::size_t alignTo(std::size_t value, std::size_t alignment) {
@@ -374,6 +412,23 @@ private:
         std::size_t scopeDepth = 0;
     };
 
+    struct AggregateStackStorage {
+        Type type;
+        std::int32_t addressSlot = 0;
+        std::int32_t bufferBase = 0;
+        std::size_t size = 0;
+        std::size_t alignment = 1;
+    };
+
+    struct ManagedRootSlot {
+        std::string name;
+        std::int32_t displacement = 0;
+        std::size_t maskIndex = 0;
+        std::uint8_t rootKind = 0;
+        bool alwaysRoot = false;
+        bool deferredRoot = false;
+    };
+
     void emit8(std::uint8_t value) { code_.emit8(value); }
     void emit32(std::int32_t value) { code_.emitS32(value); }
     void emit64(std::uint64_t value) { code_.emit64(value); }
@@ -415,6 +470,130 @@ private:
         emit8(0x89);
         modrm(2, source, RBP);
         emit32(displacement);
+    }
+
+    void emitBaseDisplacement(std::uint8_t base, std::int32_t displacement,
+                              std::uint8_t reg) {
+        modrm(2, reg, base);
+        if ((base & 7) == RSP) emit8(0x24);
+        emit32(displacement);
+    }
+
+    void loadRawMemory(std::uint8_t destination, std::uint8_t base,
+                       std::int32_t displacement, std::size_t width) {
+        if (width == 1 || width == 2) {
+            rex(true, destination, base);
+            emit8(0x0F);
+            emit8(width == 1 ? 0xB6 : 0xB7);
+        } else if (width == 4) {
+            rex(false, destination, base);
+            emit8(0x8B);
+        } else if (width == 8) {
+            rex(true, destination, base);
+            emit8(0x8B);
+        } else {
+            throw std::runtime_error(
+                "native backend: invalid aggregate load width");
+        }
+        emitBaseDisplacement(base, displacement, destination);
+    }
+
+    void storeRawMemory(std::uint8_t base, std::int32_t displacement,
+                        std::uint8_t source, std::size_t width) {
+        if (width == 2) emit8(0x66);
+        rex(width == 8, source, base,
+            width == 1 && (source & 7) >= 4);
+        emit8(width == 1 ? 0x88 : 0x89);
+        emitBaseDisplacement(base, displacement, source);
+    }
+
+    static std::size_t aggregateChunkWidth(std::size_t remaining) {
+        if (remaining >= 8) return 8;
+        if (remaining >= 4) return 4;
+        if (remaining >= 2) return 2;
+        return 1;
+    }
+
+    void loadAggregateChunk(const Value& aggregate, std::size_t byteOffset,
+                            std::size_t width, std::uint8_t destination) {
+        loadValue(aggregate, R10);
+        if (byteOffset > static_cast<std::size_t>(
+                std::numeric_limits<std::int32_t>::max())) {
+            throw std::runtime_error(
+                "native backend: aggregate offset is too large");
+        }
+        loadRawMemory(destination, R10, static_cast<std::int32_t>(byteOffset),
+                      width);
+    }
+
+    void loadAggregateRegister(const Value& aggregate, std::size_t size,
+                               std::uint8_t destination) {
+        movImm(R11, 0);
+        loadValue(aggregate, R10);
+        for (std::size_t offset = 0; offset < size;) {
+            const std::size_t width = aggregateChunkWidth(size - offset);
+            loadRawMemory(RAX, R10, static_cast<std::int32_t>(offset), width);
+            if (offset != 0) {
+                emit8(0x48);
+                emit8(0xC1);
+                modrm(3, 4, RAX);
+                emit8(static_cast<std::uint8_t>(offset * 8));
+            }
+            binary(0x09, R11, RAX);
+            offset += width;
+        }
+        movReg(destination, R11);
+    }
+
+    void storeAggregateRegister(std::uint8_t base,
+                                std::int32_t baseDisplacement,
+                                std::uint8_t source,
+                                std::size_t size) {
+        const std::uint8_t scratch = base == R11 ? R10 : R11;
+        movReg(scratch, source);
+        for (std::size_t offset = 0; offset < size;) {
+            const std::size_t width = aggregateChunkWidth(size - offset);
+            movReg(RAX, scratch);
+            if (offset != 0) {
+                emit8(0x48);
+                emit8(0xC1);
+                modrm(3, 7, RAX);
+                emit8(static_cast<std::uint8_t>(offset * 8));
+            }
+            storeRawMemory(base, baseDisplacement +
+                               static_cast<std::int32_t>(offset),
+                           RAX, width);
+            offset += width;
+        }
+    }
+
+    void storeAggregateChunk(const Value& aggregate, std::size_t byteOffset,
+                             std::size_t width, std::uint8_t source) {
+        loadValue(aggregate, R10);
+        if (byteOffset > static_cast<std::size_t>(
+                std::numeric_limits<std::int32_t>::max())) {
+            throw std::runtime_error(
+                "native backend: aggregate offset is too large");
+        }
+        storeRawMemory(R10, static_cast<std::int32_t>(byteOffset), source,
+                       width);
+    }
+
+    void copyAggregateMemory(const Value& destination, const Value& source,
+                             std::size_t size) {
+        loadValue(destination, R11);
+        loadValue(source, R10);
+        for (std::size_t offset = 0; offset < size;) {
+            const std::size_t width = aggregateChunkWidth(size - offset);
+            if (offset > static_cast<std::size_t>(
+                    std::numeric_limits<std::int32_t>::max())) {
+                throw std::runtime_error(
+                    "native backend: aggregate copy is too large");
+            }
+            loadRawMemory(RAX, R10, static_cast<std::int32_t>(offset), width);
+            storeRawMemory(R11, static_cast<std::int32_t>(offset), RAX, width);
+            offset += width;
+        }
     }
 
     void xmmLoad(std::uint8_t destination, std::int32_t displacement) {
@@ -506,6 +685,13 @@ private:
         modrm(2, 0, RBP);
         emit32(displacement);
         emit32(0);
+    }
+
+    void movByteImmediate(std::int32_t displacement, std::uint8_t value) {
+        emit8(0xC6);
+        modrm(2, 0, RBP);
+        emit32(displacement);
+        emit8(value);
     }
 
     void leaRbp(std::uint8_t destination, std::int32_t displacement) {
@@ -1037,6 +1223,11 @@ private:
                     zplus::semantic::typeName(Type(integerKind)) + "'");
             }
         }
+        if (const auto aggregate = aggregateStorage_.find(value.name);
+            aggregate != aggregateStorage_.end()) {
+            movLoad(destination, aggregate->second.addressSlot);
+            return;
+        }
         if (globalOffsets_.contains(value.name)) {
             loadGlobal(value.name, destination);
             return;
@@ -1281,6 +1472,248 @@ private:
             locations.push_back(location);
         }
         return locations;
+    }
+
+    SystemVAggregateClassification classifySystemVAggregate(
+        const Type& type
+    ) const {
+        const zplus::ir::MemoryLayoutCalculator layout(module_);
+        SystemVAggregateClassification classification;
+        classification.size = layout.sizeOf(type);
+        classification.alignment = layout.alignOf(type);
+        if (classification.size > 16 || classification.alignment > 16) {
+            classification.memory = true;
+            return classification;
+        }
+        const std::size_t eightbyteCount =
+            (classification.size + 7) / 8;
+        classification.eightbytes.assign(
+            eightbyteCount, SystemVEightbyteClass::NoClass);
+        bool unaligned = false;
+        const auto mark = [&](std::size_t offset, std::size_t size,
+                              SystemVEightbyteClass value) {
+            for (std::size_t byte = offset; byte < offset + size; ++byte) {
+                const std::size_t index = byte / 8;
+                if (index >= classification.eightbytes.size()) {
+                    unaligned = true;
+                    return;
+                }
+                auto& current = classification.eightbytes[index];
+                if (current == SystemVEightbyteClass::NoClass) {
+                    current = value;
+                } else if (current == SystemVEightbyteClass::Integer ||
+                           value == SystemVEightbyteClass::Integer) {
+                    current = SystemVEightbyteClass::Integer;
+                } else {
+                    current = SystemVEightbyteClass::Sse;
+                }
+            }
+        };
+        const auto visit = [&](auto&& self, const Type& current,
+                               std::size_t base) -> void {
+            using zplus::semantic::TypeKind;
+            if (unaligned) return;
+            if (current.kind == TypeKind::Array &&
+                current.fixedArrayLength && current.elementType) {
+                const std::size_t elementSize =
+                    layout.sizeOf(*current.elementType);
+                const std::size_t elementAlignment =
+                    layout.alignOf(*current.elementType);
+                if (elementAlignment > 1 && base % elementAlignment != 0) {
+                    unaligned = true;
+                    return;
+                }
+                for (std::size_t index = 0;
+                     index < *current.fixedArrayLength; ++index) {
+                    self(self, *current.elementType,
+                         base + index * elementSize);
+                }
+                return;
+            }
+            if (current.kind == TypeKind::Custom) {
+                const zplus::ir::StructType* structure =
+                    module_.findStructType(current.name);
+                if (!structure || !structure->nativeLayout) {
+                    unaligned = true;
+                    return;
+                }
+                zplus::semantic::TypeSubstitution substitutions;
+                for (std::size_t index = 0;
+                     index < structure->genericParameters.size() &&
+                     index < current.arguments.size(); ++index) {
+                    substitutions.emplace(
+                        structure->genericParameters[index].id,
+                        current.arguments[index]);
+                }
+                const auto aggregateLayout = layout.layoutOf(current);
+                for (std::size_t index = 0;
+                     index < structure->fields.size(); ++index) {
+                    const Type fieldType = substitutions.empty()
+                        ? structure->fields[index].type
+                        : zplus::semantic::substitute(
+                              structure->fields[index].type, substitutions);
+                    const std::size_t fieldOffset =
+                        base + aggregateLayout.fieldOffsets[index];
+                    const std::size_t fieldAlignment =
+                        aggregateLayout.fieldAlignments[index];
+                    if (fieldAlignment > 1 &&
+                        fieldOffset % fieldAlignment != 0) {
+                        unaligned = true;
+                        return;
+                    }
+                    self(self, fieldType, fieldOffset);
+                }
+                return;
+            }
+            const std::size_t size = layout.sizeOf(current);
+            if (size == 0) return;
+            const std::size_t alignment = layout.alignOf(current);
+            if (alignment > 1 && base % alignment != 0) {
+                unaligned = true;
+                return;
+            }
+            const SystemVEightbyteClass value =
+                current.kind == TypeKind::Number
+                    ? SystemVEightbyteClass::Sse
+                    : SystemVEightbyteClass::Integer;
+            mark(base, size, value);
+        };
+        visit(visit, type, 0);
+        if (unaligned) {
+            classification.memory = true;
+            classification.eightbytes.clear();
+            return classification;
+        }
+        for (auto& value : classification.eightbytes) {
+            if (value == SystemVEightbyteClass::NoClass) {
+                value = SystemVEightbyteClass::Integer;
+            }
+        }
+        return classification;
+    }
+
+    SystemVCallPlan systemVCallPlan(
+        const std::vector<Type>& parameterTypes,
+        bool hiddenReturnPointer
+    ) const {
+        SystemVCallPlan plan;
+        plan.hiddenReturnPointer = hiddenReturnPointer;
+        std::size_t integerIndex = hiddenReturnPointer ? 1 : 0;
+        std::size_t floatIndex = 0;
+        std::size_t stackCursor = 0;
+        const zplus::ir::MemoryLayoutCalculator layout(module_);
+        for (const Type& type : parameterTypes) {
+            SystemVPlannedArgument argument;
+            argument.aggregate = isNativeAggregateType(type);
+            if (argument.aggregate) {
+                const auto classification = classifySystemVAggregate(type);
+                std::size_t integerNeeded = 0;
+                std::size_t floatNeeded = 0;
+                if (!classification.memory) {
+                    for (const auto eightbyte : classification.eightbytes) {
+                        if (eightbyte == SystemVEightbyteClass::Sse) {
+                            ++floatNeeded;
+                        } else {
+                            ++integerNeeded;
+                        }
+                    }
+                }
+                if (classification.memory ||
+                    integerIndex + integerNeeded > 6 ||
+                    floatIndex + floatNeeded > 8) {
+                    argument.onStack = true;
+                    argument.stackSize = alignTo(classification.size, 8);
+                    const std::size_t stackAlignment = std::min<std::size_t>(
+                        16, std::max<std::size_t>(8, classification.alignment));
+                    stackCursor = alignTo(stackCursor, stackAlignment);
+                    argument.stackOffset = stackCursor;
+                    stackCursor += argument.stackSize;
+                } else {
+                    std::size_t offset = 0;
+                    for (const auto eightbyte : classification.eightbytes) {
+                        const std::size_t pieceSize = std::min<std::size_t>(
+                            8, classification.size - offset);
+                        SystemVAggregatePiece piece;
+                        piece.classification = eightbyte;
+                        piece.byteOffset = offset;
+                        piece.byteSize = pieceSize;
+                        piece.registerIndex = static_cast<std::uint8_t>(
+                            eightbyte == SystemVEightbyteClass::Sse
+                                ? floatIndex++
+                                : integerIndex++);
+                        argument.pieces.push_back(piece);
+                        offset += pieceSize;
+                    }
+                }
+            } else {
+                argument.floatingPoint =
+                    isType(type, TypeKind::Number);
+                if (argument.floatingPoint && floatIndex < 8) {
+                    argument.registerIndex =
+                        static_cast<std::uint8_t>(floatIndex++);
+                } else if (!argument.floatingPoint && integerIndex < 6) {
+                    argument.registerIndex =
+                        static_cast<std::uint8_t>(integerIndex++);
+                } else {
+                    argument.onStack = true;
+                    argument.stackSize = 8;
+                    argument.stackOffset = stackCursor;
+                    stackCursor += 8;
+                }
+            }
+            plan.arguments.push_back(std::move(argument));
+        }
+        plan.stackSize = alignTo(stackCursor, 16);
+        return plan;
+    }
+
+    bool windowsAggregateIndirect(const Type& type) const {
+        if (!isNativeAggregateType(type)) return false;
+        const zplus::ir::MemoryLayoutCalculator layout(module_);
+        const std::size_t size = layout.sizeOf(type);
+        const std::size_t alignment = layout.alignOf(type);
+        if (size > 8 || alignment > 8) return true;
+        const auto containsFixedArray = [&](const Type& current,
+                                            auto&& self) -> bool {
+            if (current.kind == TypeKind::Array &&
+                current.fixedArrayLength.has_value()) {
+                return true;
+            }
+            if (current.kind == TypeKind::Custom) {
+                const zplus::ir::StructType* structure =
+                    module_.findStructType(current.name);
+                if (!structure) return false;
+                if (structure->packed) return true;
+                zplus::semantic::TypeSubstitution substitutions;
+                for (std::size_t index = 0;
+                     index < structure->genericParameters.size() &&
+                     index < current.arguments.size(); ++index) {
+                    substitutions.emplace(
+                        structure->genericParameters[index].id,
+                        current.arguments[index]);
+                }
+                for (const auto& field : structure->fields) {
+                    const Type fieldType = substitutions.empty()
+                        ? field.type
+                        : zplus::semantic::substitute(field.type, substitutions);
+                    if (self(fieldType, self)) return true;
+                }
+            }
+            if (current.elementType &&
+                self(*current.elementType, self)) {
+                return true;
+            }
+            return false;
+        };
+        return containsFixedArray(type, containsFixedArray);
+    }
+
+    bool aggregateReturnUsesHiddenPointer(const Type& type) const {
+        if (!isNativeAggregateType(type)) return false;
+        if (windowsAbi_) {
+            return windowsAggregateIndirect(type);
+        }
+        return classifySystemVAggregate(type).memory;
     }
 
     bool callArgumentIsNumber(
@@ -1674,6 +2107,9 @@ private:
                 "__memcmp_mismatch_" + std::to_string(uniqueLabel_++);
             const std::string doneLabel =
                 "__memcmp_done_" + std::to_string(uniqueLabel_++);
+            // RDI and RSI are nonvolatile under the Microsoft x64 ABI.
+            emit8(0x57);
+            emit8(0x56);
             loadValue(instruction.operands[1], RDI);
             loadValue(instruction.operands[2], RSI);
             loadValue(instruction.operands[3], RCX);
@@ -1695,6 +2131,8 @@ private:
             binary(0x29, RAX, RDX);
             localLabels_[doneLabel] = code_.size();
             storeResult(instruction);
+            emit8(0x5E);
+            emit8(0x5F);
             return true;
         }
         if (callee == "__zp_memcpy" || callee == "__zp_memmove") {
@@ -1703,6 +2141,10 @@ private:
                 "__memory_forward_" + std::to_string(uniqueLabel_++);
             const std::string doneLabel =
                 "__memory_copy_done_" + std::to_string(uniqueLabel_++);
+            // The string instructions use RDI and RSI, which Windows callers
+            // expect this function to preserve.
+            emit8(0x57);
+            emit8(0x56);
             loadValue(instruction.operands[1], RDI);
             loadValue(instruction.operands[2], RSI);
             loadValue(instruction.operands[3], RCX);
@@ -1729,10 +2171,13 @@ private:
             localLabels_[doneLabel] = code_.size();
             movReg(RAX, R10);
             storeResult(instruction);
+            emit8(0x5E);
+            emit8(0x5F);
             return true;
         }
         if (callee == "__zp_memset") {
             requireOperands(instruction, 4);
+            emit8(0x57);
             loadValue(instruction.operands[1], RDI);
             loadValue(instruction.operands[2], RAX);
             loadValue(instruction.operands[3], RCX);
@@ -1741,6 +2186,7 @@ private:
             emit8(0xF3); emit8(0xAA);
             movReg(RAX, R10);
             storeResult(instruction);
+            emit8(0x5F);
             return true;
         }
         return false;
@@ -2051,6 +2497,56 @@ private:
         (void)memoryClobber;
     }
 
+    void emitNativeCallResult(
+        const Instruction& instruction,
+        const Function& target
+    ) {
+        if (isNativeAggregateType(target.returnType)) {
+            if (instruction.result.empty()) return;
+            const auto storage = aggregateStorage_.find(instruction.result);
+            if (storage == aggregateStorage_.end()) {
+                throw std::runtime_error(
+                    "native backend: aggregate call result has no local storage");
+            }
+            if (aggregateReturnUsesHiddenPointer(target.returnType)) return;
+            movLoad(R10, storage->second.addressSlot);
+            const std::size_t size = storage->second.size;
+            if (windowsAbi_) {
+                if (size == 1 || size == 2 || size == 4 || size == 8) {
+                    storeRawMemory(R10, 0, RAX, size);
+                } else {
+                    storeAggregateRegister(R10, 0, RAX, size);
+                }
+                return;
+            }
+            const auto classification =
+                classifySystemVAggregate(target.returnType);
+            std::uint8_t integerIndex = 0;
+            std::uint8_t floatIndex = 0;
+            std::uint8_t integerRegistersUsed[2]{RAX, RDX};
+            for (std::size_t index = 0;
+                 index < classification.eightbytes.size(); ++index) {
+                const std::size_t byteOffset = index * 8;
+                const std::size_t byteSize = std::min<std::size_t>(
+                    8, size - byteOffset);
+                if (classification.eightbytes[index] ==
+                    SystemVEightbyteClass::Sse) {
+                    gprMoveFromXmm(RAX, floatIndex++);
+                } else {
+                    movReg(RAX, integerRegistersUsed[integerIndex++]);
+                }
+                storeRawMemory(R10, static_cast<std::int32_t>(byteOffset),
+                               RAX, byteSize);
+            }
+            return;
+        }
+        if (isType(target.returnType, TypeKind::Number)) {
+            storeNumericCallResult(instruction);
+        } else {
+            storeResult(instruction);
+        }
+    }
+
     void emitCallInstruction(
         const Instruction& instruction,
         const std::string& functionName
@@ -2078,7 +2574,7 @@ private:
             }
             loadValue(instruction.operands[0], RAX);
             testRax();
-            movReg(R11, RAX);
+            movReg(R12, RAX);
             const std::string nullLabel =
                 "__null_function_pointer_" + std::to_string(uniqueLabel_++);
             const std::string doneLabel =
@@ -2096,12 +2592,8 @@ private:
                     targetType.parameters[index]);
             }
             emitNativeFunctionArguments(instruction, target);
-            emit8(0x41); emit8(0xFF); emit8(0xD3);
-            if (isType(target.returnType, TypeKind::Number)) {
-                storeNumericCallResult(instruction);
-            } else {
-                storeResult(instruction);
-            }
+            emit8(0x41); emit8(0xFF); emit8(0xD4);
+            emitNativeCallResult(instruction, target);
             emitJump(0xFF, doneLabel);
             localLabels_[nullLabel] = code_.size();
             if (freestanding_) {
@@ -2128,7 +2620,7 @@ private:
             }
             loadValue(instruction.operands[0], RAX);
             testRax();
-            movReg(R11, RAX);
+            movReg(R12, RAX);
             const std::string nullLabel =
                 "__null_function_pointer_" + std::to_string(uniqueLabel_++);
             const std::string doneLabel =
@@ -2149,12 +2641,8 @@ private:
             emitNativeFunctionArguments(instruction, target);
             emit8(0x41);
             emit8(0xFF);
-            emit8(0xD3);
-            if (isType(target.returnType, TypeKind::Number)) {
-                storeNumericCallResult(instruction);
-            } else {
-                storeResult(instruction);
-            }
+            emit8(0xD4);
+            emitNativeCallResult(instruction, target);
             emitJump(0xFF, doneLabel);
 
             localLabels_[nullLabel] = code_.size();
@@ -2364,6 +2852,13 @@ private:
                 loadValue(instruction.operands[2], secondArgument);
             } else {
                 loadValue(instruction.operands[1], firstArgument);
+            }
+            if (windowsAbi_ &&
+                (callee == "push" || callee == "insert")) {
+                movImm(
+                    callee == "insert" ? R9 : R8,
+                    managedReferenceKindForValue(
+                        instruction.operands.back()));
             }
             emitImportCall(
                 runtimeSymbol(arrayBuiltin->second, windowsAbi_),
@@ -2621,12 +3116,10 @@ private:
                 emitJump(0x84, callLabel);
                 localLabels_[callLabel] = code_.size();
                 emitNativeFunctionArguments(instruction, *candidate);
-                emitCall(candidate->name);
-                if (isType(candidate->returnType, TypeKind::Number)) {
-                    storeNumericCallResult(instruction);
-                } else {
-                    storeResult(instruction);
-                }
+                emitCall(!candidate->externalName.empty()
+                             ? candidate->externalName
+                             : candidate->name);
+                emitNativeCallResult(instruction, *candidate);
                 emitJump(0xFF, doneLabel);
             }
             movImm(RAX, 0);
@@ -2635,11 +3128,15 @@ private:
             return;
         }
         emitNativeFunctionArguments(instruction, *target);
-        emitCall(target->name);
-        if (isType(target->returnType, TypeKind::Number)) {
-            storeNumericCallResult(instruction);
+        if (target->external ||
+            !target->externalName.empty()) {
+            emitCall(target->externalName.empty()
+                         ? target->name
+                         : target->externalName);
+        } else {
+            emitCall(target->name);
         }
-        else storeResult(instruction);
+        emitNativeCallResult(instruction, *target);
     }
 
     void emitNativeFunctionArguments(
@@ -2651,56 +3148,124 @@ private:
             throw std::runtime_error("native backend: argument count mismatch for '" +
                                      target.name + "'");
         }
+        std::vector<Type> parameterTypes;
+        parameterTypes.reserve(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            parameterTypes.push_back(target.parameters[index].type);
+        }
+        const bool hiddenReturn =
+            aggregateReturnUsesHiddenPointer(target.returnType);
+        const bool aggregateReturn = isNativeAggregateType(target.returnType);
+        const Value returnStorage = aggregateReturn
+            ? Value{instruction.result, Value::Kind::Identifier}
+            : Value{};
+
         if (windowsAbi_) {
             if (count > 32) {
-                throw std::runtime_error("native backend: calls may have at most 32 arguments");
+                throw std::runtime_error(
+                    "native backend: calls may have at most 32 arguments");
             }
-            for (std::size_t i = 0; i < count; ++i) {
-                const Value& value = instruction.operands[i + 1];
-                if (isType(target.parameters[i].type, TypeKind::Number) && i < 4) {
-                    loadXmmValue(value, static_cast<std::uint8_t>(i));
-                } else {
-                    loadValue(value, RAX);
-                    if (i < 4) {
-                        movReg(argumentRegisters()[i], RAX);
+            std::size_t position = hiddenReturn ? 1 : 0;
+            if (hiddenReturn) {
+                if (instruction.result.empty() ||
+                    !aggregateStorage_.contains(instruction.result)) {
+                    throw std::runtime_error(
+                        "native backend: aggregate return has no caller storage");
+                }
+                loadValue(returnStorage, RCX);
+            }
+            const auto registers = argumentRegisters();
+            const zplus::ir::MemoryLayoutCalculator layout(module_);
+            for (std::size_t index = 0; index < count; ++index, ++position) {
+                const Value& value = instruction.operands[index + 1];
+                const Type& type = target.parameters[index].type;
+                const bool aggregate = isNativeAggregateType(type);
+                const std::size_t size = aggregate ? layout.sizeOf(type) : 8;
+                const bool indirect =
+                    aggregate && windowsAggregateIndirect(type);
+                if (position < 4) {
+                    if (!aggregate && isType(type, TypeKind::Number)) {
+                        loadXmmValue(value, static_cast<std::uint8_t>(position));
+                    } else if (aggregate && !indirect) {
+                        loadAggregateRegister(value, size, RAX);
+                        movReg(registers[position], RAX);
                     } else {
-                        movStoreRspDisp(
-                            32 + static_cast<std::int32_t>(
-                                (i - 4) * sizeof(std::uint64_t)),
-                            RAX
-                        );
+                        loadValue(value, RAX);
+                        movReg(registers[position], RAX);
+                    }
+                } else {
+                    const std::size_t displacement = 32 +
+                        (position - 4) * sizeof(std::uint64_t);
+                    if (displacement > static_cast<std::size_t>(
+                            std::numeric_limits<std::int32_t>::max())) {
+                        throw std::runtime_error(
+                            "native backend: Windows outgoing argument area is too large");
+                    }
+                    if (aggregate && !indirect) {
+                        loadAggregateRegister(value, size, RAX);
+                        storeAggregateRegister(
+                            RSP, static_cast<std::int32_t>(displacement),
+                            RAX, size);
+                    } else {
+                        loadValue(value, RAX);
+                        movStoreRspDisp(static_cast<std::int32_t>(displacement),
+                                        RAX);
                     }
                 }
             }
             return;
         }
 
-        const auto integerRegisters = argumentRegisters();
-        std::vector<bool> floatingPointArguments;
-        floatingPointArguments.reserve(count);
-        for (const Parameter& parameter : target.parameters) {
-            floatingPointArguments.push_back(
-                isType(parameter.type, TypeKind::Number));
+        const SystemVCallPlan plan =
+            systemVCallPlan(parameterTypes, hiddenReturn);
+        if (hiddenReturn) {
+            if (instruction.result.empty() ||
+                !aggregateStorage_.contains(instruction.result)) {
+                throw std::runtime_error(
+                    "native backend: aggregate return has no caller storage");
+            }
+            loadValue(returnStorage, RDI);
         }
-        const auto locations =
-            systemVArgumentLocations(floatingPointArguments);
-        for (std::size_t i = 0; i < count; ++i) {
-            const Value& value = instruction.operands[i + 1];
-            const auto& location = locations[i];
-            if (location.onStack) {
-                const std::size_t displacement = location.stackIndex * sizeof(std::uint64_t);
-                if (displacement > static_cast<std::size_t>(
-                        std::numeric_limits<std::int32_t>::max())) {
-                    throw std::runtime_error(
-                        "native backend: System V outgoing argument area is too large");
+        const auto integerRegisters = argumentRegisters();
+        for (std::size_t index = 0; index < count; ++index) {
+            const Value& value = instruction.operands[index + 1];
+            const SystemVPlannedArgument& location = plan.arguments[index];
+            if (location.aggregate) {
+                const std::size_t size =
+                    zplus::ir::MemoryLayoutCalculator(module_).sizeOf(
+                        target.parameters[index].type);
+                if (location.onStack) {
+                    loadValue(value, R10);
+                    for (std::size_t offset = 0; offset < size;) {
+                        const std::size_t width = aggregateChunkWidth(size - offset);
+                        loadRawMemory(RAX, R10,
+                                      static_cast<std::int32_t>(offset), width);
+                        storeRawMemory(RSP,
+                            static_cast<std::int32_t>(location.stackOffset + offset),
+                            RAX, width);
+                        offset += width;
+                    }
+                } else {
+                    for (const SystemVAggregatePiece& piece : location.pieces) {
+                        loadAggregateChunk(value, piece.byteOffset,
+                                           piece.byteSize, RAX);
+                        if (piece.classification ==
+                            SystemVEightbyteClass::Sse) {
+                            xmmMoveFromGpr(piece.registerIndex, RAX);
+                        } else {
+                            movReg(integerRegisters[piece.registerIndex], RAX);
+                        }
+                    }
                 }
+            } else if (location.onStack) {
                 if (location.floatingPoint) {
                     loadXmmValue(value, 15);
                     gprMoveFromXmm(RAX, 15);
                 } else {
                     loadValue(value, RAX);
                 }
-                movStoreRspDisp(static_cast<std::int32_t>(displacement), RAX);
+                movStoreRspDisp(static_cast<std::int32_t>(location.stackOffset),
+                                RAX);
             } else if (location.floatingPoint) {
                 loadXmmValue(value, location.registerIndex);
             } else {
@@ -2853,12 +3418,10 @@ private:
             }
 
             emitNativeFunctionArguments(callInstruction, *candidate);
-            emitCall(candidate->name);
-            if (isType(candidate->returnType, TypeKind::Number)) {
-                storeNumericCallResult(instruction);
-            } else {
-                storeResult(instruction);
-            }
+            emitCall(!candidate->externalName.empty()
+                         ? candidate->externalName
+                         : candidate->name);
+            emitNativeCallResult(instruction, *candidate);
             for (std::size_t index = 0; index < captureCount; ++index) {
                 movStoreZero(slot(
                     std::string(kClosureCaptureScratchPrefix) +
@@ -3351,6 +3914,13 @@ private:
         }
         if (op == Opcode::StructNew) {
             requireOperands(instruction, 1);
+            const zplus::ir::StructType* structure =
+                module_.findStructType(instruction.operands[0].name);
+            if (!structure) {
+                throw std::runtime_error(
+                    "native backend: unknown struct type '" +
+                    instruction.operands[0].name + "'");
+            }
             const std::size_t typeId =
                 module_.structTypeId(instruction.operands[0].name);
             if (typeId == 0) {
@@ -3359,6 +3929,11 @@ private:
                     instruction.operands[0].name + "'");
             }
             const std::size_t count = instruction.operands.size() - 1;
+            if (count != structure->fields.size()) {
+                throw std::runtime_error(
+                    "native backend: struct field count does not match its "
+                    "precise GC layout");
+            }
             const std::int32_t payloadOffset = windowsAbi_ ? 32 : 0;
             if (count > static_cast<std::size_t>(
                     (std::numeric_limits<std::int32_t>::max() - payloadOffset) /
@@ -3374,6 +3949,14 @@ private:
             movImm(windowsAbi_ ? RCX : RDI, typeId);
             leaRsp(windowsAbi_ ? RDX : RSI, payloadOffset);
             movImm(windowsAbi_ ? R8 : RDX, count);
+            if (windowsAbi_) {
+                const std::vector<Type> fieldTypes =
+                    instantiatedStructFieldTypes(
+                        *structure, instruction.resultType);
+                leaRip(
+                    R9,
+                    addString(managedReferenceMaskForTypes(fieldTypes)));
+            }
             emitImportCall(
                 runtimeSymbol(RuntimeAbiKind::ManagedStruct, windowsAbi_),
                 windowsAbi_ ? "zgraphics_runtime.dll" :
@@ -3419,10 +4002,17 @@ private:
             requireOperands(instruction, 3);
             const auto [structure, fieldIndex] =
                 structField(instruction.operands[0], instruction.operands[1]);
-            (void)structure;
             loadValue(instruction.operands[0], windowsAbi_ ? RCX : RDI);
             movImm(windowsAbi_ ? RDX : RSI, fieldIndex);
             loadValue(instruction.operands[2], windowsAbi_ ? R8 : RDX);
+            if (windowsAbi_) {
+                const std::vector<Type> fieldTypes =
+                    instantiatedStructFieldTypes(
+                        *structure, instruction.operands[0].type);
+                movImm(
+                    R9,
+                    managedReferenceKind(fieldTypes[fieldIndex]));
+            }
             emitImportCall(
                 runtimeSymbol(RuntimeAbiKind::ManagedStructSet, windowsAbi_),
                 windowsAbi_ ? "zgraphics_runtime.dll" :
@@ -3473,8 +4063,11 @@ private:
                     "native backend: address-of operand must be an identifier");
             }
             const std::string& name = instruction.operands[0].name;
-            if (const auto global = globalOffsets_.find(name);
-                global != globalOffsets_.end()) {
+            if (const auto aggregate = aggregateStorage_.find(name);
+                aggregate != aggregateStorage_.end()) {
+                movLoad(RAX, aggregate->second.addressSlot);
+            } else if (const auto global = globalOffsets_.find(name);
+                       global != globalOffsets_.end()) {
                 leaRip(RAX, global->second);
             } else {
                 allocateSlot(name);
@@ -3490,8 +4083,19 @@ private:
                 throw std::runtime_error(
                     "native backend: indirect store requires a typed pointer");
             }
-            const TypeKind valueType =
-                instruction.operands[0].type.elementType->kind;
+            const Type& pointeeType =
+                *instruction.operands[0].type.elementType;
+            const zplus::ir::StructType* pointeeStruct =
+                pointeeType.kind == TypeKind::Custom
+                    ? module_.findStructType(pointeeType.name)
+                    : nullptr;
+            if ((pointeeType.kind == TypeKind::Array &&
+                 pointeeType.fixedArrayLength.has_value()) ||
+                (pointeeStruct && pointeeStruct->nativeLayout)) {
+                throw std::runtime_error(
+                    "native backend: inline aggregate stores must be lowered as memory copies");
+            }
+            const TypeKind valueType = pointeeType.kind;
             loadValue(instruction.operands[0], R10);
             if (valueType == TypeKind::Number) {
                 loadXmmValue(instruction.operands[1], 0);
@@ -3506,7 +4110,7 @@ private:
             const unsigned width =
                 zplus::semantic::isIntegerType(valueType)
                     ? zplus::semantic::integerWidthBits(valueType)
-                    : 64;
+                    : valueType == TypeKind::Boolean ? 8 : 64;
             if (width == 8) {
                 rex(false, RAX, R10);
                 emit8(0x88);
@@ -3529,6 +4133,18 @@ private:
             if (op == Opcode::Load &&
                 instruction.operands[0].type.kind == TypeKind::Pointer &&
                 instruction.operands[0].type.elementType) {
+                const Type& pointeeType =
+                    *instruction.operands[0].type.elementType;
+                const zplus::ir::StructType* pointeeStruct =
+                    pointeeType.kind == TypeKind::Custom
+                        ? module_.findStructType(pointeeType.name)
+                        : nullptr;
+                if ((pointeeType.kind == TypeKind::Array &&
+                     pointeeType.fixedArrayLength.has_value()) ||
+                    (pointeeStruct && pointeeStruct->nativeLayout)) {
+                    throw std::runtime_error(
+                        "native backend: inline aggregate loads require address-based access");
+                }
                 loadValue(instruction.operands[0], RAX);
                 const TypeKind valueType =
                     instruction.operands[0].type.elementType->kind;
@@ -3582,6 +4198,28 @@ private:
         }
         if (op == Opcode::Store) {
             requireOperands(instruction, 2);
+            const std::string& targetName =
+                instruction.operands[0].name;
+            if (const auto aggregate = aggregateStorage_.find(targetName);
+                aggregate != aggregateStorage_.end()) {
+                Value destination{targetName, Value::Kind::Identifier};
+                destination.type = Type::pointer(aggregate->second.type);
+                Value size{std::to_string(aggregate->second.size),
+                           Value::Kind::Number};
+                size.type = Type::usize();
+                size.numericValue = static_cast<double>(aggregate->second.size);
+                size.hasNumericValue = true;
+                Instruction copy{
+                    Opcode::Call, {},
+                    {Value{"__zp_memmove", Value::Kind::Identifier},
+                     destination, instruction.operands[1], size}};
+                copy.location = instruction.location;
+                if (!emitFreestandingIntrinsic(copy, "__zp_memmove")) {
+                    throw std::runtime_error(
+                        "native backend: aggregate assignment requires memmove support");
+                }
+                return;
+            }
             if (isNumericName(instruction.operands[0].name) ||
                 isNumeric(instruction.operands[1])) {
                 loadXmmValue(instruction.operands[1], 0);
@@ -4108,11 +4746,16 @@ private:
                 throw std::runtime_error(
                     "native backend: unknown function reference '" + targetName + "'");
             }
+            const Function* target = module_.findFunction(targetName);
+            const std::string addressTarget =
+            target && !target->externalName.empty()
+                    ? target->externalName
+                    : targetName;
             X64Encoder encoder(code_);
             const std::size_t displacementOffset =
                 encoder.emitLeaRipRaxPlaceholder();
             addressFixups_.push_back(
-                {displacementOffset, targetName});
+                {displacementOffset, addressTarget});
             storeResult(instruction);
             return;
         }
@@ -4160,6 +4803,16 @@ private:
                    static_cast<std::int64_t>(functionIndex));
             movImm(windowsAbi_ ? R8 : RDX,
                    static_cast<std::int64_t>(captureCount));
+            if (windowsAbi_) {
+                std::vector<Type> captureTypes;
+                captureTypes.reserve(captureCount);
+                for (std::size_t index = 0; index < captureCount; ++index) {
+                    captureTypes.push_back(target->parameters[index].type);
+                }
+                leaRip(
+                    R9,
+                    addString(managedReferenceMaskForTypes(captureTypes)));
+            }
             emitImportCall(
                 runtimeSymbol(RuntimeAbiKind::ManagedClosure, windowsAbi_),
                 windowsAbi_ ? "zgraphics_runtime.dll" :
@@ -4195,6 +4848,12 @@ private:
             }
             leaRsp(windowsAbi_ ? RCX : RDI, payloadOffset);
             movImm(windowsAbi_ ? RDX : RSI, instruction.operands.size());
+            if (windowsAbi_) {
+                leaRip(
+                    R8,
+                    addString(
+                        managedReferenceMaskForValues(instruction.operands)));
+            }
             emitImportCall(
                 runtimeSymbol(RuntimeAbiKind::ManagedArray, windowsAbi_),
                 windowsAbi_ ? "zgraphics_runtime.dll" :
@@ -4230,6 +4889,12 @@ private:
             loadValue(instruction.operands[0], windowsAbi_ ? RCX : RDI);
             loadValue(instruction.operands[1], windowsAbi_ ? RDX : RSI);
             loadValue(instruction.operands[2], windowsAbi_ ? R8 : RDX);
+            if (windowsAbi_) {
+                movImm(
+                    R9,
+                    managedReferenceKindForValue(
+                        instruction.operands[2]));
+            }
             emitImportCall(
                 runtimeSymbol(RuntimeAbiKind::ManagedArraySet, windowsAbi_),
                 windowsAbi_ ? "zgraphics_runtime.dll" :
@@ -4283,6 +4948,83 @@ private:
         }
         if (op == Opcode::Ret) {
             const Function* currentFunction = module_.findFunction(functionName);
+            if (currentFunction &&
+                isNativeAggregateType(currentFunction->returnType)) {
+                if (instruction.operands.empty()) {
+                    throw std::runtime_error(
+                        "native backend: aggregate return is missing its value");
+                }
+                const std::size_t size =
+                    zplus::ir::MemoryLayoutCalculator(module_).sizeOf(
+                        currentFunction->returnType);
+                const bool hiddenReturn = aggregateReturnUsesHiddenPointer(
+                    currentFunction->returnType);
+                if (hiddenReturn) {
+                    const Value destination{
+                        kAggregateSretPointerSlot, Value::Kind::Identifier};
+                    copyAggregateMemory(destination,
+                                        instruction.operands.front(), size);
+                } else {
+                    const Value destination{
+                        kAggregateReturnScratchSlot, Value::Kind::Identifier};
+                    copyAggregateMemory(destination,
+                                        instruction.operands.front(), size);
+                }
+                if (hiddenReturn) {
+                    if (usesManagedMemory_ && !currentFunction->isInterrupt) {
+                        emitManagedFrameExit();
+                    }
+                    movLoad(RAX, slot(kAggregateSretPointerSlot));
+                } else {
+                    const Value source{
+                        kAggregateReturnScratchSlot, Value::Kind::Identifier};
+                    if (windowsAbi_) {
+                        if (size == 1 || size == 2 || size == 4 ||
+                            size == 8) {
+                            loadValue(source, R10);
+                            movReg(R12, R10);
+                        } else {
+                            loadAggregateRegister(source, size, RAX);
+                            movReg(R12, RAX);
+                        }
+                        if (usesManagedMemory_ && !currentFunction->isInterrupt) {
+                            emitManagedFrameExit();
+                        }
+                        if (size == 1 || size == 2 || size == 4 ||
+                            size == 8) {
+                            loadRawMemory(RAX, R12, 0, size);
+                        } else {
+                            movReg(RAX, R12);
+                        }
+                    } else {
+                        if (usesManagedMemory_ &&
+                            !currentFunction->isInterrupt) {
+                            emitManagedFrameExit();
+                        }
+                        const auto classification = classifySystemVAggregate(
+                            currentFunction->returnType);
+                        std::uint8_t integerIndex = 0;
+                        std::uint8_t floatIndex = 0;
+                        const std::uint8_t integerRegisters[2]{RAX, RDX};
+                        for (std::size_t index = 0;
+                             index < classification.eightbytes.size(); ++index) {
+                            const std::size_t byteOffset = index * 8;
+                            const std::size_t byteSize = std::min<std::size_t>(
+                                8, size - byteOffset);
+                            loadAggregateChunk(source, byteOffset, byteSize, RAX);
+                            if (classification.eightbytes[index] ==
+                                SystemVEightbyteClass::Sse) {
+                                xmmMoveFromGpr(floatIndex++, RAX);
+                            } else {
+                                movReg(integerRegisters[integerIndex++], RAX);
+                            }
+                        }
+                    }
+                }
+                emit8(0xC9);
+                emit8(0xC3);
+                return;
+            }
             const bool numericReturn =
                 currentFunction &&
                 isType(currentFunction->returnType, TypeKind::Number);
@@ -4340,7 +5082,10 @@ private:
         return function + "::" + block;
     }
 
-    void prepareFunction(const Function& function) {
+    void prepareFunction(
+        const Function& function,
+        zplus::ir::FunctionLiveness* preparedLiveness = nullptr
+    ) {
         slots_.clear();
         xmmRegisters_.clear();
         stringSlots_.clear();
@@ -4355,6 +5100,13 @@ private:
         scopeDepths_.clear();
         errorBindings_.clear();
         dynamicValues_.clear();
+        aggregateStorage_.clear();
+        managedRootSlots_.clear();
+        rootAliasTargets_.clear();
+        rootAliasSources_.clear();
+        rootMaskLength_ = 0;
+        rootMaskDisplacement_ = 0;
+        currentRootMask_.clear();
         stackSize_ = 0;
         if (windowsAbi_) {
             bool functionHasIndirectCall = false;
@@ -4379,7 +5131,11 @@ private:
         }
         std::size_t outgoingStackSize = windowsAbi_ ? 48 : 0;
         for (const auto& parameter : function.parameters) {
-            allocateSlot(parameter.name);
+            if (isNativeAggregateType(parameter.type)) {
+                allocateNativeAggregateSlot(parameter.name, parameter.type);
+            } else {
+                allocateSlot(parameter.name);
+            }
             valueTypes_[parameter.name] =
                 zplus::semantic::typeName(parameter.type);
             if (parameter.type.kind == TypeKind::Unknown) {
@@ -4389,6 +5145,14 @@ private:
                 isType(parameter.type, TypeKind::Character)) {
                 stringSlots_.insert(parameter.name);
             }
+        }
+        const bool functionHasHiddenAggregateReturn =
+            aggregateReturnUsesHiddenPointer(function.returnType);
+        if (functionHasHiddenAggregateReturn) {
+            allocateSlot(kAggregateSretPointerSlot);
+        } else if (isNativeAggregateType(function.returnType)) {
+            allocateNativeAggregateSlot(
+                kAggregateReturnScratchSlot, function.returnType);
         }
         for (const auto& [name, type] : globalTypes_) {
             valueTypes_.try_emplace(name, type);
@@ -4431,8 +5195,19 @@ private:
                             instruction.operands[0].name,
                             zplus::semantic::typeName(instruction.operands[0].type));
                     }
-                    if (!globalOffsets_.contains(instruction.operands[0].name)) {
-                        allocateSlot(instruction.operands[0].name);
+                    const bool topLevelNativeAggregate =
+                        function.name == zplus::ir::kTopLevelEntryName &&
+                        isNativeAggregateType(instruction.operands[0].type);
+                    if (topLevelNativeAggregate ||
+                        !globalOffsets_.contains(instruction.operands[0].name)) {
+                        if (isNativeAggregateType(
+                                instruction.operands[0].type)) {
+                            allocateNativeAggregateSlot(
+                                instruction.operands[0].name,
+                                instruction.operands[0].type);
+                        } else {
+                            allocateSlot(instruction.operands[0].name);
+                        }
                     }
                 }
                 if (!instruction.result.empty()) {
@@ -4442,6 +5217,12 @@ private:
                         valueTypes_.insert_or_assign(
                             instruction.result,
                             zplus::semantic::typeName(instruction.resultType));
+                    }
+                    if ((instruction.opcode() == Opcode::Call ||
+                         instruction.opcode() == Opcode::CallIndirect) &&
+                        isNativeAggregateType(instruction.resultType)) {
+                        allocateNativeAggregateSlot(
+                            instruction.result, instruction.resultType);
                     }
                 }
                 if (instruction.opcode() == Opcode::StructNew) {
@@ -4463,30 +5244,73 @@ private:
                 }
                 if (windowsAbi_ &&
                     (instruction.opcode() == Opcode::Call ||
+                     instruction.opcode() == Opcode::CallIndirect ||
                      instruction.opcode() == Opcode::DeferPush) &&
-                    instruction.operands.size() > 5) {
+                    instruction.operands.size() > 1) {
                     const std::size_t argumentCount = instruction.operands.size() - 1;
                     if (argumentCount > 32) {
                         throw std::runtime_error("native backend: calls may have at most 32 arguments");
                     }
-                    outgoingStackSize = std::max(
-                        outgoingStackSize,
-                        32 + (argumentCount - 4) * sizeof(std::uint64_t));
+                    const Function* target = module_.findFunction(
+                        instruction.operands.front().name);
+                    Type returnType = Type::unknown();
+                    if (target) {
+                        returnType = target->returnType;
+                    } else if (instruction.opcode() == Opcode::CallIndirect &&
+                               instruction.operands.front().type.kind ==
+                                   TypeKind::Function &&
+                               instruction.operands.front().type.returnType) {
+                        returnType = *instruction.operands.front().type.returnType;
+                    }
+                    const std::size_t positions = argumentCount +
+                        (aggregateReturnUsesHiddenPointer(returnType) ? 1 : 0);
+                    if (positions > 4) {
+                        outgoingStackSize = std::max(
+                            outgoingStackSize,
+                            32 + (positions - 4) * sizeof(std::uint64_t));
+                    }
                 }
                 if (!windowsAbi_ &&
                     (instruction.opcode() == Opcode::Call ||
+                     instruction.opcode() == Opcode::CallIndirect ||
                      instruction.opcode() == Opcode::DeferPush)) {
                     const std::size_t argumentCount =
                         instruction.operands.empty()
                             ? 0
                             : instruction.operands.size() - 1;
-                    const bool runtimeCall = !instruction.operands.empty() &&
-                        !module_.findFunction(instruction.operands[0].name);
-                    std::size_t stackArgumentCount = 0;
-                    if (runtimeCall) {
+                    const Function* target = instruction.operands.empty()
+                        ? nullptr
+                        : module_.findFunction(instruction.operands[0].name);
+                    std::vector<Type> parameterTypes;
+                    Type returnType = Type::unknown();
+                    if (target) {
+                        returnType = target->returnType;
+                        for (const Parameter& parameter : target->parameters) {
+                            parameterTypes.push_back(parameter.type);
+                        }
+                    } else if (!instruction.operands.empty() &&
+                               instruction.operands[0].type.kind ==
+                                   TypeKind::Function) {
+                        parameterTypes = instruction.operands[0].type.parameters;
+                        if (instruction.operands[0].type.returnType) {
+                            returnType =
+                                *instruction.operands[0].type.returnType;
+                        }
+                    }
+                    if (parameterTypes.size() == argumentCount) {
+                        const SystemVCallPlan plan = systemVCallPlan(
+                            parameterTypes,
+                            aggregateReturnUsesHiddenPointer(returnType));
+                        outgoingStackSize = std::max(
+                            outgoingStackSize, plan.stackSize);
+                    } else {
+                        const bool runtimeCall = !instruction.operands.empty() &&
+                            !module_.findFunction(instruction.operands[0].name);
+                        std::size_t stackArgumentCount = 0;
+                        if (runtimeCall) {
                         stackArgumentCount = argumentCount > 6
                             ? argumentCount - 6 : 0;
-                    } else {
+                        } else {
                         std::vector<bool> floatingPointArguments;
                         floatingPointArguments.reserve(argumentCount);
                         for (std::size_t argumentIndex = 0;
@@ -4503,17 +5327,18 @@ private:
                                 [](const auto& location) {
                                     return location.onStack;
                                 }));
+                        }
+                        if (stackArgumentCount >
+                            (static_cast<std::size_t>(
+                                 std::numeric_limits<std::int32_t>::max()) - 15) /
+                                sizeof(std::uint64_t)) {
+                            throw std::runtime_error(
+                                "native backend: System V outgoing argument area is too large");
+                        }
+                        outgoingStackSize = std::max(
+                            outgoingStackSize,
+                            alignTo(stackArgumentCount * sizeof(std::uint64_t), 16));
                     }
-                    if (stackArgumentCount >
-                        (static_cast<std::size_t>(
-                             std::numeric_limits<std::int32_t>::max()) - 15) /
-                            sizeof(std::uint64_t)) {
-                        throw std::runtime_error(
-                            "native backend: System V outgoing argument area is too large");
-                    }
-                    outgoingStackSize = std::max(
-                        outgoingStackSize,
-                        alignTo(stackArgumentCount * sizeof(std::uint64_t), 16));
                 }
                 if (instruction.opcode() == Opcode::Array) {
                     const std::size_t payloadOffset = windowsAbi_ ? 32 : 0;
@@ -4720,11 +5545,14 @@ private:
                 stringSlots_.insert(name);
             }
         }
-        const zplus::ir::FunctionLiveness liveness =
+        zplus::ir::FunctionLiveness liveness =
             zplus::ir::analyzeLiveness(function);
         allocateTemporaryRegisters(function, liveness);
         allocateNamedNumericRegisters(function, liveness);
         allocateTemporaryStackSlots(function, liveness);
+        if (preparedLiveness) {
+            *preparedLiveness = std::move(liveness);
+        }
         for (const BasicBlock& block : function.blocks) {
             for (const Instruction& instruction : block.instructions) {
                 if (!instruction.result.empty() &&
@@ -4834,6 +5662,71 @@ private:
                 deferredSites_.push_back(std::move(site));
             }
         }
+        buildManagedRootAliases(function);
+        finalizeNativeAggregateStorage();
+        for (const auto& [name, aggregate] : aggregateStorage_) {
+            if (aggregateHasManagedFields(aggregate.type)) {
+                throw std::runtime_error(
+                    "native backend: precise GC roots for managed fields "
+                    "inside native-layout aggregate '" + name +
+                    "' are unsupported");
+            }
+        }
+        rootMaskLength_ = windowsAbi_ ? slots_.size() : 0;
+        if (windowsAbi_) {
+            const std::size_t slotBytes =
+                slots_.size() * sizeof(std::uint64_t);
+            for (const auto& [name, displacement] : slots_) {
+                const bool alwaysRoot = isAlwaysManagedRootSlot(name);
+                const std::uint8_t deferredRootKind =
+                    deferredManagedRootKind(name);
+                const auto type = valueTypes_.find(name);
+                const std::uint8_t rootKind = alwaysRoot
+                    ? 1
+                    : deferredRootKind != 0
+                        ? deferredRootKind
+                        : type == valueTypes_.end() ||
+                                  type->second.empty() ||
+                                  type->second == "unknown"
+                            ? 0
+                            : managedRootKindName(type->second);
+                if (rootKind == 0 &&
+                    !isManagedRootSlot(name)) {
+                    continue;
+                }
+                const std::int64_t indexBytes =
+                    static_cast<std::int64_t>(slotBytes) + displacement;
+                if (indexBytes < 0 ||
+                    indexBytes % sizeof(std::uint64_t) != 0) {
+                    throw std::runtime_error(
+                        "native backend: invalid managed root slot layout");
+                }
+                const std::size_t maskIndex = static_cast<std::size_t>(
+                    indexBytes / sizeof(std::uint64_t));
+                if (maskIndex >= rootMaskLength_) {
+                    throw std::runtime_error(
+                        "native backend: managed root slot is out of range");
+                }
+                managedRootSlots_.push_back({
+                    name, displacement, maskIndex, rootKind, alwaysRoot,
+                    deferredRootKind != 0});
+            }
+        }
+        const std::size_t rootMaskStorage = windowsAbi_
+            ? alignTo(rootMaskLength_, sizeof(std::uint64_t))
+            : 0;
+        if (rootMaskStorage > static_cast<std::size_t>(
+                std::numeric_limits<std::int32_t>::max()) ||
+            static_cast<std::size_t>(stackSize_) >
+                static_cast<std::size_t>(
+                    std::numeric_limits<std::int32_t>::max()) -
+                    rootMaskStorage) {
+            throw std::runtime_error(
+                "native backend: managed root map is too large");
+        }
+        stackSize_ += static_cast<std::int32_t>(rootMaskStorage);
+        rootMaskDisplacement_ = -stackSize_;
+        currentRootMask_.assign(rootMaskLength_, 0);
         const std::size_t frameSize =
             static_cast<std::size_t>(stackSize_) + outgoingStackSize;
         if (frameSize > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max() - 15)) {
@@ -4848,10 +5741,69 @@ private:
             [](const Function& function) {
                 return function.name.starts_with("__zp_lambda_");
             });
+        const auto hasUnresolvedType = [](const auto& self, const Type& type) {
+            if (type.kind == TypeKind::Unknown ||
+                type.kind == TypeKind::TypeParameter) {
+                return true;
+            }
+            if ((type.kind == TypeKind::Pointer ||
+                 type.kind == TypeKind::Optional ||
+                 (type.kind == TypeKind::Array &&
+                  type.fixedArrayLength.has_value())) &&
+                type.elementType) {
+                return self(self, *type.elementType);
+            }
+            return false;
+        };
+        const auto typeNeedsRoots = [this, &hasUnresolvedType](
+            const Type& type
+        ) {
+            if (hasUnresolvedType(hasUnresolvedType, type)) return false;
+            if (type.kind == TypeKind::Optional && type.elementType) {
+                return managedReferenceKind(*type.elementType) != 0 ||
+                    aggregateHasManagedFields(*type.elementType);
+            }
+            return managedReferenceKind(type) != 0 ||
+                aggregateHasManagedFields(type);
+        };
         for (std::size_t pass = 0; pass <= module_.functions.size(); ++pass) {
             const auto previousGlobalTypes = globalTypes_;
             for (const auto& function : module_.functions) {
                 prepareFunction(function);
+                if (windowsAbi_ &&
+                    (typeNeedsRoots(function.returnType) ||
+                    std::any_of(
+                        function.parameters.begin(),
+                        function.parameters.end(),
+                        [&typeNeedsRoots](const Parameter& parameter) {
+                            return typeNeedsRoots(parameter.type);
+                        }))) {
+                    usesManagedMemory_ = true;
+                }
+                if (windowsAbi_) {
+                    for (const BasicBlock& block : function.blocks) {
+                        for (const Instruction& instruction : block.instructions) {
+                            bool needsRoots = instruction.hasResult() &&
+                                typeNeedsRoots(instruction.resultType);
+                            for (std::size_t index = 0;
+                                 !needsRoots &&
+                                 index < instruction.operands.size();
+                                 ++index) {
+                                if (instruction.opcode() == Opcode::Call &&
+                                    index == 0 &&
+                                    !instruction.operands[index].name
+                                         .starts_with("__zplus_binding$")) {
+                                    continue;
+                                }
+                                needsRoots = typeNeedsRoots(
+                                    instruction.operands[index].type);
+                            }
+                            if (needsRoots) {
+                                usesManagedMemory_ = true;
+                            }
+                        }
+                    }
+                }
             }
             if (previousGlobalTypes == globalTypes_) break;
         }
@@ -4954,35 +5906,511 @@ private:
         }
     }
 
-    void emitManagedFrameEnter() {
-        const std::size_t slotBytes = slots_.size() * sizeof(std::uint64_t);
-        if (slotBytes > static_cast<std::size_t>(
-                std::numeric_limits<std::int32_t>::max())) {
-            throw std::runtime_error("native backend: managed root frame is too large");
+    void buildManagedRootAliases(const Function& function) {
+        std::size_t maximumPasses = 1;
+        for (const BasicBlock& block : function.blocks) {
+            maximumPasses += block.instructions.size();
         }
-        const std::string rootMask = managedFrameRootMask();
-        const std::size_t maskOffset = addString(rootMask);
-        if (windowsAbi_) {
-            leaRbp(RCX, -static_cast<std::int32_t>(slotBytes));
-            leaRip(RDX, maskOffset);
-            movImm(R8, slots_.size());
-            emitImportCall("zpg_pushRootsMasked", "zgraphics_runtime.dll");
-        } else {
-            leaRbp(RDI, -static_cast<std::int32_t>(slotBytes));
-            leaRip(RSI, maskOffset);
-            movImm(RDX, slots_.size());
-            emitImportCall("zpi_push_roots_masked", "libzplus_input_runtime.so");
+        for (std::size_t pass = 0;
+             pass < maximumPasses;
+             ++pass) {
+            bool changed = false;
+            const auto addAliases = [this, &changed](
+                const std::string& destination,
+                const std::string& source
+            ) {
+                if (destination.empty() || source.empty()) return;
+                const auto found = rootAliasTargets_.find(source);
+                if (found == rootAliasTargets_.end()) return;
+                const auto sourceTargets = found->second;
+                auto& targets = rootAliasTargets_[destination];
+                for (const std::string& target : sourceTargets) {
+                    changed |= targets.insert(target).second;
+                }
+            };
+            for (const BasicBlock& block : function.blocks) {
+                for (const Instruction& instruction : block.instructions) {
+                    if (instruction.opcode() == Opcode::AddressOf &&
+                        !instruction.result.empty() &&
+                        !instruction.operands.empty() &&
+                        instruction.operands.front().kind ==
+                            Value::Kind::Identifier) {
+                        const std::string& target =
+                            instruction.operands.front().name;
+                        changed |= rootAliasTargets_[instruction.result]
+                            .insert(target).second;
+                        addAliases(instruction.result, target);
+                    } else if (instruction.opcode() == Opcode::Move &&
+                               !instruction.result.empty() &&
+                               !instruction.operands.empty()) {
+                        addAliases(
+                            instruction.result,
+                            instruction.operands.front().name);
+                    } else if (instruction.opcode() == Opcode::PointerCast &&
+                               !instruction.result.empty() &&
+                               !instruction.operands.empty()) {
+                        addAliases(
+                            instruction.result,
+                            instruction.operands.front().name);
+                    } else if ((instruction.opcode() == Opcode::Add ||
+                                instruction.opcode() == Opcode::Sub) &&
+                               !instruction.result.empty()) {
+                        for (const Value& operand : instruction.operands) {
+                            if (operand.type.kind == TypeKind::Pointer) {
+                                addAliases(
+                                    instruction.result, operand.name);
+                            }
+                        }
+                    } else if (instruction.opcode() == Opcode::Load &&
+                               !instruction.result.empty() &&
+                               !instruction.operands.empty()) {
+                        const auto pointerTargets = rootAliasTargets_.find(
+                            instruction.operands.front().name);
+                        if (pointerTargets != rootAliasTargets_.end()) {
+                            const auto targets = pointerTargets->second;
+                            for (const std::string& target :
+                                 targets) {
+                                addAliases(instruction.result, target);
+                            }
+                        }
+                    } else if (instruction.opcode() == Opcode::Store &&
+                               instruction.operands.size() == 2) {
+                        addAliases(
+                            instruction.operands.front().name,
+                            instruction.operands.back().name);
+                    } else if (instruction.opcode() ==
+                                   Opcode::StoreIndirect &&
+                               instruction.operands.size() == 2) {
+                        const auto destinations = rootAliasTargets_.find(
+                            instruction.operands.front().name);
+                        if (destinations != rootAliasTargets_.end()) {
+                            const auto targetSlots = destinations->second;
+                            for (const std::string& destination :
+                                 targetSlots) {
+                                addAliases(
+                                    destination,
+                                    instruction.operands.back().name);
+                            }
+                        }
+                    } else if (instruction.opcode() == Opcode::StructNew ||
+                               instruction.opcode() == Opcode::Array ||
+                               instruction.opcode() == Opcode::ClosureCreate) {
+                        const std::size_t firstValue =
+                            instruction.opcode() == Opcode::StructNew ? 1 : 0;
+                        for (std::size_t index = firstValue;
+                             index < instruction.operands.size();
+                             ++index) {
+                            if (instruction.operands[index].type.kind ==
+                                TypeKind::Pointer) {
+                                addAliases(
+                                    instruction.result,
+                                    instruction.operands[index].name);
+                            }
+                        }
+                    } else if (instruction.opcode() == Opcode::MemberStore &&
+                               instruction.operands.size() == 3 &&
+                               instruction.operands[2].type.kind ==
+                                   TypeKind::Pointer) {
+                        addAliases(
+                            instruction.operands[0].name,
+                            instruction.operands[2].name);
+                    } else if (instruction.opcode() == Opcode::IndexStore &&
+                               instruction.operands.size() == 3 &&
+                               instruction.operands[2].type.kind ==
+                                   TypeKind::Pointer) {
+                        addAliases(
+                            instruction.operands[0].name,
+                            instruction.operands[2].name);
+                    } else if ((instruction.opcode() == Opcode::Member ||
+                                instruction.opcode() == Opcode::Index) &&
+                               !instruction.result.empty() &&
+                               instruction.resultType.kind ==
+                                   TypeKind::Pointer &&
+                               !instruction.operands.empty()) {
+                        addAliases(
+                            instruction.result,
+                            instruction.operands[0].name);
+                    }
+                }
+            }
+            if (!changed) break;
+        }
+        for (const auto& [pointer, targets] : rootAliasTargets_) {
+            for (const std::string& target : targets) {
+                rootAliasSources_[target].push_back(pointer);
+            }
         }
     }
 
     bool isManagedTypeName(const std::string& type) const {
-        return type.empty() || type == "unknown" || type == "string" ||
-            type == "char" || type == "character" || type == "function" ||
-            type.ends_with("[]") ||
-            module_.findStructType(type) != nullptr;
+        if (type == "string" || type == "Error" || type == "function" ||
+            type.starts_with("fn(") || type.ends_with("[]") ||
+            (type.size() >= 2 && type.front() == '(' &&
+             type.back() == ')') || type.starts_with("class:")) {
+            return true;
+        }
+        if (const auto* structure = module_.findStructType(type)) {
+            return !structure->nativeLayout;
+        }
+        const std::size_t genericStart = type.find('<');
+        const std::string base = type.substr(0, genericStart);
+        if (const auto* structure = module_.findStructType(base)) {
+            return !structure->nativeLayout;
+        }
+        return std::find(
+            module_.types.begin(), module_.types.end(),
+            "class:" + base) != module_.types.end();
+    }
+
+    bool aggregateHasManagedFields(const Type& type) const {
+        std::unordered_set<std::string> visiting;
+        return aggregateHasManagedFields(type, visiting);
+    }
+
+    bool aggregateHasManagedFields(
+        const Type& type,
+        std::unordered_set<std::string>& visiting
+    ) const {
+        if (type.kind == TypeKind::Array) {
+            return type.fixedArrayLength && type.elementType &&
+                aggregateHasManagedFields(*type.elementType, visiting);
+        }
+        if (type.kind != TypeKind::Custom) return false;
+        const zplus::ir::StructType* structure =
+            module_.findStructType(zplus::semantic::typeName(type));
+        if (!structure) structure = module_.findStructType(type.name);
+        if (!structure || !structure->nativeLayout) return false;
+        const std::string typeId = zplus::semantic::typeName(type);
+        if (!visiting.insert(typeId).second) return false;
+        const bool containsManagedFields = std::any_of(
+            structure->fields.begin(), structure->fields.end(),
+            [this, &visiting](const zplus::ir::StructField& field) {
+                if (field.type.kind == TypeKind::Pointer &&
+                    field.type.elementType &&
+                    field.type.elementType->kind == TypeKind::Custom) {
+                    const zplus::ir::StructType* pointee =
+                        module_.findStructType(zplus::semantic::typeName(
+                            *field.type.elementType));
+                    if (!pointee) {
+                        pointee = module_.findStructType(
+                            field.type.elementType->name);
+                    }
+                    if (pointee && pointee->nativeLayout) {
+                        return aggregateHasManagedFields(
+                            *field.type.elementType, visiting);
+                    }
+                }
+                return managedReferenceKind(field.type) != 0 ||
+                    aggregateHasManagedFields(field.type, visiting);
+            });
+        visiting.erase(typeId);
+        return containsManagedFields;
+    }
+
+    std::uint8_t managedReferenceKind(const Type& type) const {
+        if (type.kind == TypeKind::Pointer) {
+            if (!type.elementType) return 0;
+            const std::uint8_t pointeeKind =
+                managedReferenceKind(*type.elementType);
+            if (pointeeKind == std::numeric_limits<std::uint8_t>::max()) {
+                throw std::runtime_error(
+                    "native backend: managed pointer indirection is too deep "
+                    "for precise GC");
+            }
+            return pointeeKind == 0
+                ? 0
+                : static_cast<std::uint8_t>(pointeeKind + 1);
+        }
+        if (type.kind == TypeKind::Optional) {
+            if (type.elementType &&
+                managedReferenceKind(*type.elementType) != 0) {
+                throw std::runtime_error(
+                    "native backend: optional managed references are not "
+                    "supported by precise GC");
+            }
+            return 0;
+        }
+        return isManagedReferenceType(type) ? 1 : 0;
+    }
+
+    std::uint8_t managedRootKindName(std::string type) const {
+        if (type.empty() || type == "unknown") {
+            throw std::runtime_error(
+                "native backend: precise GC cannot classify a value with "
+                "unknown type");
+        }
+        if (type.ends_with('?')) {
+            return 0;
+        }
+        std::size_t indirections = 0;
+        while (type.ends_with('*')) {
+            type.pop_back();
+            ++indirections;
+        }
+        if (indirections != 0) {
+            if (isOptionalManagedRootName(type)) {
+                throw std::runtime_error(
+                    "native backend: pointers to optional managed references "
+                    "are unsupported by precise GC");
+            }
+            if (type.ends_with(']') && !type.ends_with("[]")) {
+                const std::size_t bracket = type.rfind('[');
+                if (bracket != std::string::npos &&
+                    isManagedTypeName(type.substr(0, bracket))) {
+                    throw std::runtime_error(
+                        "native backend: pointers to fixed aggregates "
+                        "containing managed references are unsupported by "
+                        "precise GC");
+                }
+            }
+            if (!isManagedTypeName(type)) {
+                const std::size_t genericStart = type.find('<');
+                const std::string base = type.substr(0, genericStart);
+                const zplus::ir::StructType* structure =
+                    module_.findStructType(type);
+                if (!structure) structure = module_.findStructType(base);
+                if (structure && structure->nativeLayout &&
+                    aggregateHasManagedFields(Type::custom(base))) {
+                    throw std::runtime_error(
+                        "native backend: pointers to native-layout "
+                        "aggregates containing managed references are "
+                        "unsupported by precise GC");
+                }
+                return 0;
+            }
+            if (indirections >=
+                std::numeric_limits<std::uint8_t>::max()) {
+                throw std::runtime_error(
+                    "native backend: managed pointer indirection is too deep "
+                    "for precise GC");
+            }
+            return static_cast<std::uint8_t>(indirections + 1);
+        }
+        if (type.ends_with(']') && !type.ends_with("[]")) {
+            const std::size_t bracket = type.rfind('[');
+            if (bracket != std::string::npos &&
+                isManagedTypeName(type.substr(0, bracket))) {
+                throw std::runtime_error(
+                    "native backend: fixed-size aggregates containing "
+                    "managed references are not supported by precise GC");
+            }
+            return 0;
+        }
+        const std::size_t genericStart = type.find('<');
+        const std::string base = type.substr(0, genericStart);
+        const zplus::ir::StructType* structure =
+            module_.findStructType(type);
+        if (!structure) structure = module_.findStructType(base);
+        if (structure && structure->nativeLayout &&
+            aggregateHasManagedFields(Type::custom(base))) {
+            throw std::runtime_error(
+                "native backend: native-layout aggregates containing "
+                "managed references are not supported by precise GC");
+        }
+        return isManagedTypeName(type) ? 1 : 0;
+    }
+
+    bool isOptionalManagedRootName(const std::string& type) const {
+        return type.ends_with('?') &&
+            managedRootKindName(type.substr(0, type.size() - 1)) != 0;
+    }
+
+    bool isManagedReferenceType(const Type& type) const {
+        switch (type.kind) {
+            case TypeKind::String:
+            case TypeKind::Function:
+            case TypeKind::Tuple:
+                return true;
+            case TypeKind::Array:
+                if (!type.fixedArrayLength) return true;
+                if (type.elementType &&
+                    (managedReferenceKind(*type.elementType) != 0 ||
+                     aggregateHasManagedFields(*type.elementType))) {
+                    throw std::runtime_error(
+                        "native backend: fixed-size aggregates containing "
+                        "managed references are not supported by precise GC");
+                }
+                return false;
+            case TypeKind::Custom: {
+                const std::string name =
+                    zplus::semantic::typeName(type);
+                if (name == "Error" || type.name == "Error") {
+                    return true;
+                }
+                if (isEnumTypeName(name) || isEnumTypeName(type.name)) {
+                    return false;
+                }
+                const zplus::ir::StructType* structure =
+                    module_.findStructType(name);
+                if (!structure) structure = module_.findStructType(type.name);
+                if (structure) {
+                    if (!structure->nativeLayout) return true;
+                    if (aggregateHasManagedFields(type)) {
+                        throw std::runtime_error(
+                            "native backend: native-layout aggregates "
+                            "containing managed references are not supported "
+                            "by precise GC");
+                    }
+                    return false;
+                }
+                const std::string classType = "class:" + type.name;
+                if (std::find(
+                        module_.types.begin(), module_.types.end(),
+                        classType) != module_.types.end()) {
+                    return true;
+                }
+                throw std::runtime_error(
+                    "native backend: cannot classify managed references for "
+                    "unknown type '" +
+                    zplus::semantic::typeName(type) + "'");
+            }
+            case TypeKind::Optional:
+                if (type.elementType &&
+                    (managedReferenceKind(*type.elementType) != 0 ||
+                     aggregateHasManagedFields(*type.elementType))) {
+                    throw std::runtime_error(
+                        "native backend: optional managed references are not "
+                        "supported by precise GC");
+                }
+                return false;
+            case TypeKind::Unknown:
+            case TypeKind::TypeParameter:
+                throw std::runtime_error(
+                    "native backend: precise GC requires a concrete value type");
+            case TypeKind::Pointer:
+            case TypeKind::Null:
+            case TypeKind::Number:
+            case TypeKind::Int:
+            case TypeKind::Boolean:
+            case TypeKind::Character:
+            case TypeKind::Void:
+            case TypeKind::I8:
+            case TypeKind::I16:
+            case TypeKind::I32:
+            case TypeKind::I64:
+            case TypeKind::U8:
+            case TypeKind::U16:
+            case TypeKind::U32:
+            case TypeKind::U64:
+            case TypeKind::ISize:
+            case TypeKind::USize:
+                return false;
+        }
+        return false;
+    }
+
+    std::uint8_t managedReferenceKindForValue(const Value& value) const {
+        if (value.type.kind != TypeKind::Unknown) {
+            return managedReferenceKind(value.type);
+        }
+        return managedRootKindName(
+            inferredType(value));
+    }
+
+    std::string managedReferenceMaskForValues(
+        const std::vector<Value>& values
+    ) const {
+        std::string mask;
+        mask.reserve(values.size());
+        for (const Value& value : values) {
+            mask.push_back(
+                static_cast<char>(managedReferenceKindForValue(value)));
+        }
+        return mask;
+    }
+
+    std::string managedReferenceMaskForTypes(
+        const std::vector<Type>& types
+    ) const {
+        std::string mask;
+        mask.reserve(types.size());
+        for (const Type& type : types) {
+            mask.push_back(
+                static_cast<char>(managedReferenceKind(type)));
+        }
+        return mask;
+    }
+
+    std::vector<Type> instantiatedStructFieldTypes(
+        const zplus::ir::StructType& structure,
+        const Type& instanceType
+    ) const {
+        zplus::semantic::TypeSubstitution substitutions;
+        for (std::size_t index = 0;
+             index < structure.genericParameters.size() &&
+             index < instanceType.arguments.size();
+             ++index) {
+            substitutions.emplace(
+                structure.genericParameters[index].id,
+                instanceType.arguments[index]);
+        }
+        std::vector<Type> fieldTypes;
+        fieldTypes.reserve(structure.fields.size());
+        for (const auto& field : structure.fields) {
+            fieldTypes.push_back(
+                substitutions.empty()
+                    ? field.type
+                    : zplus::semantic::substitute(
+                          field.type, substitutions));
+        }
+        return fieldTypes;
+    }
+
+    bool isAlwaysManagedRootSlot(const std::string& name) const {
+        return name == kCleanupOriginalSlot ||
+            name == kCleanupFirstSlot ||
+            name.starts_with("__zp_caught_exception_") ||
+            errorBindings_.contains(name);
     }
 
     bool isManagedRootSlot(const std::string& name) const {
+        if (aggregateStorage_.contains(name)) return false;
+        if (isAlwaysManagedRootSlot(name)) return true;
+        const auto found = valueTypes_.find(name);
+        return found != valueTypes_.end() &&
+            isManagedTypeName(found->second);
+    }
+
+    std::uint8_t deferredManagedRootKind(const std::string& name) const {
+        if (!name.starts_with("__zp_defer_arg_")) return 0;
+        const auto argumentType = valueTypes_.find(name);
+        if (argumentType == valueTypes_.end() ||
+            argumentType->second.empty() ||
+            argumentType->second == "unknown") {
+            throw std::runtime_error(
+                "native backend: precise GC cannot classify deferred "
+                "argument '" + name + "'");
+        }
+        if (isOptionalManagedRootName(argumentType->second)) {
+            throw std::runtime_error(
+                "native backend: deferred optional managed references are "
+                "not supported by precise GC");
+        }
+        return managedRootKindName(argumentType->second);
+    }
+
+    bool isManagedGlobalRootSlot(const std::string& name) const {
+        if (name == kPendingExceptionGlobal) return true;
+        const auto found = globalTypes_.find(name);
+        return found != globalTypes_.end() &&
+            managedRootKindName(found->second) != 0;
+    }
+
+    bool isLegacyManagedTypeName(const std::string& type) const {
+        if (type.ends_with('?')) {
+            return isLegacyManagedTypeName(
+                type.substr(0, type.size() - 1));
+        }
+        return type.empty() || type == "unknown" || type == "string" ||
+            type == "char" || type == "character" || type == "function" ||
+            type.ends_with("[]") ||
+            (type.size() >= 2 && type.front() == '(' &&
+             type.back() == ')') ||
+            module_.findStructType(type) != nullptr;
+    }
+
+    bool isLegacyManagedRootSlot(const std::string& name) const {
+        if (aggregateStorage_.contains(name)) return false;
         if (stringSlots_.contains(name) || name == kCleanupOriginalSlot ||
             name == kCleanupFirstSlot || name == kPendingExceptionGlobal ||
             name.starts_with("__zp_defer_arg_") ||
@@ -4991,27 +6419,20 @@ private:
         }
         if (const auto found = valueTypes_.find(name);
             found != valueTypes_.end()) {
-            return isManagedTypeName(found->second);
+            return isLegacyManagedTypeName(found->second);
         }
         if (const auto found = globalTypes_.find(name);
             found != globalTypes_.end()) {
-            return isManagedTypeName(found->second);
+            return isLegacyManagedTypeName(found->second);
         }
         return false;
     }
 
-    bool isManagedGlobalRootSlot(const std::string& name) const {
-        if (name == kPendingExceptionGlobal) return true;
-        const auto found = globalTypes_.find(name);
-        return found == globalTypes_.end() ||
-            isManagedTypeName(found->second);
-    }
-
-    std::string managedFrameRootMask() const {
+    std::string legacyManagedFrameRootMask() const {
         std::string mask(slots_.size(), '\0');
         const std::size_t slotBytes = slots_.size() * sizeof(std::uint64_t);
         for (const auto& [name, displacement] : slots_) {
-            if (!isManagedRootSlot(name)) continue;
+            if (!isLegacyManagedRootSlot(name)) continue;
             const std::int64_t indexBytes =
                 static_cast<std::int64_t>(slotBytes) + displacement;
             if (indexBytes < 0 || indexBytes % sizeof(std::uint64_t) != 0) {
@@ -5029,9 +6450,138 @@ private:
         return mask;
     }
 
+    void emitManagedFrameEnter() {
+        const std::size_t slotBytes = slots_.size() * sizeof(std::uint64_t);
+        if (slotBytes > static_cast<std::size_t>(
+                std::numeric_limits<std::int32_t>::max())) {
+            throw std::runtime_error("native backend: managed root frame is too large");
+        }
+        if (windowsAbi_) {
+            leaRbp(RCX, -static_cast<std::int32_t>(slotBytes));
+            leaRbp(RDX, rootMaskDisplacement_);
+            movImm(R8, slots_.size());
+            emitImportCall("zpg_pushRootsMasked", "zgraphics_runtime.dll");
+        } else {
+            const std::size_t maskOffset =
+                addString(legacyManagedFrameRootMask());
+            leaRbp(RDI, -static_cast<std::int32_t>(slotBytes));
+            leaRip(RSI, maskOffset);
+            movImm(RDX, slots_.size());
+            emitImportCall("zpi_push_roots_masked", "libzplus_input_runtime.so");
+        }
+    }
+
+    void emitManagedFrameMap(
+        const zplus::ir::LiveValueSet& liveValues
+    ) {
+        const auto isLive = [this, &liveValues](
+            const std::string& name
+        ) {
+            if (liveValues.contains(name)) return true;
+            const auto sources = rootAliasSources_.find(name);
+            if (sources == rootAliasSources_.end()) return false;
+            return std::any_of(
+                sources->second.begin(), sources->second.end(),
+                [&liveValues](const std::string& pointer) {
+                    return liveValues.contains(pointer);
+                });
+        };
+        const auto validateLiveValue = [this](
+            const std::string& name
+        ) {
+            if (!slots_.contains(name)) return;
+            if (aggregateStorage_.contains(name)) {
+                const auto& aggregate = aggregateStorage_.at(name);
+                if (aggregateHasManagedFields(aggregate.type)) {
+                    throw std::runtime_error(
+                        "native backend: precise GC roots for managed fields "
+                        "inside native-layout aggregate '" + name +
+                        "' are unsupported");
+                }
+                return;
+            }
+            const auto type = valueTypes_.find(name);
+            if (type == valueTypes_.end() || type->second.empty() ||
+                type->second == "unknown") {
+                if (name != kFunctionIndexSlot &&
+                    !name.starts_with(kClosureCaptureScratchPrefix)) {
+                    throw std::runtime_error(
+                        "native backend: cannot build a precise GC map for "
+                        "live value '" + name + "' with unknown type");
+                }
+            } else if (isOptionalManagedRootName(type->second)) {
+                throw std::runtime_error(
+                    "native backend: precise GC roots for optional managed "
+                    "value '" + name + "' are unsupported");
+            }
+        };
+        for (const std::string& name : liveValues) {
+            validateLiveValue(name);
+        }
+        for (const std::string& pointer : liveValues) {
+            const auto targets = rootAliasTargets_.find(pointer);
+            if (targets == rootAliasTargets_.end()) continue;
+            for (const std::string& target : targets->second) {
+                validateLiveValue(target);
+            }
+        }
+        for (const ManagedRootSlot& rootSlot : managedRootSlots_) {
+            const std::uint8_t root = rootSlot.alwaysRoot
+                ? 1
+                : rootSlot.deferredRoot
+                    ? rootSlot.rootKind
+                    : isLive(rootSlot.name) ? rootSlot.rootKind : 0;
+            if (root == currentRootMask_[rootSlot.maskIndex]) continue;
+            const std::int64_t displacement =
+                static_cast<std::int64_t>(rootMaskDisplacement_) +
+                static_cast<std::int64_t>(rootSlot.maskIndex);
+            if (displacement < std::numeric_limits<std::int32_t>::min() ||
+                displacement > std::numeric_limits<std::int32_t>::max()) {
+                throw std::runtime_error(
+                    "native backend: managed root map offset is out of range");
+            }
+            movByteImmediate(
+                static_cast<std::int32_t>(displacement), root);
+            currentRootMask_[rootSlot.maskIndex] = root;
+        }
+    }
+
     std::string managedGlobalRootMask() const {
         std::string mask(globalOffsets_.size(), '\0');
         for (const auto& [name, offset] : globalOffsets_) {
+            if (!windowsAbi_) {
+                const auto type = globalTypes_.find(name);
+                const bool root = name == kPendingExceptionGlobal ||
+                    type == globalTypes_.end() ||
+                    isLegacyManagedTypeName(type->second);
+                if (!root) continue;
+                if (offset % sizeof(std::uint64_t) != 0) {
+                    throw std::runtime_error(
+                        "native backend: invalid managed global slot layout");
+                }
+                const std::size_t index =
+                    offset / sizeof(std::uint64_t);
+                if (index >= mask.size()) {
+                    throw std::runtime_error(
+                        "native backend: managed global slot is out of range");
+                }
+                mask[index] = '\1';
+                continue;
+            }
+            if (name != kPendingExceptionGlobal) {
+                const auto type = globalTypes_.find(name);
+                if (type == globalTypes_.end() || type->second.empty() ||
+                    type->second == "unknown") {
+                    throw std::runtime_error(
+                        "native backend: cannot build a precise GC map for "
+                        "global '" + name + "' with unknown type");
+                }
+                if (isOptionalManagedRootName(type->second)) {
+                    throw std::runtime_error(
+                        "native backend: optional managed global roots are "
+                        "not supported by precise GC");
+                }
+            }
             if (!isManagedGlobalRootSlot(name)) continue;
             if (offset % sizeof(std::uint64_t) != 0) {
                 throw std::runtime_error(
@@ -5042,7 +6592,11 @@ private:
                 throw std::runtime_error(
                     "native backend: managed global slot is out of range");
             }
-            mask[index] = '\1';
+            const auto type = globalTypes_.find(name);
+            mask[index] = static_cast<char>(
+                type == globalTypes_.end()
+                    ? 1
+                    : managedRootKindName(type->second));
         }
         return mask;
     }
@@ -5052,13 +6606,40 @@ private:
         const zplus::ir::LiveValueSet& definitions,
         const zplus::ir::LiveValueSet& liveAfter
     ) {
-        for (const auto& [name, displacement] : slots_) {
-            if (name.starts_with("__zp_") || liveAfter.contains(name) ||
+        const auto isLiveAfter = [this, &liveAfter](
+            const std::string& name
+        ) {
+            if (liveAfter.contains(name)) return true;
+            if (!windowsAbi_) return false;
+            const auto sources = rootAliasSources_.find(name);
+            return sources != rootAliasSources_.end() &&
+                std::any_of(
+                    sources->second.begin(), sources->second.end(),
+                    [&liveAfter](const std::string& pointer) {
+                        return liveAfter.contains(pointer);
+                    });
+        };
+        const auto clearDeadSlot = [&](
+            const std::string& name, std::int32_t displacement,
+            bool managedRoot
+        ) {
+            if (name.starts_with("__zp_") || isLiveAfter(name) ||
                 (!liveBefore.contains(name) && !definitions.contains(name)) ||
-                !isManagedRootSlot(name)) {
-                continue;
+                !managedRoot) {
+                return;
             }
             movStoreZero(displacement);
+        };
+        if (windowsAbi_) {
+            for (const ManagedRootSlot& rootSlot : managedRootSlots_) {
+                clearDeadSlot(
+                    rootSlot.name, rootSlot.displacement, true);
+            }
+        } else {
+            for (const auto& [name, displacement] : slots_) {
+                clearDeadSlot(
+                    name, displacement, isLegacyManagedRootSlot(name));
+            }
         }
     }
 
@@ -5092,6 +6673,14 @@ private:
             return true;
         }
         return false;
+    }
+
+    bool mayTriggerManagedSafepoint(
+        const Instruction& instruction
+    ) const {
+        return instruction.opcode() == Opcode::Ret ||
+            instruction.opcode() == Opcode::ClosureCreate ||
+            mayClobberXmmTemporaries(instruction);
     }
 
     bool isRegisterCandidate(const Instruction& instruction) const {
@@ -5466,6 +7055,50 @@ private:
         slots_.emplace(name, -stackSize_);
     }
 
+    bool isNativeAggregateType(const Type& type) const {
+        if (type.kind != TypeKind::Custom) return false;
+        const zplus::ir::StructType* structure =
+            module_.findStructType(type.name);
+        return structure && structure->nativeLayout;
+    }
+
+    void allocateNativeAggregateSlot(const std::string& name,
+                                     const Type& type) {
+        if (name.empty() || aggregateStorage_.contains(name)) return;
+        if (!isNativeAggregateType(type)) return;
+        const zplus::ir::MemoryLayoutCalculator layout(module_);
+        const std::size_t size = layout.sizeOf(type);
+        const std::size_t alignment = layout.alignOf(type);
+        if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+            throw std::runtime_error(
+                "native backend: aggregate stack alignment is invalid");
+        }
+        allocateSlot(name);
+        aggregateStorage_.emplace(
+            name, AggregateStackStorage{type, slots_.at(name), 0,
+                                        size, alignment});
+    }
+
+    void finalizeNativeAggregateStorage() {
+        std::size_t storageCursor = static_cast<std::size_t>(stackSize_);
+        const std::size_t maximumFrameSize = static_cast<std::size_t>(
+            std::numeric_limits<std::int32_t>::max());
+        for (auto& [_, storage] : aggregateStorage_) {
+            const std::size_t storageSize =
+                std::max<std::size_t>(storage.size, 1);
+            const std::size_t padding = storage.alignment - 1;
+            if (storageSize > maximumFrameSize ||
+                padding > maximumFrameSize - storageSize ||
+                storageCursor > maximumFrameSize - storageSize - padding) {
+                throw std::runtime_error(
+                    "native backend: aggregate stack storage is too large");
+            }
+            storageCursor += storageSize + padding;
+            storage.bufferBase = -static_cast<std::int32_t>(storageCursor);
+        }
+        stackSize_ = static_cast<std::int32_t>(storageCursor);
+    }
+
     void generateFunction(const Function& function) {
         if (function.name.empty() || function.blocks.empty()) {
             throw std::runtime_error("native backend: function has no name or entry block");
@@ -5527,6 +7160,7 @@ private:
                 }
                 if (type.kind == TypeKind::String ||
                     type.kind == TypeKind::Array ||
+                    type.kind == TypeKind::Tuple ||
                     type.kind == TypeKind::Function) {
                     return true;
                 }
@@ -5582,13 +7216,12 @@ private:
             throw std::runtime_error(
                 "native backend: returning closures from functions is unsupported");
         }
-        prepareFunction(function);
+        zplus::ir::FunctionLiveness rootLiveness;
+        prepareFunction(function, &rootLiveness);
         if (function.isInterrupt) {
             allocateSlot(kInterruptSavedStackSlot);
             allocateSlot(kInterruptFxSaveSlot);
         }
-        const zplus::ir::FunctionLiveness rootLiveness =
-            zplus::ir::analyzeLiveness(function);
         const std::size_t functionBegin = code_.size();
         functionOffsets_[function.name] = functionBegin;
         if (function.isInterrupt) {
@@ -5617,6 +7250,27 @@ private:
             for (const auto& [_, displacement] : slots_) {
                 movStoreZero(displacement);
             }
+            for (std::size_t index = 0;
+                 windowsAbi_ && index < rootMaskLength_;
+                 ++index) {
+                const std::int64_t displacement =
+                    static_cast<std::int64_t>(rootMaskDisplacement_) +
+                    static_cast<std::int64_t>(index);
+                movByteImmediate(
+                    static_cast<std::int32_t>(displacement), 0);
+            }
+        }
+        for (const auto& [_, storage] : aggregateStorage_) {
+            leaRbp(RAX, storage.bufferBase);
+            if (storage.alignment > 1) {
+                const std::uint64_t alignmentMask =
+                    static_cast<std::uint64_t>(storage.alignment - 1);
+                movImm(R10, alignmentMask);
+                binary(0x01, RAX, R10);
+                movImm(R10, ~alignmentMask);
+                binary(0x21, RAX, R10);
+            }
+            movStore(storage.addressSlot, RAX);
         }
         if (function.isInterrupt) {
             movStore(slot(kInterruptSavedStackSlot), R11);
@@ -5626,60 +7280,148 @@ private:
         for (const DeferredSite& site : deferredSites_) {
             movStoreZero(slot(site.flagSlot));
         }
-        std::vector<SystemVArgumentLocation> systemVLocations;
-        if (!windowsAbi_) {
-            std::vector<bool> floatingPointParameters;
-            floatingPointParameters.reserve(function.parameters.size());
-            for (const Parameter& candidate : function.parameters) {
-                floatingPointParameters.push_back(
-                    isType(candidate.type, TypeKind::Number));
-            }
-            systemVLocations =
-                systemVArgumentLocations(floatingPointParameters);
-        }
         if (function.isInterrupt && function.parameters.size() == 1) {
             movLoad(R10, slot(kInterruptSavedStackSlot));
             emit8(0x49); emit8(0x8B); modrm(2, RAX, R10); emit32(120);
             movStore(slot(function.parameters.front().name), RAX);
         } else if (!function.isInterrupt) {
+        const bool hiddenReturn =
+            aggregateReturnUsesHiddenPointer(function.returnType);
+        if (hiddenReturn) {
+            movStore(slot(kAggregateSretPointerSlot),
+                     windowsAbi_ ? RCX : RDI);
+        }
+        std::vector<Type> parameterTypes;
+        parameterTypes.reserve(function.parameters.size());
+        for (const Parameter& parameter : function.parameters) {
+            parameterTypes.push_back(parameter.type);
+        }
+        const SystemVCallPlan systemVPlan = windowsAbi_
+            ? SystemVCallPlan{}
+            : systemVCallPlan(parameterTypes, hiddenReturn);
         for (std::size_t i = 0; i < function.parameters.size(); ++i) {
             const Parameter& parameter = function.parameters[i];
-            if (windowsAbi_ && i < 4) {
-                if (isType(parameter.type, TypeKind::Number)) {
-                    xmmStore(slot(parameter.name), static_cast<std::uint8_t>(i));
-                } else {
-                    movStore(slot(parameter.name), argumentRegisters()[i]);
-                }
-            } else if (windowsAbi_) {
-                const std::size_t displacement = 48 +
-                    (i - 4) * sizeof(std::uint64_t);
-                if (displacement > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
-                    throw std::runtime_error("native backend: function parameter area is too large");
-                }
-                movLoad(RAX, static_cast<std::int32_t>(displacement));
-                movStore(slot(function.parameters[i].name), RAX);
-            } else {
-                const auto& location = systemVLocations[i];
-                if (location.onStack) {
-                    const std::size_t displacement = 16 +
-                        location.stackIndex * sizeof(std::uint64_t);
-                    if (displacement > static_cast<std::size_t>(
-                            std::numeric_limits<std::int32_t>::max())) {
-                        throw std::runtime_error(
-                            "native backend: System V parameter area is too large");
-                    }
-                    movLoad(RAX, static_cast<std::int32_t>(displacement));
-                    if (location.floatingPoint) {
-                        xmmMoveFromGpr(15, RAX);
-                        xmmStore(slot(parameter.name), 15);
+            if (isNativeAggregateType(parameter.type)) {
+                const std::size_t size =
+                    zplus::ir::MemoryLayoutCalculator(module_).sizeOf(
+                        parameter.type);
+                const Value destination{parameter.name, Value::Kind::Identifier};
+                loadValue(destination, R11);
+                if (windowsAbi_) {
+                    const std::size_t position = i + (hiddenReturn ? 1 : 0);
+                    const bool indirect =
+                        windowsAggregateIndirect(parameter.type);
+                    std::uint8_t sourceRegister = RAX;
+                    if (position < 4) {
+                        sourceRegister = argumentRegisters()[position];
                     } else {
+                        const std::size_t displacement = 48 +
+                            (position - 4) * sizeof(std::uint64_t);
+                        if (displacement > static_cast<std::size_t>(
+                                std::numeric_limits<std::int32_t>::max())) {
+                            throw std::runtime_error(
+                                "native backend: function parameter area is too large");
+                        }
+                        movLoad(RAX, static_cast<std::int32_t>(displacement));
+                    }
+                    if (!indirect) {
+                        storeAggregateRegister(
+                            R11, 0, sourceRegister, size);
+                    } else {
+                        movReg(R10, sourceRegister);
+                        for (std::size_t offset = 0; offset < size;) {
+                            const std::size_t width =
+                                aggregateChunkWidth(size - offset);
+                            loadRawMemory(RAX, R10,
+                                static_cast<std::int32_t>(offset), width);
+                            storeRawMemory(R11,
+                                static_cast<std::int32_t>(offset), RAX, width);
+                            offset += width;
+                        }
+                    }
+                } else {
+                    const SystemVPlannedArgument& location =
+                        systemVPlan.arguments[i];
+                    if (location.onStack) {
+                        const std::size_t displacement = 16 +
+                            location.stackOffset;
+                        if (displacement > static_cast<std::size_t>(
+                                std::numeric_limits<std::int32_t>::max())) {
+                            throw std::runtime_error(
+                                "native backend: System V parameter area is too large");
+                        }
+                        leaRbp(R10, static_cast<std::int32_t>(displacement));
+                        for (std::size_t offset = 0; offset < size;) {
+                            const std::size_t width =
+                                aggregateChunkWidth(size - offset);
+                            loadRawMemory(RAX, R10,
+                                static_cast<std::int32_t>(offset), width);
+                            storeRawMemory(R11,
+                                static_cast<std::int32_t>(offset), RAX, width);
+                            offset += width;
+                        }
+                    } else {
+                        for (const SystemVAggregatePiece& piece :
+                             location.pieces) {
+                            if (piece.classification ==
+                                SystemVEightbyteClass::Sse) {
+                                gprMoveFromXmm(RAX, piece.registerIndex);
+                            } else {
+                                movReg(RAX,
+                                    argumentRegisters()[piece.registerIndex]);
+                            }
+                            storeRawMemory(R11,
+                                static_cast<std::int32_t>(piece.byteOffset),
+                                RAX, piece.byteSize);
+                        }
+                    }
+                }
+            } else {
+                if (windowsAbi_) {
+                    const std::size_t position = i + (hiddenReturn ? 1 : 0);
+                    if (position < 4) {
+                        if (isType(parameter.type, TypeKind::Number)) {
+                            xmmStore(slot(parameter.name),
+                                     static_cast<std::uint8_t>(position));
+                        } else {
+                            movStore(slot(parameter.name),
+                                     argumentRegisters()[position]);
+                        }
+                    } else {
+                        const std::size_t displacement = 48 +
+                            (position - 4) * sizeof(std::uint64_t);
+                        if (displacement > static_cast<std::size_t>(
+                                std::numeric_limits<std::int32_t>::max())) {
+                            throw std::runtime_error(
+                                "native backend: function parameter area is too large");
+                        }
+                        movLoad(RAX, static_cast<std::int32_t>(displacement));
                         movStore(slot(parameter.name), RAX);
                     }
-                } else if (location.floatingPoint) {
-                    xmmStore(slot(parameter.name), location.registerIndex);
                 } else {
-                    movStore(slot(parameter.name),
-                             argumentRegisters()[location.registerIndex]);
+                    const SystemVPlannedArgument& location =
+                        systemVPlan.arguments[i];
+                    if (location.onStack) {
+                        const std::size_t displacement = 16 +
+                            location.stackOffset;
+                        if (displacement > static_cast<std::size_t>(
+                                std::numeric_limits<std::int32_t>::max())) {
+                            throw std::runtime_error(
+                                "native backend: System V parameter area is too large");
+                        }
+                        movLoad(RAX, static_cast<std::int32_t>(displacement));
+                        if (location.floatingPoint) {
+                            xmmMoveFromGpr(15, RAX);
+                            xmmStore(slot(parameter.name), 15);
+                        } else {
+                            movStore(slot(parameter.name), RAX);
+                        }
+                    } else if (location.floatingPoint) {
+                        xmmStore(slot(parameter.name), location.registerIndex);
+                    } else {
+                        movStore(slot(parameter.name),
+                                 argumentRegisters()[location.registerIndex]);
+                    }
                 }
             }
             if (zplus::semantic::isIntegerType(parameter.type.kind)) {
@@ -5705,6 +7447,14 @@ private:
             for (std::size_t instructionIndex = 0;
                  instructionIndex < block.instructions.size();
                  ++instructionIndex) {
+                if (windowsAbi_ && usesManagedMemory_ &&
+                    !function.isInterrupt &&
+                    mayTriggerManagedSafepoint(
+                        block.instructions[instructionIndex])) {
+                    emitManagedFrameMap(
+                        rootLiveness.blocks[blockIndex]
+                            .instructions[instructionIndex].liveBefore);
+                }
                 emitInstruction(block.instructions[instructionIndex], function.name);
                 if (usesManagedMemory_ && !function.isInterrupt) {
                     const auto& instructionLiveness =
@@ -6079,9 +7829,16 @@ private:
     MachineCode data_;
     NativeImage image_;
     std::unordered_map<std::string, std::int32_t> slots_;
+    std::unordered_map<std::string, AggregateStackStorage> aggregateStorage_;
     std::unordered_map<std::string, std::uint8_t> xmmRegisters_;
     std::unordered_set<std::string> stringSlots_;
     std::unordered_set<std::string> dynamicValues_;
+    std::vector<ManagedRootSlot> managedRootSlots_;
+    std::unordered_map<std::string, std::unordered_set<std::string>>
+        rootAliasTargets_;
+    std::unordered_map<std::string, std::vector<std::string>>
+        rootAliasSources_;
+    std::vector<std::uint8_t> currentRootMask_;
     std::unordered_map<std::string, std::string> valueTypes_;
     std::unordered_map<std::string, std::string> globalTypes_;
     std::unordered_map<std::string, std::size_t> temporaryUseCounts_;
@@ -6101,6 +7858,8 @@ private:
     std::vector<NativeImage::RelativeFixup> dataFixups_;
     std::vector<NativeImage::ImportFixup> importFixups_;
     std::int32_t stackSize_ = 0;
+    std::int32_t rootMaskDisplacement_ = 0;
+    std::size_t rootMaskLength_ = 0;
     std::size_t entryOffset_ = 0;
     std::size_t uniqueLabel_ = 0;
     bool usesZGraphicsRuntime_ = false;

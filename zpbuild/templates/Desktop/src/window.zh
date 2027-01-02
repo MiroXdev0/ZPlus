@@ -1,7 +1,6 @@
 use zp.graphics
 use "ui/layout.zh" as layout
-start {
-
+ 
 pub fn create(title: string): number {
     let window = graphics.createWindow(title, 720, 440)
     graphics.background(window, "#111827")
@@ -11,5 +10,4 @@ pub fn create(title: string): number {
 
 pub fn drawFrame(window: number, clicks: number) {
     layout.draw(window, clicks)
-} end fn
-} stop
+}

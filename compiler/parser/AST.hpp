@@ -104,6 +104,7 @@ struct CallExpression;
 struct MemberExpression;
 struct IndexExpression;
 struct ArrayExpression;
+struct TupleExpression;
 
 
 using NodePtr = std::unique_ptr<Node>;
@@ -171,7 +172,8 @@ enum class NodeKind {
     CallExpression,
     MemberExpression,
     IndexExpression,
-    ArrayExpression
+    ArrayExpression,
+    TupleExpression
 };
 
 
@@ -212,6 +214,7 @@ struct Type final : Node {
         Custom,
 
         Array,
+        Tuple,
         Pointer,
         Function,
         Optional
@@ -281,7 +284,7 @@ struct Type final : Node {
 
 struct GenericParameter {
     std::string name;
-    std::string constraint;
+    std::vector<std::string> constraints;
     mutable std::string bindingName;
     Location location;
 };
@@ -689,6 +692,13 @@ struct ArrayExpression final : Expression {
     }
 };
 
+struct TupleExpression final : Expression {
+    explicit TupleExpression(Location sourceLocation = {})
+        : Expression(sourceLocation, NodeKind::TupleExpression) {}
+
+    std::vector<Expr> elements;
+};
+
 
 struct ExpressionStatement final : Statement {
 
@@ -1018,6 +1028,7 @@ struct FunctionDeclaration final : Statement {
     bool isInterrupt = false;
     bool isExtern = false;
     std::string callingConvention = "target";
+    std::string externalName;
     std::optional<std::uint16_t> interruptVector;
 
     std::string moduleName;
@@ -1086,6 +1097,8 @@ struct StructDeclaration final : Statement {
     bool packed = false;
     bool nativeLayout = false;
     std::size_t explicitAlignment = 0;
+    bool isExtern = false;
+    std::string externalName;
 
     bool isPublic = false;
 
@@ -1399,6 +1412,8 @@ inline const char* nodeKindName(
 
         case NodeKind::ArrayExpression:
             return "ArrayExpression";
+        case NodeKind::TupleExpression:
+            return "TupleExpression";
     }
 
     return "Unknown";

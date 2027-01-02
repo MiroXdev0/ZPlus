@@ -1,0 +1,12 @@
+start {
+    struct Box native {
+        value: u32
+    } end struct
+
+    let box: Box = Box(7)
+    unsafe {
+        let pointer: Box* = &box
+        let out: Box* = pointer + 1
+        say(out->value)
+    }
+} stop

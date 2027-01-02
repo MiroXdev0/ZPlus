@@ -1,5 +1,4 @@
 use zp.graphics
-start {
 
 pub fn draw(window: number, clicks: number) {
     graphics.rectangle(window, 0, 0, 720, 440, "#111827", true, 1)
@@ -9,5 +8,4 @@ pub fn draw(window: number, clicks: number) {
     graphics.text(window, "Click anywhere", 58, 158, "#FFFFFF", 20)
     graphics.text(window, "Clicks: " + graphics.numberText(clicks), 38, 252, "#A7F3D0", 22)
     graphics.text(window, "Click to increment; press Escape to quit.", 38, 380, "#94A3B8", 16)
-} end fn
-} stop
+}

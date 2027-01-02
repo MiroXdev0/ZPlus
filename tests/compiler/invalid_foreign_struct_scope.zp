@@ -1,0 +1,5 @@
+start {
+    extern(microsoft) struct InvalidForeign {
+        value: u32
+    } end struct
+} stop

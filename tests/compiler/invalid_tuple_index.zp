@@ -1,0 +1,4 @@
+fn main(): void {
+    let pair = (1, "item")
+    say(pair[2])
+}
